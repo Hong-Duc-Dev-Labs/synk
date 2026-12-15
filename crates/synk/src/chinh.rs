@@ -1,0 +1,1742 @@
+//! Cửa sổ chính (GĐ 4) — tab Trang chủ: bento thẻ ổ + màn chấm, app giữ ổ, chỉ số, ổ khác.
+//! Mở từ menu khay "Mở S.ynk" / bấm logo trong khay. Đóng (✕) = ẩn xuống khay (huỷ cửa sổ, app vẫn chạy).
+//! Đang mở: vẽ lại 30 hình/giây (sóng màn chấm), quét app giữ ổ mỗi 4 s (eject.svelte.ts startEject).
+//! Nút trượt tháo: nhấn núm → hỏi vị trí chuột mỗi 8 ms tới khi nhả; quá 80 % quãng → tháo (Slider.svelte).
+//! 09/12: tab Thiết bị (thietbi::pane), Cài đặt (caidat::pane, nút bánh răng), menu chủ đề + bố cục bento (nút bảng màu /
+//! bố cục), kéo khe bento đổi cỡ (hỏi chuột 8 ms lúc kéo), Ctrl+Z hoàn tác bố cục, Esc đóng menu.
+//! Chưa nối (ghi ở TIEP-TUC): hỏi gom media Premiere / sao lưu trước khi tháo, chip font + sao lưu, tab Chụp / Dọn dẹp.
+
+use std::time::Duration;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use synk_core::eject;
+use synk_ui::screens::home::{Blocker, DevAct, DriveHealth, Home, HomeState, Layout, Media, OtherDrive, Split, PRESETS};
+use synk_ui::screens::tray::{Phase, View};
+use synk_ui::widgets::dialog::{self, Dialog};
+use synk_ui::widgets::menu::{menu_box, ThemeMenu};
+use synk_ui::widgets::titlebar::TitleBar;
+
+use crate::khay::CfgG;
+use crate::model::{model, Model};
+use crate::sys::{self, log};
+
+const FRAME: Duration = Duration::from_millis(33);
+
+#[derive(Default)]
+pub struct Chinh {
+    win: Option<WindowHandle<MainWin>>,
+    opening: bool,
+    opening_at: Option<std::time::Instant>,
+}
+impl Global for Chinh {}
+
+/// Bố cục bento đang dùng (+ lịch sử hoàn tác) — lưu ui.json mỗi lần đổi.
+struct BentoG {
+    preset: String,
+    layout: Layout,
+    undo: Vec<(String, Layout)>,
+}
+impl Global for BentoG {}
+
+fn bento_g(cx: &mut App) -> &mut BentoG {
+    if cx.try_global::<BentoG>().is_none() {
+        let (preset, layout) = cx.global::<CfgG>().0.bento();
+        cx.set_global(BentoG { preset, layout, undo: Vec::new() });
+    }
+    cx.global_mut::<BentoG>()
+}
+
+/// (id mẫu hoặc "custom", bố cục)
+pub fn bento_now(cx: &App) -> (String, Layout) {
+    match cx.try_global::<BentoG>() {
+        Some(b) => (b.preset.clone(), b.layout.clone()),
+        None => cx.global::<CfgG>().0.bento(),
+    }
+}
+
+fn set_bento(cx: &mut App, preset: &str, l: Layout, undo_from: Option<(String, Layout)>) {
+    let b = bento_g(cx);
+    if let Some(u) = undo_from {
+        b.undo.push(u);
+        if b.undo.len() > 20 {
+            b.undo.remove(0);
+        }
+    }
+    b.preset = preset.to_string();
+    b.layout = l.clone();
+    cx.global_mut::<CfgG>().0.set_bento(preset, &l);
+    redraw(cx);
+}
+
+pub fn use_preset(id: &str, cx: &mut App) {
+    let cur = bento_now(cx);
+    log(format!("bento: dung mau {id}"));
+    set_bento(cx, id, Layout::preset(id), Some(cur));
+}
+
+fn undo_bento(cx: &mut App) {
+    if let Some((p, l)) = bento_g(cx).undo.pop() {
+        bento_g(cx).preset = p.clone();
+        bento_g(cx).layout = l.clone();
+        cx.global_mut::<CfgG>().0.set_bento(&p, &l);
+        log("bento: hoan tac");
+        redraw(cx);
+    }
+}
+
+pub fn set_theme(id: char, cx: &mut App) {
+    if synk_ui::theme::set_theme(id, cx) {
+        cx.global_mut::<CfgG>().0.set_theme(id);
+        log(format!("chu de: {id}"));
+    }
+    cx.refresh_windows(); // khay / lớp phủ đang mở cũng đổi màu
+}
+
+/// Vẽ lại cửa sổ chính nếu đang mở (thiết bị đọc xong, đổi cài đặt…).
+pub fn redraw(cx: &mut App) {
+    if let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) {
+        // 1.0.17: gọi từ sự kiện của chính cửa sổ chính → cửa sổ đang bận, hoãn 1 nhịp thay vì bỏ qua
+        if w.update(cx, |_, _, cx| cx.notify()).is_err() {
+            cx.defer(move |cx| {
+                let _ = w.update(cx, |_, _, cx| cx.notify());
+            });
+        }
+    }
+}
+
+/// HWND cửa sổ chính (để thu / hiện khi chụp).
+pub fn main_hwnd(cx: &mut App) -> Option<windows::Win32::Foundation::HWND> {
+    let h = cx.try_global::<Chinh>().and_then(|g| g.win)?;
+    h.update(cx, |_, window, _| sys::hwnd_of(window)).ok().flatten()
+}
+
+/// Chuyển cửa sổ chính sang tab Hiện phím (nút "Mở tab" trong Cài đặt).
+pub fn go_keys(cx: &mut App) {
+    go_tab(cx, "keys");
+}
+
+/// Chuyển cửa sổ chính sang tab theo tên: "home" · "cap" · "clean" · "dev" · "keys" (nút trong Cài đặt).
+/// 1.0.18 — trạng thái mục Âm thanh trang chủ (micro hay loa; thông báo ngắn)
+#[derive(Default)]
+struct AuUi {
+    cap: bool,
+    msg: String,
+    until: Option<std::time::Instant>,
+}
+impl Global for AuUi {}
+
+fn au_say(cx: &mut App, m: String) {
+    let au = cx.default_global::<AuUi>();
+    au.msg = m;
+    au.until = Some(std::time::Instant::now() + std::time::Duration::from_millis(2400));
+}
+
+fn au_act(cx: &mut App, a: synk_ui::screens::home::AuAct) {
+    use synk_core::periph::audio;
+    use synk_ui::screens::home::{au_split, AuAct};
+    match a {
+        AuAct::View(on) => cx.global_mut::<CfgG>().0.set_hview_au(on),
+        AuAct::Cap(c) => cx.default_global::<AuUi>().cap = c,
+        AuAct::Vol(id, v) => {
+            let id = id.to_string();
+            audio::monitor_patch(&id, |d| {
+                d.volume = v / 100.;
+                if v > 0. {
+                    d.muted = false;
+                }
+            });
+            cx.background_spawn(async move {
+                let _ = audio::set_volume(&id, v / 100.);
+                if v > 0. {
+                    let _ = audio::set_mute(&id, false);
+                }
+            })
+            .detach();
+        }
+        AuAct::Mute(id, on) => {
+            let id = id.to_string();
+            audio::monitor_patch(&id, |d| d.muted = on);
+            let name = audio::monitor().into_iter().find(|d| d.id == id).map(|d| au_split(&d.name, d.capture).0).unwrap_or_default();
+            au_say(cx, format!("{name}: {}", if on { "đã tắt tiếng" } else { "bật tiếng" }));
+            cx.background_spawn(async move {
+                if let Err(e) = audio::set_mute(&id, on) {
+                    log(format!("am thanh: tat tieng loi: {e}"));
+                }
+            })
+            .detach();
+        }
+        AuAct::Default(id) => {
+            let id = id.to_string();
+            let cur = audio::monitor().into_iter().find(|d| d.id == id);
+            let (name, cap) = cur.map(|d| (au_split(&d.name, d.capture).0, d.capture)).unwrap_or_default();
+            // đổi ngay trên giao diện; lỗi thì báo + luồng theo dõi đọc lại trạng thái thật
+            for d in audio::monitor().into_iter().filter(|d| d.capture == cap) {
+                let me = d.id == id;
+                audio::monitor_patch(&d.id, move |x| x.def = me);
+            }
+            au_say(cx, format!("{} mặc định → {name}", if cap { "Mic" } else { "Âm thanh" }));
+            let t = cx.background_spawn(async move { audio::set_default(&id) });
+            cx.spawn(async move |cx| {
+                if let Err(e) = t.await {
+                    log(format!("am thanh: {e}"));
+                    cx.update(|cx| {
+                        au_say(cx, e);
+                        redraw(cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        AuAct::OpenWin => {
+            let _ = std::process::Command::new("explorer").arg("ms-settings:sound").spawn();
+        }
+    }
+    redraw(cx);
+}
+
+pub fn go_tab(cx: &mut App, name: &str) {
+    let p = match name {
+        "cap" => Pane::Cap,
+        "clean" => Pane::Clean,
+        "dev" => Pane::Dev,
+        "keys" => Pane::Keys,
+        "pr" => Pane::Pr,
+        "set" => Pane::Set,
+        "fm" => Pane::Fm,
+        _ => Pane::Home,
+    };
+    // 1.0.17: hoãn 1 nhịp — gọi từ sự kiện của chính cửa sổ chính (nút ✕ Cài đặt, ô tiện ích trang chủ) thì cửa sổ
+    // đang bận, `update` trả lỗi và bị bỏ qua → bấm không ăn
+    cx.defer(move |cx| {
+        if let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) {
+            if let Err(e) = w.update(cx, |t, _, cx| {
+                t.pane = p;
+                t.menu = None;
+                cx.notify();
+            }) {
+                log(format!("go_tab loi: {e}"));
+            }
+        }
+    });
+}
+
+/// Mở (hoặc đưa lên trước) cửa sổ chính.
+/// 1.0.7: cửa sổ đang thu nhỏ / bị che → khôi phục + giành foreground thật (trước chỉ `activate_window` = SetActiveWindow,
+/// không khôi phục cửa sổ thu nhỏ và bị Windows chặn khi S.ynk đang ở nền → bấm mấy lần cũng không thấy lên).
+pub fn open(cx: &mut App) {
+    // khay (flyout) đang mở thì đóng — cửa sổ chính thay chỗ nó (hoãn 1 nhịp: có thể đang ở trong sự kiện của chính khay)
+    cx.defer(|cx| crate::khay::close(cx, "mo cua so chinh"));
+    let g = cx.default_global::<Chinh>();
+    if let Some(h) = g.win {
+        if h
+            .update(cx, |_, window, _| {
+                if let Some(hw) = sys::hwnd_of(window) {
+                    sys::show_front(hw);
+                } else {
+                    window.activate_window();
+                }
+            })
+            .is_ok()
+        {
+            log("mo cua so chinh: da co → khoi phuc + dua len truoc");
+            return;
+        }
+        cx.global_mut::<Chinh>().win = None;
+    }
+    // đang chờ open_window: chỉ bỏ qua nếu mới bắt đầu < 5 s (task treo thì cho mở lại, không kẹt mãi)
+    if cx.global::<Chinh>().opening && cx.global::<Chinh>().opening_at.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+        log("mo cua so chinh: dang mo, bo qua cu bam trung");
+        return;
+    }
+    cx.global_mut::<Chinh>().opening = true;
+    cx.global_mut::<Chinh>().opening_at = Some(std::time::Instant::now());
+    // cờ dev: SYNK_WIN=800x520 mở cửa sổ cỡ đó (thử bố cục nhỏ)
+    let (dw, dh) = std::env::var("SYNK_WIN").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)))).unwrap_or((1100., 744.));
+    let size = size(px(dw), px(dh));
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size, cx)),
+        titlebar: None,
+        is_resizable: true,
+        window_min_size: Some(gpui_kit::size(px(600.), px(440.))),
+        window_background: if std::env::var_os("SYNK_OPAQUE").is_some() { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Transparent },
+        ..Default::default()
+    };
+    let task = cx.open_window(opts, |window, cx| {
+        window.set_window_title("S.ynk");
+        cx.new(|cx| MainWin::new(window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let r = task.await;
+        cx.update(|cx| {
+            let g = cx.global_mut::<Chinh>();
+            g.opening = false;
+            match r {
+                Ok(h) => {
+                    g.win = Some(h);
+                    let _ = h.update(cx, |_, window, _| {
+                        if let Some(hw) = sys::hwnd_of(window) {
+                            sys::fill_client(hw);
+                            sys::enable_edge_resize(hw);
+                            sys::flat_corners(hw);
+                            sys::show_front(hw); // mở từ khay / bản chạy sau: Windows hay để cửa sổ mới nằm sau
+                        }
+                    });
+                    let (pv, ws) = sys::mem_mb();
+                    log(format!("mo cua so chinh | private {pv:.1} MB | ws {ws:.1} MB"));
+                    if cx.global::<CfgG>().0.update_auto() && matches!(crate::capnhat::state(cx), crate::capnhat::Upd::Idle) {
+                        crate::capnhat::check(cx, redraw);
+                    }
+                    // định kỳ 3 phút: thả bản mới vào ổ cứng là app tự báo
+                    cx.spawn(async move |cx| loop {
+                        cx.background_executor().timer(std::time::Duration::from_secs(180)).await;
+                        cx.update(|cx| {
+                            if cx.global::<CfgG>().0.update_auto() && !matches!(crate::capnhat::state(cx), crate::capnhat::Upd::Checking) {
+                                crate::capnhat::check(cx, redraw);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                Err(e) => log(format!("mo cua so chinh LOI: {e}")),
+            }
+        });
+    })
+    .detach();
+}
+
+fn closed(cx: &mut App) {
+    cx.default_global::<Chinh>().win = None;
+    crate::hienphim::set_preview(cx, false);
+    log("dong cua so chinh (an xuong khay)");
+    cx.spawn(async |cx| {
+        cx.background_executor().timer(Duration::from_secs(3)).await;
+        sys::trim();
+    })
+    .detach();
+}
+
+struct DriveEdit {
+    serial: String,
+    name: String,
+    color: String,
+    focus: FocusHandle,
+}
+
+enum Dlg {
+    /// Đóng tất cả (buộc tắt app còn sót sau 8 s) — danh sách tên app
+    CloseAllForce(Vec<String>),
+    /// 09/12: trượt tháo khi đang có app chủ (Claude, VS Code…) chạy từ ổ — hỏi "Thoát hẳn" trước khi dọn & tháo
+    QuitHost(Vec<String>),
+    /// 1.0.8: "Xem & gom" media Premiere nằm ngoài ổ (mediachk)
+    Media,
+    /// 1.0.27: nhắc về nhà lúc 17:30 — hỏi tháo ổ an toàn
+    HomeRemind(char),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Home,
+    Cap,
+    Clean,
+    Dev,
+    Keys,
+    /// 1.0.7: chuyển .prproj (lõi PrDown)
+    Pr,
+    Set,
+    /// 1.0.25: font đã cài trong Windows (mở từ ô tiện ích / Cài đặt)
+    Fm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Theme,
+    Layout,
+}
+
+pub struct MainWin {
+    /// núm trượt tháo đang kéo lệch bao nhiêu px
+    drag: f32,
+    dlg: Option<Dlg>,
+    /// bản cập nhật cục bộ đã bấm "Để sau" trong phiên này
+    upd_skip: String,
+    pane: Pane,
+    menu: Option<Menu>,
+    /// khe bento đang kéo
+    split: Option<Split>,
+    /// hộp đổi tên / màu ổ
+    drive_edit: Option<DriveEdit>,
+    focus: FocusHandle,
+    _tasks: Vec<Task<()>>,
+}
+
+impl MainWin {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Vẽ lại theo nhịp: tab động (Trang chủ / Hiện phím) 33 ms; tab tĩnh 250 ms; cửa sổ không được chọn / thu nhỏ 500 ms.
+        // (Trước: luôn 33 ms → ~60% một nhân CPU khi để yên, bấm bị trễ.)
+        let anim = cx.spawn_in(window, async move |this, cx| {
+            let mut wait = FRAME;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let active = cx.update(|w, _| w.is_window_active()).unwrap_or(true);
+                let r = this.update(cx, |t, cx| {
+                    if active && std::env::var_os("SYNK_NOANIM").is_none() {
+                        cx.global_mut::<Model>().tick_blocked();
+                        cx.notify();
+                    }
+                    (t.pane, matches!(t.pane, Pane::Dev) && crate::thietbi::wants_anim(cx))
+                });
+                let Ok((pane, dev_anim)) = r else { break };
+                wait = if !active {
+                    Duration::from_millis(500)
+                } else if dev_anim {
+                    Duration::from_millis(80) // tab Thiết bị: đèn Seiren / TP35
+                } else if matches!(pane, Pane::Home | Pane::Keys) {
+                    FRAME
+                } else {
+                    Duration::from_millis(250)
+                };
+            }
+        });
+        // Quét app giữ ổ: bỏ qua khi cửa sổ không được chọn; chờ ≥ 8× thời gian quét lần trước (quét nặng → thưa ra).
+        let scan = cx.spawn_in(window, async move |this, cx| {
+            let mut wait = Duration::from_millis(800);
+            loop {
+                cx.background_executor().timer(wait).await;
+                let ms = synk_core::eject::ej_state().scan_ms;
+                if std::env::var_os("SYNK_PROF").is_some() {
+                    log(format!("prof: quet app giu o {ms} ms"));
+                }
+                wait = Duration::from_millis((ms * 8).max(4000));
+                let active = cx.update(|w, _| w.is_window_active()).unwrap_or(true);
+                if !active {
+                    continue;
+                }
+                let alive = this.update(cx, |_, cx| rescan(cx)).is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { drag: 0., dlg: None, upd_skip: String::new(), pane: Pane::Home, menu: None, split: None, drive_edit: None, focus, _tasks: vec![anim, scan] }
+            .with_dev_pane()
+    }
+
+    /// cờ dev: SYNK_PANE=dev|keys|set|clean|cap mở thẳng tab đó
+    fn with_dev_pane(mut self) -> Self {
+        if let Ok(v) = std::env::var("SYNK_PANE") {
+            self.pane = match v.as_str() {
+                "dev" => Pane::Dev,
+                "keys" => Pane::Keys,
+                "set" => Pane::Set,
+                "clean" => Pane::Clean,
+                "cap" => Pane::Cap,
+                "pr" => Pane::Pr,
+                "fm" => Pane::Fm,
+                _ => Pane::Home,
+            };
+        }
+        self
+    }
+
+    /// Kéo khe bento (Bento.svelte): hỏi chuột 8 ms tới khi nhả, đổi tỉ lệ cột / 2 ô, nhả → lưu + 1 bước hoàn tác.
+    fn start_split(&mut self, sp: Split, window: &mut Window, cx: &mut Context<Self>) {
+        let start = bento_now(cx);
+        let s = window.scale_factor();
+        let sx = sys::cursor().0 as f32 / s;
+        self.split = Some(sp);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut moved = false;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(8)).await;
+                let up = !sys::lbutton_down();
+                let dx = sys::cursor().0 as f32 / s - sx;
+                if dx.abs() >= 1. {
+                    moved = true;
+                }
+                let mut l = start.1.clone();
+                match sp {
+                    Split::Col { free } => {
+                        let sum = l.cols[0] + l.cols[1];
+                        let f = (l.cols[0] / sum + dx / free.max(1.)).clamp(0.3, 0.8);
+                        l.cols = [f, 1. - f];
+                    }
+                    Split::Row { c, r, inner } => {
+                        if let Some(row) = l.rows.get_mut(c).and_then(|x| x.get_mut(r)) {
+                            let w = row.w.unwrap_or([0.5, 0.5]);
+                            let f = (w[0] / (w[0] + w[1]) + dx / inner.max(1.)).clamp(0.25, 0.75);
+                            row.w = Some([f, 1. - f]);
+                        }
+                    }
+                }
+                let ok = this
+                    .update(cx, |t, cx| {
+                        if up {
+                            t.split = None;
+                        }
+                        if moved {
+                            if up {
+                                log("bento: keo khe doi co");
+                                set_bento(cx, "custom", l, Some(start.clone()));
+                            } else {
+                                let b = bento_g(cx);
+                                b.preset = "custom".into();
+                                b.layout = l;
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if up || !ok {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Slider.svelte down/move/up bằng cách hỏi chuột (GPUI không bắt chuột ra ngoài phần tử khi kéo).
+    fn start_eject_drag(&mut self, max: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let m = model(cx);
+        if m.st.phase != Phase::Live {
+            return;
+        }
+        if m.st.drive.is_none() {
+            return;
+        }
+        let s = window.scale_factor();
+        let sx = sys::cursor().0 as f32 / s;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut x = 0f32;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(8)).await;
+                if !sys::lbutton_down() {
+                    break;
+                }
+                x = (sys::cursor().0 as f32 / s - sx).clamp(0., max.max(1.));
+                if this
+                    .update(cx, |t, cx| {
+                        t.drag = x;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |t, cx| {
+                t.drag = 0.;
+                if x > max * 0.8 {
+                    if let Some(hosts) = try_eject(cx) {
+                        t.dlg = Some(Dlg::QuitHost(hosts));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// 1.0.26: mở cửa sổ chính thẳng Trang chủ (phím Win+Shift+E — màn tháo ổ).
+pub fn open_home(cx: &mut App) {
+    if let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) {
+        if h.update(cx, |t, window, cx| {
+            t.pane = Pane::Home;
+            t.menu = None;
+            if let Some(hw) = sys::hwnd_of(window) {
+                sys::show_front(hw);
+            } else {
+                window.activate_window();
+            }
+            cx.notify();
+        })
+        .is_ok()
+        {
+            return;
+        }
+    }
+    open(cx);
+    cx.spawn(async move |cx| {
+        for _ in 0..60 {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let done = cx.update(|cx| {
+                let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return false };
+                w.update(cx, |t, _, cx| {
+                    t.pane = Pane::Home;
+                    t.menu = None;
+                    cx.notify();
+                })
+                .is_ok()
+            });
+            if done {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// 1.0.27: nhắc về nhà 17:30 — mở Trang chủ và hỏi tháo an toàn nếu đang cắm ổ USB.
+pub fn home_remind(cx: &mut App) {
+    let l = model(cx).target.or_else(|| synk_core::drives::list().into_iter().find(|d| d.usb && d.total > 0).map(|d| d.letter));
+    let Some(l) = l else { return };
+    open(cx);
+    cx.spawn(async move |cx| {
+        for _ in 0..60 {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let done = cx
+                .update(|cx| {
+                    let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return false };
+                    w.update(cx, |t, _, cx| {
+                        t.pane = Pane::Home;
+                        t.menu = None;
+                        t.dlg = Some(Dlg::HomeRemind(l));
+                        cx.notify();
+                    })
+                    .is_ok()
+                });
+            if done {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// 1.0.13: trượt tháo trong khay — cùng đường với Trang chủ. Còn app chủ (Claude, VS Code…) chạy từ ổ thì mở cửa sổ
+/// chính và hiện hộp thoại hỏi thoát (khay không có chỗ cho hộp thoại).
+pub fn tray_eject(cx: &mut App) {
+    let Some(hosts) = try_eject(cx) else { return };
+    open(cx);
+    cx.spawn(async move |cx| {
+        for _ in 0..60 {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let done = cx
+                .update(|cx| {
+                    let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return false };
+                    w.update(cx, |t, _, cx| {
+                        t.pane = Pane::Home;
+                        t.dlg = Some(Dlg::QuitHost(hosts.clone()));
+                        cx.notify();
+                    })
+                    .is_ok()
+                });
+            if done {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Nút "Kết nối lại ổ" ở khay.
+pub fn tray_reconnect() {
+    log("ket noi lai o (khay)");
+    eject::ej_reconnect();
+}
+
+fn letter(cx: &App) -> Option<String> {
+    model(cx).target.map(|l| l.to_string())
+}
+
+fn rescan(cx: &mut App) {
+    let m = model(cx);
+    if m.st.phase == Phase::Live {
+        if let Some(l) = m.target {
+            eject::ej_scan(l.to_string());
+        }
+    }
+}
+
+/// 09/12 — Trượt để dọn & tháo: còn app giữ ổ → tự tắt tiến trình nền / công cụ, đóng lịch sự app còn lại rồi tháo
+/// (eject::ej_clean_eject). Có app chủ (Claude, VS Code, Cursor…) chạy từ ổ → trả về tên để vỏ hỏi "Thoát hẳn" trước.
+fn try_eject(cx: &mut App) -> Option<Vec<String>> {
+    let m = model(cx);
+    if m.st.phase != Phase::Live || m.ej.cleaning {
+        return None;
+    }
+    let l = m.target?;
+    if m.st.active > 0 {
+        let hosts: Vec<String> = m.ej.blockers.iter().filter(|b| b.h.kind == "host").map(|b| b.h.name.clone()).collect();
+        if !hosts.is_empty() {
+            return Some(hosts);
+        }
+        log(format!("truot don & thao o {l}:"));
+        eject::ej_clean_eject(l.to_string(), false);
+        return None;
+    }
+    log(format!("truot thao o {l}:"));
+    eject::ej_eject(l.to_string());
+    None
+}
+
+// ---------------------------------------------------------------- Model → HomeState
+
+const PAL: [(u32, u32); 6] = [(0x2a1a4a, 0xc8a6ff), (0x0f2a44, 0x6cc4ff), (0x33290f, 0xffd166), (0x12301f, 0x7ee2a0), (0x3a1a22, 0xff9db0), (0x1d2230, 0x9aa7c7)];
+
+/// eject.svelte.ts hash: (a·31 + mã ký tự) >>> 0, gốc 7 — theo đơn vị UTF-16 như JS
+fn hash(s: &str) -> u32 {
+    s.encode_utf16().fold(7u32, |a, c| a.wrapping_mul(31).wrapping_add(c as u32))
+}
+
+/// eject.svelte.ts initials: bỏ tiền tố hãng, 2 chữ đầu ("Adobe Photoshop" → "Ph", "Claude Code" → "CC")
+fn initials(n: &str) -> String {
+    let mut t = n.trim_start();
+    for pre in ["Microsoft", "Adobe", "Windows", "Google"] {
+        if t.len() > pre.len() && t[..pre.len()].eq_ignore_ascii_case(pre) && t[pre.len()..].starts_with(char::is_whitespace) {
+            t = t[pre.len()..].trim_start();
+            break;
+        }
+    }
+    let w: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-').filter(|x| !x.is_empty()).collect();
+    let a = w.first().and_then(|x| x.chars().next());
+    let b = w.get(1).and_then(|x| x.chars().next()).or_else(|| w.first().and_then(|x| x.chars().nth(1)));
+    match (a, b) {
+        (Some(a), Some(b)) => format!("{}{}", a.to_uppercase(), b.to_lowercase()),
+        (Some(a), None) => a.to_string(),
+        _ => "?".into(),
+    }
+}
+
+/// Main.svelte shortCpu
+fn short_cpu(n: &str) -> String {
+    let mut x = n.to_string();
+    for pat in ["Intel ", "AMD ", "Core ", "Processor", "CPU", "(R)", "(TM)"] {
+        x = x.replace(pat, "");
+    }
+    if let Some(i) = x.find(" Gen ") {
+        let pre = &x[..i];
+        if pre.ends_with("st") || pre.ends_with("nd") || pre.ends_with("rd") || pre.ends_with("th") {
+            let start = pre.rfind(|c: char| !c.is_ascii_alphanumeric()).map(|k| k + 1).unwrap_or(0);
+            x = format!("{}{}", &x[..start], &x[i + 5..]);
+        }
+    }
+    if let Some(i) = x.find('@') {
+        x.truncate(i);
+    }
+    x.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn gbf(b: f64, d: usize) -> String {
+    format!("{:.*}", d, b / 1073741824.).replace('.', ",")
+}
+
+fn home_state(m: &Model, layout: Layout) -> HomeState {
+    let mut t = m.st.clone();
+    t.shift = (m.last_tick.elapsed().as_secs_f32() * 1000. / t.step_ms.max(1.)).clamp(0., 1.);
+    let d = m.drives.iter().find(|d| Some(d.letter) == m.target);
+    let tkey = d.map(synk_core::drive_stats::drive_key).unwrap_or_default();
+    let tprof = if tkey.is_empty() { synk_core::drive_stats::Profile::default() } else { synk_core::drive_stats::profile(&tkey) };
+    let base_name = |o: &synk_core::drives::Drive| {
+        if o.system {
+            "Hệ thống".to_string()
+        } else if !o.label.is_empty() {
+            o.label.clone()
+        } else if o.usb {
+            "USB".into()
+        } else if !o.bus.is_empty() {
+            o.bus.clone()
+        } else {
+            "Ổ".into()
+        }
+    };
+    let others = m
+        .drives
+        .iter()
+        .filter(|o| Some(o.letter) != m.target)
+        .map(|o| {
+            let key = synk_core::drive_stats::drive_key(o);
+            let p = if key.is_empty() { synk_core::drive_stats::Profile::default() } else { synk_core::drive_stats::profile(&key) };
+            let name = if p.name.is_empty() { base_name(o) } else { p.name.clone() };
+            let st = m.drive_stats.iter().find(|s| s.letter == o.letter);
+            OtherDrive {
+                letter: o.letter.to_string().into(),
+                serial: key.into(),
+                name: name.into(),
+                color: p.color.into(),
+                usb: o.usb,
+                free: o.free,
+                total: o.total,
+                write: st.map(|s| (s.write / (1024. * 1024.)) as f32).unwrap_or(0.),
+                busy: st.and_then(|s| s.busy).map(|b| b as f32),
+            }
+        })
+        .collect();
+    let (target_label, target_color) = match d {
+        Some(o) => {
+            let n = if tprof.name.is_empty() { base_name(o) } else { tprof.name.clone() };
+            (n, tprof.color.clone())
+        }
+        None => (String::new(), String::new()),
+    };
+    let health = d.map(|o| {
+        let (today, total, _days) = synk_core::drive_stats::usage(&tkey);
+        let smart = m.smart.clone().or_else(|| synk_core::drive_stats::smart(&tkey));
+        let smart_line = match &smart {
+            Some(s) => {
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(t) = s.temp_c {
+                    parts.push(format!("{t}°C"));
+                }
+                if let Some(w) = s.wear_pct {
+                    parts.push(format!("hao mòn {w}%"));
+                }
+                if let Some(h) = s.power_on_hours {
+                    parts.push(format!("{h} giờ"));
+                }
+                if let Some(b) = s.written_bytes {
+                    parts.push(format!("đã ghi {}", synk_ui::screens::home::human_bytes(b)));
+                }
+                format!("SMART · {}", parts.join(" · "))
+            }
+            None => "SMART chưa đọc được (cần quyền admin / ổ qua cầu USB)".to_string(),
+        };
+        let p = o.policy;
+        DriveHealth {
+            serial: tkey.clone().into(),
+            name: target_label.clone().into(),
+            color: target_color.clone().into(),
+            policy: format!("Tháo an toàn: {}", p.map(synk_core::devices::policy_text).unwrap_or("không rõ")).into(),
+            policy_ok: p == Some(3),
+            smart: smart_line.into(),
+            today_write: today.write,
+            today_read: today.read,
+            total_write: total.write,
+            total_read: total.read,
+        }
+    });
+    // 09/12: công cụ / tiến trình nền (node, bash, cargo…) gộp 1 dòng "Tiến trình chạy nền", tự tắt khi trượt
+    let tools: Vec<SharedString> = m.ej.blockers.iter().filter(|b| matches!(b.h.kind, "tool" | "bg")).map(|b| SharedString::from(b.h.name.clone())).collect();
+    let blockers = m
+        .ej
+        .blockers
+        .iter()
+        .filter(|b| !matches!(b.h.kind, "tool" | "bg"))
+        .map(|b| {
+            let h = &b.h;
+            let (bg, fg) = if h.kind == "explorer" { PAL[2] } else { PAL[(hash(&h.exe) % PAL.len() as u32) as usize] };
+            let more = if h.paths.len() > 1 { format!("  +{} mục", h.paths.len() - 1) } else { String::new() };
+            Blocker {
+                id: h.pid.to_string().into(),
+                name: h.name.clone().into(),
+                short: if h.kind == "explorer" { "Ex".into() } else { initials(&h.name).into() },
+                bg: rgb(bg),
+                fg: rgb(fg),
+                why: h.why.clone().into(),
+                files: format!("{}{more}", h.paths.first().cloned().unwrap_or_default()).into(),
+                act: match h.kind {
+                    "explorer" => "Đóng cửa sổ",
+                    "host" => "Thoát hẳn",
+                    "console" | "bg" => "Đóng",
+                    _ => "Lưu & đóng",
+                }
+                .into(),
+                write: if h.files > 0 { 1. } else { 0. },
+                resolved: false,
+                busy: b.closing,
+                stuck: b.stuck,
+                msg: b.msg.clone().into(),
+            }
+        })
+        .collect();
+    let info = m.info.as_ref();
+    let gpu_sub: SharedString = match (info.and_then(|i| i.gpu_name.clone()), m.vram_used) {
+        (Some(n), Some(v)) => format!(
+            "{} · VRAM {}/{} GB",
+            n.replace("NVIDIA ", "").replace("GeForce ", ""),
+            gbf(v as f64, 1),
+            gbf(info.and_then(|i| i.vram_total).unwrap_or(0) as f64, 0)
+        )
+        .into(),
+        _ => "Không thấy GPU NVIDIA".into(),
+    };
+    HomeState {
+        t,
+        label: target_label.into(),
+        color: target_color.into(),
+        health,
+        fs: d.map(|d| d.fs.clone()).unwrap_or_default().into(),
+        bus: d.map(|d| d.bus.clone()).unwrap_or_default().into(),
+        total: d.map(|d| d.total).unwrap_or(0),
+        free: d.map(|d| d.free).unwrap_or(0),
+        fonts: None,
+        fam_may: None,
+        backup: None,
+        media: Media::None,
+        blockers,
+        scanned: m.ej.scanned,
+        scanning: m.ej.scanning,
+        closing_all: m.ej.closing_all,
+        denied: m.ej.denied,
+        self_on_drive: m.ej.self_on_drive,
+        others,
+        cpu_sub: match info {
+            Some(i) => format!("{} · {} luồng", short_cpu(&i.cpu_name), i.threads).into(),
+            None => "—".into(),
+        },
+        gpu_sub,
+        ram_sub: format!("{} / {} GB", gbf(m.ram_used as f64, 1), gbf(info.map(|i| i.ram_total).unwrap_or(0) as f64, 0)).into(),
+        net_u: m.net_u,
+        net_name: m.net_name.clone().into(),
+        host: info.map(|i| i.host.clone()).unwrap_or_default().into(),
+        layout,
+        tools,
+        cleaned: m.ej.cleaned.iter().map(|c| SharedString::from(c.clone())).collect(),
+        devices: Vec::new(),
+        keys_on: false,
+        tool_order: vec![],
+        hview_au: false,
+        au_cap: false,
+        au: vec![],
+        au_msg: "".into(),
+    }
+}
+
+impl Render for MainWin {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::env::var_os("SYNK_PROF").is_some() {
+            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+            static N: AtomicU64 = AtomicU64::new(0);
+            static T: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let n = N.fetch_add(1, Relaxed) + 1;
+            let mut t = T.lock().unwrap();
+            let t0 = t.get_or_insert_with(std::time::Instant::now);
+            if t0.elapsed().as_secs() >= 3 {
+                log(format!("prof: {} render/3s", n));
+                N.store(0, Relaxed);
+                *t = Some(std::time::Instant::now());
+            }
+        }
+        let th = synk_ui::theme::theme(cx);
+        let p = th.css;
+        let (_, layout) = bento_now(cx);
+        let mut st = home_state(model(cx), layout);
+        st.devices = crate::thietbi::home_devs(cx, true);
+        // 1.0.8: chip font / sao lưu + dải media Premiere trên thẻ ổ (web Main.svelte .fchip / .bkchip / media strip)
+        let tgt = model(cx).target;
+        crate::mediachk::track(cx, tgt);
+        st.media = crate::mediachk::home_media(cx);
+        st.backup = crate::caidat::home_backup(cx);
+        st.keys_on = cx.try_global::<crate::hienphim::Hp>().is_some_and(|h| h.st.cfg.enabled);
+        st.tool_order = cx.global::<CfgG>().0.home_tools().into_iter().map(Into::into).collect();
+        // 1.0.18: Âm thanh — chỉ đọc (và chạy luồng theo dõi) khi đang xem mục này
+        st.hview_au = cx.global::<CfgG>().0.hview_au();
+        {
+            let au = cx.default_global::<AuUi>();
+            st.au_cap = au.cap;
+            if au.until.is_some_and(|t| t > std::time::Instant::now()) {
+                st.au_msg = au.msg.clone().into();
+            }
+        }
+        if st.hview_au {
+            st.au = synk_core::periph::audio::monitor()
+                .into_iter()
+                .map(|d| synk_ui::screens::home::AuRow { id: d.id.into(), name: d.name.into(), capture: d.capture, vol: d.volume * 100., muted: d.muted, def: d.def, peak: d.peak })
+                .collect();
+        }
+        st.fonts = match synk_core::fonts::brief() {
+            ("loading", _) => Some(None),
+            (_, n) if n > 0 => Some(Some(n)),
+            _ => None,
+        };
+        // 1.0.25: dòng phụ ô tiện ích "Quản lý font" = số họ font đã cài trong máy (None = chưa quét)
+        st.fam_may = Some(synk_core::fontmay::brief()).filter(|(_, n)| *n > 0).map(|(_, n)| n);
+        let maxed = window.is_maximized();
+        let me = cx.entity();
+        let me2 = me.clone();
+        let host = st.host.clone();
+        let pane = self.pane;
+        if crate::hienphim::PREVIEW.load(std::sync::atomic::Ordering::Relaxed) != (pane == Pane::Keys) {
+            crate::hienphim::set_preview(cx, pane == Pane::Keys); // khung xem trước bắt phím khi đang mở tab
+        }
+        let active = match pane {
+            Pane::Home => 0,
+            Pane::Cap => 1,
+            Pane::Clean => 2,
+            Pane::Dev => 3,
+            Pane::Keys => 4,
+            Pane::Pr => 5,
+            Pane::Set | Pane::Fm => usize::MAX,
+        };
+        let btn_on = match self.menu {
+            Some(Menu::Theme) => Some("palette"),
+            Some(Menu::Layout) => Some("layout"),
+            None if pane == Pane::Set => Some("gear"),
+            None => None,
+        };
+        let me_tab = cx.entity();
+        let me_btn = cx.entity();
+        let tb = TitleBar::new(active)
+            .sub(host)
+            .btn_on(btn_on)
+            .on_tab(move |i, _, cx| {
+                let p = [Pane::Home, Pane::Cap, Pane::Clean, Pane::Dev, Pane::Keys, Pane::Pr][i.min(5)];
+                if p == Pane::Dev {
+                    crate::thietbi::ensure_read(cx);
+                }
+                if p == Pane::Cap {
+                    crate::chup::ensure(cx);
+                }
+                if p == Pane::Clean {
+                    crate::dondep::ensure(cx);
+                }
+                me_tab.update(cx, |t, cx| {
+                    t.pane = p;
+                    t.menu = None;
+                    cx.notify();
+                });
+            })
+            .on_btn(move |id, window, cx| match id {
+                "min" => window.minimize_window(),
+                "max" if window.is_maximized() => {
+                    // GPUI trên Windows chỉ phóng to khi gọi zoom_window().
+                    use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_RESTORE};
+                    if let Some(hwnd) = sys::hwnd_of(window) {
+                        unsafe { let _ = ShowWindowAsync(hwnd, SW_RESTORE); }
+                    }
+                }
+                "max" => window.zoom_window(),
+                "close" => {
+                    window.remove_window();
+                    closed(cx);
+                }
+                "gear" => me_btn.update(cx, |t, cx| {
+                    t.pane = if t.pane == Pane::Set { Pane::Home } else { Pane::Set };
+                    t.menu = None;
+                    cx.notify();
+                }),
+                "palette" | "layout" => me_btn.update(cx, |t, cx| {
+                    let m = if id == "palette" { Menu::Theme } else { Menu::Layout };
+                    t.menu = if t.menu == Some(m) { None } else { Some(m) };
+                    if m == Menu::Layout {
+                        t.pane = Pane::Home; // bố cục chỉ có ở Trang chủ
+                    }
+                    cx.notify();
+                }),
+                other => log(format!("bam nut '{other}' tren thanh tieu de: chua co o ban Rust")),
+            });
+        let me_split = cx.entity();
+        let home = Home::new(st)
+            .titlebar(tb.clone())
+            .split_on(self.split)
+            .on_split(move |sp, window, cx| me_split.update(cx, |t, cx| t.start_split(sp, window, cx)))
+            .eject_drag(self.drag)
+            .on_eject_down(move |max, window, cx| me.update(cx, |t, cx| t.start_eject_drag(max, window, cx)))
+            .on_view(|v: View, _, cx| {
+                cx.global_mut::<Model>().st.view = v;
+                let id = match v {
+                    View::Cpu => "cpu",
+                    View::Gpu => "gpu",
+                    View::Ram => "ram",
+                    View::Net => "net",
+                    View::Ssd => "ssd",
+                };
+                cx.global_mut::<CfgG>().0.set_tray_view(id);
+            })
+            .on_resolve(|id, _, cx| {
+                if let (Some(l), Ok(pid)) = (letter(cx), id.parse::<u32>()) {
+                    // app chủ (Claude, VS Code…) chạy từ ổ: "Thoát hẳn" = tắt cả cây tiến trình
+                    if model(cx).ej.blockers.iter().any(|b| b.h.pid == pid && b.h.kind == "host") {
+                        log(format!("thoat han app chu pid {pid}"));
+                        eject::ej_kill(l, pid);
+                    } else {
+                        log(format!("dong app giu o pid {pid}"));
+                        eject::ej_close(l, pid);
+                    }
+                }
+            })
+            .on_kill_tools(|_, cx| {
+                if let Some(l) = letter(cx) {
+                    log("tat tien trinh nen giu o");
+                    eject::ej_kill_tools(l);
+                }
+            })
+            .on_dev_open({
+                let me = cx.entity();
+                move |id: SharedString, _, cx| {
+                    me.update(cx, |t, cx| {
+                        t.pane = Pane::Dev;
+                        cx.notify();
+                    });
+                    crate::thietbi::ensure_read(cx);
+                    // 1.0.11: bấm thẻ nào mở đúng thiết bị đó (id rỗng = nút "Mở tab Thiết bị" → giữ thiết bị đang chọn)
+                    if !id.is_empty() {
+                        crate::thietbi::pick_dev(cx, &id);
+                    }
+                }
+            })
+            .on_dev_act(|a: DevAct, _, cx| {
+                if crate::thietbi::dev_act(cx, a) {
+                    go_tab(cx, "dev");
+                }
+            })
+            .on_au(|a, _, cx| au_act(cx, a))
+            .on_drive_pick(|serial, _, cx| {
+                synk_core::drive_stats::select(&serial);
+                cx.refresh_windows();
+            })
+            .on_drive_edit({
+                let me = cx.entity();
+                move |serial, window, cx| {
+                    let p = synk_core::drive_stats::profile(&serial);
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    me.update(cx, |t, cx| {
+                        t.drive_edit = Some(DriveEdit { serial: serial.to_string(), name: p.name, color: p.color, focus });
+                        cx.notify();
+                    });
+                }
+            })
+            .on_tool_move(|from, to, _, cx| {
+                // 1.0.15: kéo ô tiện ích thả lên ô khác → chèn vào chỗ ô đó, lưu ui.json
+                let c = &mut cx.global_mut::<CfgG>().0;
+                let mut o = c.home_tools();
+                if let (Some(i), Some(j)) = (o.iter().position(|x| *x == from.as_ref()), o.iter().position(|x| *x == to.as_ref())) {
+                    let k = o.remove(i);
+                    o.insert(j, k);
+                    c.set_home_tools(&o);
+                }
+                cx.refresh_windows();
+            })
+            .on_quick(|k, _, cx| match k {
+                // Main.svelte .qa: chụp vùng · chụp toàn màn · quay màn hình
+                "vung" => crate::chupvung::start(cx, 0, 0),
+                "full" => crate::chup::shoot_full(cx, 0),
+                "vid" => crate::quay::toggle(cx),
+                // 1.0.8: chip trên thẻ ổ
+                "backup" => crate::caidat::backup_now(cx),
+                "fonts" => go_tab(cx, "fm"),
+                "backup-set" => go_tab(cx, "set"),
+                // 1.0.9: hàng tiện ích dưới thẻ Thiết bị
+                "go-clean" => go_tab(cx, "clean"),
+                "go-keys" => go_tab(cx, "keys"),
+                "go-cap" => go_tab(cx, "cap"),
+                "go-pr" => go_tab(cx, "pr"),
+                "keys-toggle" => {
+                    let on = cx.try_global::<crate::hienphim::Hp>().is_some_and(|h| h.st.cfg.enabled);
+                    let tx = cx.global::<crate::HpTx>().0.clone();
+                    crate::hienphim::set_enabled(cx, !on, &tx);
+                    cx.refresh_windows();
+                }
+                _ => {}
+            })
+            .on_media({
+                let me = cx.entity();
+                move |_, cx| {
+                    me.update(cx, |t, cx| {
+                        t.dlg = Some(Dlg::Media);
+                        cx.notify();
+                    })
+                }
+            })
+            .on_close_all(|_, cx| {
+                // eject.svelte.ts closeAll: đóng lịch sự từng app chưa kẹt / chưa đang đóng
+                let Some(l) = letter(cx) else { return };
+                let pids: Vec<u32> = model(cx).ej.blockers.iter().filter(|b| !b.stuck && !b.closing).map(|b| b.h.pid).collect();
+                for pid in pids {
+                    eject::ej_close(l.clone(), pid);
+                }
+            })
+            .on_close_all_force(move |_, cx| {
+                let names: Vec<String> = model(cx).ej.blockers.iter().map(|b| b.h.name.clone()).collect();
+                me2.update(cx, |t, cx| {
+                    t.dlg = Some(Dlg::CloseAllForce(names));
+                    cx.notify();
+                });
+            })
+            .on_rescan(|_, cx| rescan(cx))
+            .on_reconnect(|_, _| {
+                log("ket noi lai o");
+                eject::ej_reconnect();
+            });
+
+        let dlg = self.dlg.as_ref().map(|d| match d {
+            Dlg::Media => {
+                let me = cx.entity();
+                let w = (f32::from(window.viewport_size().width) - 32.).min(440.);
+                let (title, list, sz) = crate::mediachk::dialog_data(cx).unwrap_or_else(|| ("Không còn file ngoài ổ".into(), Vec::new(), "0 MB".into()));
+                let has = !list.is_empty();
+                div().absolute().inset_0().child(
+                    dialog::backdrop().child(
+                        Dialog::new(title)
+                            .list(list)
+                            .body(if has {
+                                format!("Các file này nằm trên máy này, không có trên ổ — mang ổ sang máy khác Premiere sẽ báo Media Offline.\nS.ynk chép ({sz}) vào thư mục _media-ngoai cạnh từng dự án; bản gốc và file .prproj giữ nguyên. Ở máy kia: Link Media → trỏ tới _media-ngoai.")
+                            } else {
+                                "Mọi dự án Premiere trên ổ đã đủ file.".to_string()
+                            })
+                            .ok(if has { "Gom vào ổ" } else { "Đóng" })
+                            .width(w)
+                            .on_pick(move |id, _, cx| {
+                                if id == "ok" && has {
+                                    crate::mediachk::collect_all(cx);
+                                }
+                                me.update(cx, |t, cx| {
+                                    t.dlg = None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+            }
+            Dlg::CloseAllForce(names) => {
+                let me = cx.entity();
+                let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
+                div().absolute().inset_0().child(
+                    dialog::backdrop().child(
+                        Dialog::new(format!("Đóng tất cả {} app đang giữ ổ?", names.len()))
+                            .list(names.clone())
+                            .body("S.ynk bấm ✕ cho từng app (app tự hỏi lưu). App nào chưa thoát sau 8 giây sẽ bị buộc tắt — phần chưa lưu sẽ mất.\nExplorer chỉ đóng cửa sổ thư mục, không bị tắt.")
+                            .ok("Đóng tất cả")
+                            .danger(true)
+                            .width(w)
+                            .on_pick(move |id, _, cx| {
+                                if id == "ok" {
+                                    if let Some(l) = letter(cx) {
+                                        log("dong tat ca app giu o (buoc tat sau 8 s)");
+                                        eject::ej_close_all(l);
+                                    }
+                                }
+                                me.update(cx, |t, cx| {
+                                    t.dlg = None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+            }
+            Dlg::HomeRemind(l) => {
+                let l = *l;
+                let me = cx.entity();
+                let me2 = me.clone();
+                let w = (f32::from(window.viewport_size().width) - 32.).min(420.);
+                div().absolute().inset_0().child(
+                    dialog::backdrop().child(
+                        Dialog::new("Về nhà lúc 17:30?")
+                            .body(format!("Ổ {l}: đang cắm. Tháo an toàn trước khi về để không mất dữ liệu đang ghi.\nS.ynk sẽ flush, đóng/đóng lịch sự app đang giữ ổ rồi tháo — app có dữ liệu chưa lưu vẫn hỏi bạn."))
+                            .ok("Tháo an toàn")
+                            .width(w)
+                            .on_pick(move |id, _, cx| {
+                                me.update(cx, |t, cx| {
+                                    t.dlg = None;
+                                    cx.notify();
+                                });
+                                if id == "ok" {
+                                    if let Some(hosts) = try_eject(cx) {
+                                        me2.update(cx, |t, cx| {
+                                            t.dlg = Some(Dlg::QuitHost(hosts));
+                                            cx.notify();
+                                        });
+                                    }
+                                }
+                            }),
+                    ),
+                )
+            }
+            Dlg::QuitHost(hosts) => {
+                let me = cx.entity();
+                let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
+                div().absolute().inset_0().child(
+                    dialog::backdrop().child(
+                        Dialog::new(format!("Thoát hẳn {} để tháo ổ?", hosts.join(", ")))
+                            .list(hosts.clone())
+                            .body("App này đang chạy từ ổ nên phải thoát hẳn mới tháo được. S.ynk tắt luôn tiến trình nền đi kèm (node, bash, cargo…), đóng lịch sự app còn lại rồi tháo.")
+                            .ok("Thoát hẳn & tháo")
+                            .danger(true)
+                            .width(w)
+                            .on_pick(move |id, _, cx| {
+                                if id == "ok" {
+                                    if let Some(l) = letter(cx) {
+                                        log("thoat han app chu + don & thao");
+                                        eject::ej_clean_eject(l, true);
+                                    }
+                                }
+                                me.update(cx, |t, cx| {
+                                    t.dlg = None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+            }
+        });
+
+        // 1.0.27: hộp đổi tên / màu riêng của ổ (lưu theo serial)
+        let drive_dlg = self.drive_edit.as_ref().map(|de| {
+            let th = synk_ui::theme::theme(cx);
+            let dp = &th.css;
+            let w = (f32::from(window.viewport_size().width) - 32.).min(420.);
+            let focus = de.focus.clone();
+            let focused = focus.is_focused(window);
+            let name_now = de.name.clone();
+            let color_now = de.color.clone();
+            let serial_now = de.serial.clone();
+            let me_esc = cx.entity();
+            let me_in = cx.entity();
+            let me_save = cx.entity();
+            let me_save_key = me_save.clone();
+            let focus_click = focus.clone();
+            let focus_sw = focus.clone();
+            let mut sw = div().flex().flex_wrap().gap(px(8.));
+            for c in synk_core::drive_stats::COLORS {
+                let on = c.eq_ignore_ascii_case(&color_now);
+                let c2 = c.to_string();
+                let me = cx.entity();
+                let foc = focus_sw.clone();
+                let v = u32::from_str_radix(c.trim_start_matches('#'), 16).unwrap_or(0xd4f03c);
+                sw = sw.child(
+                    div()
+                        .id(SharedString::from(format!("de-c-{c}")))
+                        .size(px(26.))
+                        .rounded(px(13.))
+                        .bg(rgb(v))
+                        .border_2()
+                        .border_color(if on { dp.t1 } else { gpui_kit::transparent_black().into() })
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            me.update(cx, |t, cx| {
+                                if let Some(d) = &mut t.drive_edit {
+                                    d.color = c2.clone();
+                                }
+                                cx.notify();
+                            });
+                            window.focus(&foc, cx);
+                        }),
+                );
+            }
+            let saved_serial = serial_now.clone();
+            div().absolute().inset_0().child(
+                dialog::backdrop().child(
+                    div()
+                        .id("de-panel")
+                        .w(px(w))
+                        .p(px(18.))
+                        .rounded(px(18.))
+                        .bg(dp.s2)
+                        .border_1()
+                        .border_color(dp.line2)
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(div().flex().items_center().gap(px(8.)).child(synk_ui::icons::lin("drive", 16., dp.t2)).child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(dp.t1).child("Đổi tên / màu ổ")))
+                        .child(div().text_size(px(10.5)).text_color(dp.t3).child(format!("Lưu theo serial ổ: {saved_serial}")))
+                        .child(
+                            div()
+                                .id("de-input")
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .h(px(34.))
+                                .px(px(10.))
+                                .rounded(px(10.))
+                                .bg(dp.s1)
+                                .border_1()
+                                .border_color(if focused { synk_ui::theme::alpha(dp.ok, 0.6) } else { dp.line })
+                                .cursor_text()
+                                .track_focus(&focus)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_size(px(12.))
+                                        .text_color(if name_now.is_empty() { dp.t3 } else { dp.t1 })
+                                        .child(if name_now.is_empty() { "Đặt tên cho ổ (trống = tên mặc định)…".to_string() } else { name_now.clone() }),
+                                )
+                                .when(focused, |d| d.child(div().w(px(1.)).h(px(15.)).bg(dp.ok)))
+                                .on_click(move |_, window, cx| {
+                                    window.focus(&focus_click, cx);
+                                })
+                                .on_key_down(move |e, _, cx| {
+                                    let k = &e.keystroke;
+                                    if k.key == "escape" {
+                                        me_esc.update(cx, |t, cx| {
+                                            t.drive_edit = None;
+                                            cx.notify();
+                                        });
+                                        return;
+                                    }
+                                    if k.key == "enter" {
+                                        me_save_key.update(cx, |t, cx| {
+                                            if let Some(d) = t.drive_edit.take() {
+                                                synk_core::drive_stats::set_profile(&d.serial, &d.name, &d.color);
+                                            }
+                                            cx.notify();
+                                        });
+                                        return;
+                                    }
+                                    me_in.update(cx, |t, cx| {
+                                        if let Some(d) = &mut t.drive_edit {
+                                            match k.key.as_str() {
+                                                "backspace" => {
+                                                    d.name.pop();
+                                                }
+                                                _ => {
+                                                    if !k.modifiers.control && !k.modifiers.platform && !k.modifiers.alt {
+                                                        if let Some(ch) = &k.key_char {
+                                                            if !ch.is_empty() && !ch.chars().any(char::is_control) {
+                                                                for cc in ch.chars() {
+                                                                    if !synk_core::telex::push(&mut d.name, cc) {
+                                                                        d.name.push(cc);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(div().text_size(px(11.)).text_color(dp.t2).child("Màu riêng"))
+                        .child(sw)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .id("de-cancel")
+                                        .px(px(12.))
+                                        .h(px(30.))
+                                        .rounded(px(999.))
+                                        .bg(dp.s3)
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .child(div().text_size(px(11.5)).text_color(dp.t2).child("Huỷ"))
+                                        .on_click({
+                                            let me = cx.entity();
+                                            move |_, _, cx| {
+                                                me.update(cx, |t, cx| {
+                                                    t.drive_edit = None;
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .id("de-save")
+                                        .px(px(14.))
+                                        .h(px(30.))
+                                        .rounded(px(999.))
+                                        .bg(dp.ok)
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x111111)).child("Lưu"))
+                                        .on_click(move |_, _, cx| {
+                                            me_save.update(cx, |t, cx| {
+                                                if let Some(d) = t.drive_edit.take() {
+                                                    synk_core::drive_stats::set_profile(&d.serial, &d.name, &d.color);
+                                                }
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        ),
+                ),
+            )
+        });
+        let dlg = dlg.or_else(|| crate::dondep::dialog(window, cx));
+        let dlg = dlg.or_else(|| {
+            use crate::capnhat::Upd;
+            let Upd::Newer { ver, url, .. } = crate::capnhat::state(cx) else { return None };
+            if !crate::capnhat::is_local(&url) || self.upd_skip == ver {
+                return None;
+            }
+            let me = cx.entity();
+            let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
+            let v2 = ver.clone();
+            Some(
+                div().absolute().inset_0().child(
+                    dialog::backdrop().child(
+                        Dialog::new(format!("Có bản S.ynk {ver} trên ổ cứng"))
+                            .body(format!("Đang dùng {}. Cài ngay: S.ynk tự tắt, thay bản mới rồi mở lại (cài đặt của bạn giữ nguyên).", crate::capnhat::CUR))
+                            .ok("Cài ngay")
+                            .width(w)
+                            .on_pick(move |id, _, cx| {
+                                if id == "ok" {
+                                    match crate::capnhat::install_local(&url, &ver) {
+                                        Ok(()) => cx.quit(),
+                                        Err(e) => {
+                                            log(format!("cai ban cap nhat loi: {e}"));
+                                            sys::tell_user(&format!("Không cài được bản {ver}:\n{e}"));
+                                        }
+                                    }
+                                } else {
+                                    let v = v2.clone();
+                                    me.update(cx, |t, cx| {
+                                        t.upd_skip = v;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    ),
+                ),
+            )
+        });
+
+        let body: AnyElement = match pane {
+            Pane::Home => home.into_any_element(),
+            other => {
+                let inner: AnyElement = match other {
+                    Pane::Dev => crate::thietbi::pane(cx).into_any_element(),
+                    Pane::Keys => crate::tabphim::pane(window, cx).into_any_element(),
+                    Pane::Set => crate::caidat::pane(cx).into_any_element(),
+                    Pane::Clean => crate::dondep::pane(window, cx).into_any_element(),
+                    Pane::Cap => crate::chup::pane(window, cx).into_any_element(),
+                    Pane::Pr => crate::chuyenpr::pane(window, cx).into_any_element(),
+                    Pane::Fm => crate::fontmay::pane(window, cx).into_any_element(),
+                    _ => placeholder(cx, if other == Pane::Cap { "Chụp & quay màn hình" } else { "Dọn dẹp sâu · tăng tốc" }).into_any_element(),
+                };
+                // Home tự dựng thanh tiêu đề; tab khác: thanh tiêu đề + thân cuộn
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .font_family(synk_ui::theme::FONT_UI)
+                    .text_color(p.t1)
+                    .child(tb)
+                    // 1.0.21: lề 14 nằm NGOÀI vùng cuộn → nội dung không chạm mép / góc bo cửa sổ khi cuộn
+                    .child(div().flex_1().min_h_0().flex().flex_col().p(px(14.)).child(div().id("pane-body").flex_1().min_h_0().overflow_y_scroll().child(inner)))
+                    .into_any_element()
+            }
+        };
+        let menu = self.menu.map(|m| {
+            let me = cx.entity();
+            let me2 = cx.entity();
+            let close = move |cx: &mut App| {
+                me.update(cx, |t, cx| {
+                    t.menu = None;
+                    cx.notify();
+                })
+            };
+            let close2 = close.clone();
+            let panel: AnyElement = match m {
+                Menu::Theme => ThemeMenu::new()
+                    .on_pick(move |id, _, cx| {
+                        set_theme(id, cx);
+                        close2(cx);
+                    })
+                    .into_any_element(),
+                Menu::Layout => layout_menu(cx, move |cx| {
+                    me2.update(cx, |t, cx| {
+                        t.menu = None;
+                        cx.notify();
+                    })
+                })
+                .into_any_element(),
+            };
+            div()
+                .id("menu-layer")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| close(cx))
+                .child(
+                    div()
+                        .id("menu-panel")
+                        .absolute()
+                        .top(px(50.))
+                        .right(px(if m == Menu::Theme { 100. } else { 136. }))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(panel),
+                )
+        });
+        let me_key = cx.entity();
+        let me_drop = cx.entity();
+
+        // khung .win: bo 28, viền 1 line2 (ui-standard.css 97-99); phóng to → góc vuông, bỏ viền
+        div()
+            .id("win-root")
+            .size_full()
+            .track_focus(&self.focus)
+            // 1.0.7: thả file .prproj vào bất kỳ đâu trong cửa sổ → sang tab Premiere và mở file đó
+            .on_drop(move |paths: &ExternalPaths, _, cx| {
+                if crate::chuyenpr::drop_paths(cx, paths.paths()) {
+                    me_drop.update(cx, |t, cx| {
+                        t.pane = Pane::Pr;
+                        t.menu = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .on_key_down(move |e, _, cx| {
+                let k = &e.keystroke;
+                if k.key == "escape" {
+                    me_key.update(cx, |t, cx| {
+                        t.menu = None;
+                        cx.notify();
+                    });
+                } else if k.key == "z" && k.modifiers.control && !k.modifiers.shift {
+                    undo_bento(cx);
+                }
+            })
+            .child(
+            div()
+                .relative()
+                .size_full()
+                .bg(p.bg)
+                .when(!maxed, |d| d.rounded(px(28.)).border_1().border_color(p.line2))
+                .overflow_hidden()
+                .child(body)
+                .children(menu)
+                .children(drive_dlg)
+                .children(dlg),
+        )
+    }
+}
+
+/// Menu bố cục (BentoMenu.svelte): 4 mẫu, Tuỳ chỉnh (nếu đang kéo tay), Hoàn tác, mẹo.
+fn layout_menu(cx: &App, close: impl Fn(&mut App) + Clone + 'static) -> Div {
+    let p = &synk_ui::theme::theme(cx).css;
+    let (cur, _) = bento_now(cx);
+    let can_undo = cx.try_global::<BentoG>().is_some_and(|b| !b.undo.is_empty());
+    let item = |id: SharedString, name: &str, on: bool| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .py(px(7.))
+            .px(px(9.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(p.s3))
+            .child(div().flex_1().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(if on { p.t1 } else { p.t2 }).child(name.to_string()))
+            .when(on, |d| d.child(synk_ui::icons::icon("check", 12., p.ok)))
+    };
+    let mut m = menu_box(cx).child(div().px(px(9.)).pt(px(4.)).pb(px(2.)).text_size(px(10.)).text_color(p.t3).child("BỐ CỤC MẪU"));
+    for (id, name, _tip) in PRESETS {
+        let close = close.clone();
+        m = m.child(item(SharedString::from(format!("bm-{id}")), name, cur == id).on_click(move |_, _, cx| {
+            use_preset(id, cx);
+            close(cx);
+        }));
+    }
+    if !PRESETS.iter().any(|x| x.0 == cur) {
+        m = m.child(item("bm-custom".into(), "Tuỳ chỉnh", true));
+    }
+    let close2 = close.clone();
+    m.child(div().h(px(1.)).my(px(4.)).bg(p.line))
+        .child(
+            div()
+                .id("bm-undo")
+                .flex()
+                .items_center()
+                .py(px(7.))
+                .px(px(9.))
+                .rounded(px(8.))
+                .when(can_undo, |d| d.cursor_pointer().hover(|s| s.bg(p.s3)).on_click(move |_, _, cx| {
+                    undo_bento(cx);
+                    close2(cx);
+                }))
+                .when(!can_undo, |d| d.opacity(0.45))
+                .child(div().flex_1().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.t2).child("Hoàn tác"))
+                .child(div().text_size(px(10.5)).text_color(p.t3).child("Ctrl+Z")),
+        )
+        .child(div().max_w(px(220.)).px(px(9.)).py(px(4.)).text_size(px(10.)).text_color(p.t3).child("Kéo khe giữa 2 cột hoặc giữa 2 ô cùng hàng để đổi cỡ."))
+}
+
+/// Tab chưa chuyển sang bản Rust.
+fn placeholder(cx: &App, what: &str) -> Div {
+    let p = &synk_ui::theme::theme(cx).css;
+    div().size_full().flex().items_center().justify_center().child(
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .px(px(28.))
+            .py(px(22.))
+            .rounded(px(18.))
+            .bg(p.s2)
+            .border_1()
+            .border_color(p.line)
+            .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).child(what.to_string()))
+            .child(div().text_size(px(11.5)).text_color(p.t3).child("Chưa chuyển sang bản Rust — vẫn dùng ở S.ynk 0.9.x.")),
+    )
+}
+
+/// `--chup-chinh <thư mục>` (dev): mở cửa sổ chính, chụp lần lượt Trang chủ, menu bố cục, mẫu "Theo dõi", menu chủ đề,
+/// tab Thiết bị, Cài đặt → PNG, rồi thoát. Không ghi bố cục / chủ đề vào ui.json.
+pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    open(cx);
+    cx.spawn(async move |cx| {
+        let wait = |ms: u64| cx.background_executor().timer(Duration::from_millis(ms));
+        wait(4000).await;
+        let steps: [(&str, u64); 12] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-menu-chu-de", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700)];
+        let saved = cx.update(|cx| bento_now(cx));
+        for (name, ms) in steps {
+            cx.update(|cx| {
+                let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
+                let _ = h.update(cx, |t, _, cx| {
+                    match name {
+                        "2-menu-bo-cuc" => t.menu = Some(Menu::Layout),
+                        "3-mau-theo-doi" => {
+                            t.menu = None;
+                            let b = bento_g(cx);
+                            b.preset = "mon".into();
+                            b.layout = Layout::preset("mon");
+                        }
+                        "4-menu-chu-de" => t.menu = Some(Menu::Theme),
+                        "5-thiet-bi" => {
+                            t.menu = None;
+                            t.pane = Pane::Dev;
+                        }
+                        "6-cai-dat" => t.pane = Pane::Set,
+                        "7-don-dep" => t.pane = Pane::Clean,
+                        "8-chup" => t.pane = Pane::Cap,
+                        "9-hien-phim" => t.pane = Pane::Keys,
+                        "10-chuyen-pr" => t.pane = Pane::Pr,
+                        "11-quan-ly-font" => t.pane = Pane::Fm,
+                        // 1.0.25: lọc + mở rộng một họ (kiểm bố cục dòng chi tiết)
+                        "12-font-tim" => {
+                            t.pane = Pane::Fm;
+                            crate::fontmay::dev_open(cx, "cambria", Some("Cambria"));
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+                if name == "5-thiet-bi" {
+                    crate::thietbi::ensure_read(cx);
+                }
+                if name == "7-don-dep" {
+                    crate::dondep::ensure(cx);
+                }
+                if name == "8-chup" {
+                    crate::chup::ensure(cx); // không chụp thật (khỏi thêm ảnh vào thư viện của người dùng)
+                }
+            });
+            wait(ms.max(400)).await;
+            let out = dir.join(format!("{name}.png"));
+            cx.update(|cx| {
+                let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
+                let _ = h.update(cx, |_, window, _| {
+                    let r = synk_ui::shot::hwnd_of(window).ok_or("khong co HWND".to_string()).and_then(|hw| synk_ui::shot::capture(hw, &out));
+                    log(format!("chup chinh: {r:?} → {}", out.display()));
+                });
+            });
+        }
+        cx.update(|cx| {
+            let b = bento_g(cx);
+            b.preset = saved.0;
+            b.layout = saved.1;
+            cx.quit();
+        });
+    })
+    .detach();
+}

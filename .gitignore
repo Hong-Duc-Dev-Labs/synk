@@ -1,0 +1,36 @@
+# Rust
+/target/
+/target-thu/
+**/target/
+**/target-thu/
+
+# Node / mock-ui
+**/node_modules/
+**/dist/
+**/.vite/
+
+# Phát hành & bàn giao (không commit binary / zip)
+/release/
+/BAN-GIAO/
+/1-BAN-CHAY/
+/2-MA-NGUON/
+/DOC-TRUOC.txt
+/TIEP-TUC.md
+*.exe
+*.pdb
+*.zip
+!mock-ui/public/**/*.zip
+
+# Khoá, bí mật
+*.key
+*.pem
+*.pfx
+.env
+.env.*
+
+# IDE / hệ điều hành
+.claude/settings.local.json
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/

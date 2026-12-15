@@ -1,0 +1,17 @@
+[package]
+name = "synk-ui"
+description = "S.ynk — nền giao diện GPUI tự vẽ theo CSS gốc (theme, font, widget, LCD)"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+gpui-kit = "0.13"
+raw-window-handle = "0.6"
+png = "0.18"
+
+[dependencies.windows]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi"]
+
+[dev-dependencies]
+serde_json = "1"

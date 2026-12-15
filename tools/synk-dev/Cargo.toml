@@ -1,0 +1,10 @@
+[package]
+name = "synk-dev"
+description = "S.ynk - cong cu dong lenh thu phan thiet bi ngoai vi (synk-core::periph)"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+synk-core = { path = "../../crates/synk-core" }
+serde_json = "1"

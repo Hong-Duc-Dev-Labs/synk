@@ -1,0 +1,5 @@
+/* 08/12: font nhúng (người dùng chọn Be Vietnam Pro + JetBrains Mono) — mọi máy hiện giống nhau, offline. */
+@font-face{font-family:"Be Vietnam Pro";src:url("./BeVietnamPro-Regular.ttf") format("truetype");font-weight:400;font-style:normal;font-display:block}
+@font-face{font-family:"Be Vietnam Pro";src:url("./BeVietnamPro-SemiBold.ttf") format("truetype");font-weight:500 700;font-style:normal;font-display:block}
+@font-face{font-family:"JetBrains Mono";src:url("./JetBrainsMono-Regular.woff2") format("woff2");font-weight:400;font-style:normal;font-display:block}
+@font-face{font-family:"JetBrains Mono";src:url("./JetBrainsMono-SemiBold.woff2") format("woff2");font-weight:500 700;font-style:normal;font-display:block}

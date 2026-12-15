@@ -1,0 +1,75 @@
+﻿## [1.0.29] — 15/12/2026
+### TP35 bản thường (2FC6:F092)
+- Nhận diện EPZ TP35 bản thường (VID 2FC6 / PID F092) ngoài TP35 Pro (3302:43E6); trước đây model này không hiện trong tab Thiết bị.
+- Trang riêng cho TP35: giải thích model chỉ có HID consumer control + loa, không mở kênh Walkplay HID 64 byte nên không chỉnh được EQ/bộ lọc/mic; vẫn điều khiển được âm lượng Windows của loa TP35.
+- Thẻ TP35 hiện ở Trang chủ và cột thiết bị; cập nhật danh sách thiết bị hỗ trợ.
+
+## [1.0.28] — 15/12/2026
+### TP35 Pro
+- Ghi bộ lọc DAC thật (cmd `0x11`, mã 1..5, chờ codec cấu hình lại 700 ms), đọc lại khi mở trang.
+- Đọc/ghi gain micro ADC (cmd `0x02`, −15…+15 dB, mã hoá 16-bit signed ×32767/15), bật/tắt lọc ồn ENC (cmd `0x1B`), cân bằng trái/phải (cmd `0x16`, 2 gói/lần).
+- UI dùng giá trị đọc thật cho bộ lọc / gain mic / ENC; slider gain mic và cân bằng ghi khi thả tay.
+- Lưu ý: các lệnh lọc/mic/ENC/cân bằng theo tài liệu giao thức Walkplay (devicePEQ), chưa có thiết bị TP35 Pro trong lúc build để xác nhận trên phần cứng.
+- Vẫn là bản mẫu: đèn trên máy, gain thấp/cao, Class-H/AB, Loudness, nghe lại mic qua tai nghe.
+
+## [1.0.27] — 15/12/2026
+### Bluetooth
+- Theo dõi % pin thiết bị Bluetooth đang kết nối: đọc thuộc tính PnP `DEVPKEY_Bluetooth_BatteryLevel` (không cần admin/PowerShell), lọc bỏ node dịch vụ GATT/Avrcp, gộp theo địa chỉ MAC.
+- Tab Thiết bị có mục Bluetooth + trang chi tiết pin, vẽ lịch sử 7 ngày, cảnh báo pin yếu; thẻ thiết bị ở Trang chủ và khay cũng hiện pin.
+- Lưu lịch sử vào `%LOCALAPPDATA%\S.ynk\bt-battery.json` (mẫu mới mỗi 10 phút hoặc khi pin đổi, cập nhật 20 giây/lần); thiết bị Classic không báo Battery Service hiện “không rõ pin”.
+### Ổ đĩa & sức khoẻ
+- Nhiều ổ USB: theo dõi tốc độ/độ bận từng ổ (PDH), chọn ổ đích trong “Ổ & sức khoẻ”, nhớ theo serial (`drives.json`).
+- Tên + màu riêng từng ổ theo serial, hiện ở thẻ trang chủ, danh sách ổ và “Ổ & sức khoẻ”; hộp đổi tên/màu.
+- Đọc NVMe SMART (nhiệt độ, % tuổi thọ, giờ chạy, tổng byte ghi/đọc), lịch sử ghi/đọc theo ngày, chính sách tháo Windows (Quick removal / Better performance — chỉ hiển thị).
+- Nhiệt SSD từ SMART; nhiệt CPU từ cảm biến sysinfo khi máy có. RAM/chipset vẫn “—”.
+### Phím tắt, nhắc về nhà, font
+- Đổi tổ hợp phím toàn máy trong tab Chụp (chụp vùng, chụp toàn màn, quay, hút màu, mở màn tháo ổ); hook bắt tổ hợp mới, lưu `hk_*`; PrtSc vẫn cố định là phím chụp nhanh.
+- Cài đặt có “Nhắc về nhà lúc 17:30”: mở Trang chủ và hỏi tháo an toàn khi đang cắm ổ USB.
+- Quản lý font: cài font vào tài khoản (chọn nhiều file, chép vào `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, ghi HKCU Fonts, AddFontResource + WM_FONTCHANGE), gỡ font tài khoản; ô tìm/đổi tên ổ có gõ Telex tiếng Việt tối giản.
+- Razer Viper V3 Pro: sửa/thêm/bớt mức DPI và công tắc nhiều mức ghi thật bằng `set_dpi_stages` (đọc lại xác nhận).
+
+## [1.0.26] — 15/12/2026
+### Bảo mật & cập nhật
+- Cài bản mới trên ổ cứng: kiểm tra SHA-256 khớp `checksums.txt` / `SHA256SUMS.txt` trước khi chạy; hỗ trợ bộ cài `S.ynk-Setup-vX.exe` (chạy `/VERYSILENT`) bên cạnh gói zip cũ; bỏ dò đường dẫn cứng của máy dev, chỉ dùng thư mục `update_dir` trong `chup.txt`; báo lỗi rõ khi cài thất bại.
+- Google Lens: menu Dịch và thông báo tiến trình nói rõ ảnh vùng chọn được gửi lên Google Lens khi Dịch / Copy chữ / tìm ảnh.
+### Tính năng
+- `Win+Shift+E` mở thẳng Trang chủ (màn tháo ổ) từ bất kỳ đâu.
+- Dọn dẹp › App khởi động cùng máy: ô tìm theo tên app hoặc nhà phát hành (gõ trực tiếp, Esc xoá, Xoá lùi).
+- Tab Thiết bị: hiện dòng mô tả rõ phần đọc/ghi thật và phần bản mẫu thay vì chỉ badge.
+### Sửa & tài liệu
+- Gỡ `.cargo/config.toml` trỏ tới thư mục `vendor` không có trong gói để build lại được từ Cargo.lock + cache/mạng (cần toolchain nightly cho `gpui-pre`).
+- README, DESIGN, DOC-TRUOC phản ánh app Rust GPUI là nguồn sự thật và danh sách đã ship / chưa ship.
+- Đồng bộ comment version 1.0.25 (trước ghi 1.0.26 / 1.0.27 dù chưa phát hành riêng).
+
+## [1.0.25] — 14/12/2026
+### Google Lens & Dịch (trong lớp phủ chụp)
+- **Dịch** chạy bằng Google Lens (endpoint Chrome Lens overlay, không cần khoá người dùng): đọc chữ mọi ngôn ngữ kể cả tiếng Việt/Trung/Nhật, dịch rồi **vẽ chữ dịch đè lên đúng khung từng dòng như Google Lens**; bấm lại để xem ảnh gốc / bản dịch; bấm Xong lưu ảnh kèm chữ dịch; bản dịch tự chép vào clipboard và cập nhật thẻ "Chữ trong ảnh" ở tab Chụp.
+- Văn bản vốn đã là ngôn ngữ đích (vd tiếng Việt khi đích là Tiếng Việt) → tự dịch sang ngôn ngữ còn lại (vi ↔ en) thay vì trả lại y nguyên; ngôn ngữ đích được lưu vào cài đặt, nhớ sau khi mở lại app.
+- **Copy chữ** dùng Google Lens đọc chữ mọi ngôn ngữ + tô dấu nhẹ lên từng dòng như Live Text; bấm lại để ẩn dấu. Lỗi mạng → rơi về Windows OCR / Google Dịch chữ.
+- Menu ▾ thêm "Dịch bằng Google Lens · vẽ đè lên ảnh" và "Mở Google Lens trong trình duyệt — dịch trang"; nút tìm ảnh Lens gửi JPEG kèm cả nét vẽ chú thích.
+- Lưu ý: khi bấm Dịch / Copy chữ / Lens, ảnh vùng chọn được gửi lên Google (trước đây Dịch / Copy chữ chỉ gửi chữ).
+- Sửa: trước đây Dịch chỉ dùng Windows OCR tiếng Anh → chữ tiếng Việt bị đọc sai (vd "một" → "mét"), và dịch sang chính tiếng Việt thành ra không đổi gì.
+### Quản lý font
+- Ô **Quản lý font** ở Trang chủ (và Cài đặt) mở danh sách font đã cài trong Windows: họ, kiểu, file, nguồn (máy / chỉ tôi) và dung lượng.
+- Tìm theo tên họ hoặc tên file; bấm một họ để xem đủ kiểu và từng file. Mở thư mục chứa file hoặc chép đường dẫn. Nút Quét lại khi vừa cài thêm font.
+- Chỉ xem — không cài / gỡ font. Font trên ổ USB nạp tạm vẫn ở Cài đặt › Font đi theo ổ.
+### Sửa nháy màn hình khi chụp / hút màu
+- Bấm Chụp (PrtSc, nút Chụp) hoặc Hút màu: cả màn hình nháy sáng ~50 ms trước khi lớp phủ đứng hình hiện ra. Ảnh nền lớp phủ là `Image` của GPUI — giải mã ở nền nên 2–3 khung đầu cửa sổ phủ chỉ có nền trắng, kèm thanh gợi ý.
+- Giờ dựng `RenderImage` đồng bộ từ điểm ảnh đã chụp: khung hình đầu đã có ảnh, không còn nháy. Hút màu vẫn chép đúng mã màu tại điểm bấm.
+- Sửa lỗi ảnh nền lớp phủ bị âm bản (đỏ↔xanh): `RenderImage` của GPUI nhận BGRA, còn ảnh chụp là RGBA — giờ đổi kênh trước khi dựng; đọc màu hút màu lấy thẳng từ ảnh RGBA gốc.
+### Phím tắt hút màu
+- Win + Shift + C mở thẳng hút màu (như bấm ô Hút màu ở tab Chụp): bấm 1 điểm để chép mã màu, kéo để lấy màu trung bình vùng, Esc để huỷ. Hook bàn phím nuốt tổ hợp này nên app khác không nhận (cùng cơ chế Win + Shift + S / R).
+- Tab Chụp › Phím tắt & lưu có thêm dòng "Hút màu"; Cài đặt ghi rõ tổ hợp.
+### Lề cửa sổ
+- Cửa sổ không viền vẫn giữ khung của Windows ở trái/phải/dưới (8 px) mà bỏ ở trên → app thụt vào một viền đen không đều. Giờ vùng vẽ phủ kín cửa sổ: 4 cạnh đều nhau, góc bo do app tự vẽ.
+- Kéo cạnh/góc để đổi cỡ vẫn chạy (tự mở vòng đổi cỡ của Windows); phóng to thì vừa đúng vùng làm việc, không tràn ra ngoài màn hình.
+
+## [1.0.24] — 14/12/2026
+### EPZ TP35 Pro
+- Áp dụng 15 mẫu EQ và chỉnh tay 10 băng tần vào RAM. Trong bảng nâng cao, bấm ô Loại để đổi PK, LS, HS, LP hoặc HP.
+- Giữ A/B để nghe EQ phẳng. Đặt lại chỉ áp dụng mẫu Phẳng. Bật EQ rồi bấm Lưu vào máy để ghi EQ vào bộ nhớ lâu dài.
+- Gửi mức tiền khuếch đại khi thả thanh trượt hoặc bấm mức gợi ý. Khả năng lưu và đọc lại phụ thuộc firmware.
+
+## [1.0.23] — 13/12/2026
+### Sửa lỗi
+- Nút X trên thanh công cụ chụp màn hình giờ hủy thao tác như phím Esc, không lưu ảnh hay chép vào bộ nhớ đệm.

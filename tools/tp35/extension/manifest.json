@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "S.ynk · Ghi gói TP35",
+  "version": "1.0",
+  "description": "Chỉ GHI LẠI gói tin web peq.szwalkplay.com gửi/nhận với DAC TP35 để S.ynk học giao thức. Không gửi gì ra ngoài.",
+  "content_scripts": [
+    {
+      "matches": ["https://peq.szwalkplay.com/*"],
+      "js": ["ghi.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

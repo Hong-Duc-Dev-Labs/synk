@@ -1,0 +1,42 @@
+[package]
+name = "synk"
+description = "S.ynk 1.0 - exe GPUI: khay he thong, cua so khay, cua so chinh Trang chu + thao o (GD 4)"
+build = "build.rs"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "synk"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.13"
+synk-ui = { path = "../synk-ui" }
+synk-core = { path = "../synk-core" }
+prproj-core = { path = "../prproj-core" }
+tray-icon = "0.21"
+async-channel = "2"
+png = "0.18"
+# 1.0.26: dựng sẵn ảnh nền lớp phủ chụp (RenderImage) từ điểm ảnh — hết nháy nền trắng ở 2–3 khung đầu
+image = "0.25"
+raw-window-handle = "0.6"
+serde_json = "1"
+
+[dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_Security",
+]
+
+[build-dependencies]
+embed-resource = "3"

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="28 38 225 225">
+  <!-- S.ynk logo 3 (08/12/2026) — tự đổi theo chế độ sáng / tối của hệ thống. Gốc Illustrator: S.ynk-logo-3-goc.svg -->
+  <style>
+    .ring{fill:none;stroke:#5cfb78;stroke-width:3}.on,.dot{fill:#5cfb78}.off{fill:#2a2d3a}.ch{fill:#fff}
+    @media (prefers-color-scheme: light){.ch{fill:#0d0e13}.off{fill:#d6d9e1}.ring{stroke:#1fbf45}.on,.dot{fill:#1fbf45}}
+  </style>
+  <path class="ring" d="M251.42,150.27c0-31.46-.6-65.62-22.84-87.86-22.24-22.24-56.41-22.85-87.87-22.85s-65.61.61-87.85,22.85-22.84,56.4-22.84,87.86.6,65.61,22.84,87.85c22.24,22.24,56.41,22.84,87.85,22.84s65.63-.59,87.87-22.84C250.82,215.88,251.42,181.73,251.42,150.27Z" vector-effect="non-scaling-stroke"/><circle class="off" cx="92.77" cy="92.95" r="11.72"/><circle class="on" cx="124.74" cy="92.95" r="11.72"/><circle class="on" cx="156.7" cy="92.95" r="11.72"/><circle class="on" cx="188.67" cy="92.95" r="11.72"/><circle class="on" cx="92.77" cy="121.6" r="11.72"/><circle class="off" cx="188.67" cy="121.6" r="11.72"/><circle class="off" cx="92.77" cy="150.27" r="11.72"/><circle class="on" cx="124.74" cy="150.27" r="11.72"/><circle class="on" cx="156.7" cy="150.27" r="11.72"/><circle class="off" cx="188.67" cy="150.27" r="11.72"/><circle class="off" cx="92.77" cy="178.92" r="11.72"/><circle class="off" cx="156.7" cy="178.92" r="11.72"/><circle class="off" cx="124.74" cy="121.6" r="11.72"/><circle class="on" cx="188.67" cy="178.92" r="11.72"/><circle class="on" cx="92.77" cy="207.59" r="11.72"/><circle class="on" cx="124.74" cy="207.59" r="11.72"/><circle class="on" cx="156.7" cy="207.59" r="11.72"/><circle class="off" cx="188.67" cy="207.59" r="11.72"/>
+</svg>

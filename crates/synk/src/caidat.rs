@@ -1,0 +1,1133 @@
+//! Màn Cài đặt của cửa sổ chính (nút bánh răng) — bám 1:1 Settings.svelte (.set2: cột 760, thẻ .cp-set, hàng .r):
+//! Chung · Hiện phím / chuột · Màn chấm sáng · Ảnh & video · Font đi theo ổ · Sao lưu nhanh · Giới thiệu (+ cập nhật) · Có gì mới.
+//! Lõi: synk-core caidat.rs (tự chạy, thư mục lưu, tự xoá), fonts.rs, backup.rs; cập nhật: capnhat.rs.
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use synk_core::{backup, caidat as core, fonts};
+use synk_ui::icons::{icon, layered, lin};
+use synk_ui::theme::{alpha, theme, FONT_MONO};
+use synk_ui::widgets::controls::{Btn, Seg, Toggle};
+use synk_ui::widgets::wave::WaveSpeed;
+
+use crate::capnhat::{self, Upd};
+use crate::hienphim;
+
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+
+/// Trạng thái riêng của màn Cài đặt (tiến độ sao lưu, mở rộng danh sách…).
+#[derive(Default)]
+pub struct Cd {
+    bk_busy: bool,
+    bk_prog: Option<backup::Prog>,
+    bk_err: String,
+    bk_cancelled: bool,
+    picking: bool,
+    fam_all: bool,
+    news_all: bool,
+}
+impl Global for Cd {}
+
+fn cd(cx: &App) -> &Cd {
+    static DEF: std::sync::OnceLock<Cd> = std::sync::OnceLock::new();
+    cx.try_global::<Cd>().unwrap_or_else(|| DEF.get_or_init(Cd::default))
+}
+fn cd_mut(cx: &mut App) -> &mut Cd {
+    cx.default_global::<Cd>()
+}
+
+/// Sự kiện lõi liên quan (main.rs chuyển sang): tiến độ sao lưu, font đổi.
+pub fn on_core(cx: &mut App, e: &synk_core::sink::Event) {
+    use synk_core::sink::Event;
+    match e {
+        Event::Backup(p) => cd_mut(cx).bk_prog = Some(p.clone()),
+        Event::Fonts(_) => {}
+        _ => return,
+    }
+    crate::chinh::redraw(cx);
+}
+
+/// Sao lưu ngay (nút trong Cài đặt + chip sao lưu trên thẻ ổ ở Trang chủ).
+pub fn run_backup(cx: &mut App, letter: String, label: String) {
+    if cd(cx).bk_busy {
+        return;
+    }
+    let c = cd_mut(cx);
+    c.bk_busy = true;
+    c.bk_err.clear();
+    c.bk_cancelled = false;
+    c.bk_prog = None;
+    bg(cx, move || backup::bk_run(letter, Some(label)), |cx, r| {
+        let c = cd_mut(cx);
+        c.bk_busy = false;
+        match r {
+            Err(e) if e.contains("huỷ") => c.bk_cancelled = true,
+            Err(e) => c.bk_err = e,
+            Ok(_) => {}
+        }
+        BK_CACHE.lock().unwrap().0 = None; // đọc lại "lần cuối"
+    });
+    crate::chinh::redraw(cx);
+}
+
+/// bấm chip sao lưu trên thẻ ổ: sao lưu ổ đang theo dõi ngay
+pub fn backup_now(cx: &mut App) {
+    let Some(d) = crate::model::model(cx).st.drive.clone() else { return };
+    run_backup(cx, d.1.to_string(), d.0.to_string());
+}
+
+/// (lúc đọc, số thư mục nguồn, lần sao lưu cuối ms) — cài đặt đọc từ file, không đọc mỗi khung hình
+static BK_CACHE: std::sync::Mutex<(Option<std::time::Instant>, usize, Option<u64>)> = std::sync::Mutex::new((None, 0, None));
+
+/// 1.0.8 — chữ chip sao lưu trên thẻ ổ (web Main.svelte .bkchip): None = chưa chọn thư mục nguồn (không hiện)
+pub fn home_backup(cx: &App) -> Option<SharedString> {
+    let (n, last) = {
+        let mut g = BK_CACHE.lock().unwrap();
+        if g.0.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+            let bs = serde_json::to_value(backup::bk_state()).unwrap_or_default();
+            g.1 = bs["sources"].as_array().map(|a| a.len()).unwrap_or(0);
+            g.2 = bs["last"]["at"].as_u64();
+            g.0 = Some(std::time::Instant::now());
+        }
+        (g.1, g.2)
+    };
+    if n == 0 {
+        return None;
+    }
+    let c = cd(cx);
+    if c.bk_busy {
+        let pc = match &c.bk_prog {
+            Some(p) if p.total_bytes > 0 => ((p.bytes as f64 / p.total_bytes as f64) * 100.).round().min(100.) as u32,
+            _ => 0,
+        };
+        return Some(format!("{pc}%").into());
+    }
+    if !c.bk_err.is_empty() {
+        return Some("Sao lưu lỗi".into());
+    }
+    Some(match last {
+        Some(at) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(at);
+            let m = now.saturating_sub(at) as f64 / 60e3;
+            if m < 1. {
+                "vừa xong".into()
+            } else if m < 60. {
+                format!("{} phút trước", m.round())
+            } else if m < 1440. {
+                format!("{} giờ trước", (m / 60.).round())
+            } else {
+                format!("{} ngày trước", (m / 1440.).round())
+            }
+        }
+        None => "Chưa sao lưu".into(),
+    }.into())
+}
+
+/// Chạy việc nặng ở luồng nền rồi cập nhật giao diện.
+fn bg<T: Send + 'static>(cx: &mut App, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut App, T) + 'static) {
+    let t = cx.background_spawn(async move { work() });
+    cx.spawn(async move |cx| {
+        let r = t.await;
+        cx.update(|cx| {
+            done(cx, r);
+            crate::chinh::redraw(cx);
+        });
+    })
+    .detach();
+}
+
+/// Icon nét mảnh theo tên hàng / tiêu đề thẻ (Settings.svelte `<Lin>`).
+fn ico_for(k: &str) -> Option<&'static str> {
+    Some(match k {
+        "Chung" => "gear",
+        "Tự chạy cùng Windows" | "Bật lớp phủ" | "Tự nạp font khi cắm ổ" | "Tự sao lưu khi trượt tháo" => "power",
+        "Phím tắt chụp / quay" => "command",
+        "Dịch chữ trong ảnh sang" => "translate",
+        "Hiện phím / chuột" => "keyboard",
+        "Màn chấm sáng" => "dots",
+        "Ảnh & video" => "image",
+        "Thư mục lưu" | "Thư mục font trên ổ" | "Thư mục cài đặt" => "folder",
+        "Tự xoá sau 30 ngày" => "trash",
+        "Font đi theo ổ" | "Font đã cài trong Windows" => "font",
+        "Sao lưu nhanh" | "Nơi lưu" => "backup",
+        "Tự kiểm tra khi mở S.ynk" => "cloud",
+        "Nhật ký (log)" => "log",
+        "Có gì mới" => "sparkle",
+        k if k.starts_with("Thư mục trên ổ") => "folder",
+        _ => return None,
+    })
+}
+
+fn tag(cx: &App, text: &str, warn: bool) -> Div {
+    let p = &theme(cx).css;
+    div()
+        .px(px(7.))
+        .py(px(1.))
+        .rounded(px(999.))
+        .bg(p.s2)
+        .border_1()
+        .border_color(if warn { alpha(p.warn, 0.4) } else { p.line })
+        .text_size(px(9.5))
+        .text_color(if warn { p.warn } else { p.t2 })
+        .child(text.to_string())
+}
+
+/// Thẻ `.card.cp-set`: tiêu đề + các hàng (viền trên giữa các hàng).
+pub(crate) fn card(cx: &App, title: &str, rows: Vec<AnyElement>) -> Div {
+    card_t(cx, title, None, rows)
+}
+
+fn card_t(cx: &App, title: &str, tg: Option<(&str, bool)>, rows: Vec<AnyElement>) -> Div {
+    let p = &theme(cx).css;
+    let mut list = div().flex().flex_col().mt(px(6.));
+    for (i, r) in rows.into_iter().enumerate() {
+        list = list.child(div().when(i > 0, |d| d.border_t_1().border_color(p.line)).child(r));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .px(px(16.))
+        .py(px(14.))
+        .rounded(px(18.))
+        .bg(p.s2)
+        .border_1()
+        .border_color(p.line)
+        .child(title_bar(cx, title, tg))
+        .child(list)
+}
+
+fn title_bar(cx: &App, title: &str, tg: Option<(&str, bool)>) -> Div {
+    let p = &theme(cx).css;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .when_some(ico_for(title), |d, i| d.child(lin(i, 15., p.t2)))
+        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t2).child(title.to_string()))
+        .when_some(tg, |d, (t, w)| d.child(tag(cx, t, w)))
+}
+
+/// Dòng mô tả: (chữ, là đường dẫn?) — đường dẫn mono, 1 dòng, màu t2.
+type Line = (String, bool);
+
+fn desc_lines(cx: &App, lines: &[Line]) -> Vec<AnyElement> {
+    let p = &theme(cx).css;
+    lines
+        .iter()
+        .filter(|(t, _)| !t.is_empty())
+        .map(|(t, path)| {
+            if *path {
+                div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(FONT_MONO).text_size(px(10.)).text_color(p.t2).child(t.clone()).into_any_element()
+            } else {
+                div().text_size(px(10.)).text_color(p.t3).child(t.clone()).into_any_element()
+            }
+        })
+        .collect()
+}
+
+fn rowx(cx: &App, k: &str, tg: Option<&str>, lines: &[Line], ctl: impl IntoElement, top: bool) -> AnyElement {
+    let p = &theme(cx).css;
+    div()
+        .flex()
+        .when(!top, |d| d.items_center())
+        .gap(px(12.))
+        .py(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when_some(ico_for(k), |d, i| d.child(lin(i, 13., p.t3)))
+                        .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(k.to_string()))
+                        .when_some(tg, |d, t| d.child(tag(cx, t, false))),
+                )
+                .children(desc_lines(cx, lines)),
+        )
+        .child(div().flex_none().flex().items_center().gap(px(8.)).when(top, |d| d.self_start().mt(px(14.))).child(ctl))
+        .into_any_element()
+}
+
+/// Hàng `.r`: chữ đậm + mô tả xám bên trái, điều khiển bên phải.
+pub(crate) fn row(cx: &App, k: &str, desc: impl Into<SharedString>, ctl: impl IntoElement) -> AnyElement {
+    let d: SharedString = desc.into();
+    rowx(cx, k, None, &[(d.to_string(), false)], ctl, false)
+}
+
+fn lnk(cx: &App, id: &'static str, text: &str, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
+    let p = &theme(cx).css;
+    div().id(id).cursor_pointer().text_size(px(10.)).text_color(p.t2).hover(|d| d.underline()).child(text.to_string()).on_click(move |_, _, cx| f(cx))
+}
+
+/// Hàng trạng thái `.r.fst`: chấm màu + dòng đậm + dòng phụ + nút.
+fn status_row(cx: &App, tone: Rgba, head: &str, sub: &str, spin: bool, ctl: impl IntoElement) -> AnyElement {
+    let p = &theme(cx).css;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .py(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(if spin {
+                            div().size(px(10.)).rounded(px(5.)).border_2().border_color(p.line2).flex_none()
+                        } else {
+                            div().size(px(7.)).rounded(px(4.)).bg(tone).flex_none()
+                        })
+                        .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(head.to_string())),
+                )
+                .when(!sub.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.t3).child(sub.to_string()))),
+        )
+        .child(div().flex_none().flex().items_center().gap(px(8.)).child(ctl))
+        .into_any_element()
+}
+
+pub(crate) fn hp_change(cx: &mut App, f: impl FnOnce(&mut synk_core::inputviz::Config)) {
+    hienphim::change(cx, f);
+    crate::chinh::redraw(cx);
+}
+
+fn open_dir(p: std::path::PathBuf) {
+    let _ = std::fs::create_dir_all(&p);
+    let _ = std::process::Command::new("explorer.exe").arg(p).spawn();
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn ago(t: u64) -> String {
+    let m = now_ms().saturating_sub(t) as f64 / 60e3;
+    if m < 1. {
+        "vừa xong".into()
+    } else if m < 60. {
+        format!("{} phút trước", m.round())
+    } else if m < 1440. {
+        format!("{} giờ trước", (m / 60.).round())
+    } else {
+        format!("{} ngày trước", (m / 1440.).round())
+    }
+}
+
+fn fsz(b: u64) -> String {
+    let b = b as f64;
+    if b <= 0. {
+        "0 MB".into()
+    } else if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9).replace('.', ",")
+    } else if b >= 1e6 {
+        format!("{} MB", (b / 1e6).round())
+    } else {
+        format!("{} KB", (b / 1e3).round().max(1.))
+    }
+}
+
+fn dur(ms: u64) -> String {
+    if ms < 60_000 {
+        format!("{} giây", (ms as f64 / 1e3).round().max(1.))
+    } else {
+        format!("{} phút", (ms as f64 / 60e3).round())
+    }
+}
+
+fn grp(n: usize) -> String {
+    // 12345 → 12.345 (vi-VN)
+    let s = n.to_string();
+    let mut o = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            o.push('.');
+        }
+        o.push(c);
+    }
+    o
+}
+
+/// "build" = ngày sửa của exe, đổi sang giờ máy (không kéo thêm crate giờ).
+fn built_txt() -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let Some(m) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()) else { return String::new() };
+    let Ok(m) = m.duration_since(std::time::UNIX_EPOCH) else { return String::new() };
+    fn days(y: i64, mo: i64, d: i64) -> i64 {
+        let y = if mo <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+        era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+    }
+    let t = unsafe { GetLocalTime() };
+    let local_now = days(t.wYear as i64, t.wMonth as i64, t.wDay as i64) * 86400 + t.wHour as i64 * 3600 + t.wMinute as i64 * 60 + t.wSecond as i64;
+    let utc_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let off = ((local_now - utc_now) as f64 / 900.).round() as i64 * 900;
+    let s = m.as_secs() as i64 + off;
+    let (dd, rem) = (s.div_euclid(86400), s.rem_euclid(86400));
+    let z = dd + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if mo <= 2 { 1 } else { 0 };
+    format!("{d}/{mo}/{y} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
+}
+
+pub fn pane(cx: &App) -> Div {
+    let p = &theme(cx).css;
+    let st = core::set_get();
+    let drive = crate::model::model(cx).st.drive.clone();
+    let letter = drive.as_ref().map(|d| d.1.to_string());
+    let dname = drive.as_ref().map(|d| d.0.to_string()).unwrap_or_default();
+
+    // ---------------- thanh trên: "Cài đặt" + ✕ đóng
+    let top = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .pl(px(14.))
+        .pr(px(6.))
+        .py(px(6.))
+        .rounded(px(999.))
+        .bg(p.s2)
+        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Cài đặt"))
+        .child(
+            div()
+                .id("set-x")
+                .cursor_pointer()
+                .size(px(28.))
+                .rounded(px(14.))
+                .bg(p.s3)
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|d| d.bg(rgb(0xe5484d)))
+                .child(icon("close-sm", 13., p.t2))
+                .on_click(|_, _, cx| crate::chinh::go_tab(cx, "home")),
+        );
+
+    // ---------------- Chung
+    let tr_en = crate::chup::tr_en(cx);
+    let home_remind = synk_core::settings::setting("home_remind").map(|v| v == "1").unwrap_or(false);
+    let chung = card_t(
+        cx,
+        "Chung",
+        None,
+        vec![
+            row(
+                cx,
+                "Tự chạy cùng Windows",
+                "Mở máy là S.ynk chạy ẩn dưới khay (không mở cửa sổ) — phím chụp và theo dõi ổ sẵn sàng ngay.",
+                Toggle::new("set-auto", st.autostart).on_toggle(|on, _, cx| {
+                    if let Err(e) = core::set_autostart(on) {
+                        crate::sys::log(format!("tu chay loi: {e}"));
+                    }
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+            row(
+                cx,
+                "Phím tắt chụp / quay",
+                "PrtSc, Win + Shift + S, Win + Shift + R, Win + Shift + C (hút màu), Win + Shift + E (mở màn tháo ổ) — đổi tổ hợp chụp ở tab Chụp.",
+                Btn::new("set-keys", "Mở").on_click(|_, _, cx| crate::chinh::go_tab(cx, "cap")),
+            ),
+            row(
+                cx,
+                "Nhắc về nhà lúc 17:30",
+                "Mỗi ngày lúc 17:30, nếu đang cắm ổ USB: mở Trang chủ và hỏi tháo an toàn trước khi về. App có dữ liệu chưa lưu vẫn hỏi bạn trước khi đóng.",
+                Toggle::new("set-home-remind", home_remind).on_toggle(|on, _, cx| {
+                    synk_core::settings::set_setting("home_remind", if on { "1" } else { "0" });
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+            row(
+                cx,
+                "Dịch chữ trong ảnh sang",
+                "Mặc định cho nút Dịch ở lớp phủ chụp — dùng Google Lens (ảnh gửi lên Google khi bấm Dịch / Copy chữ); vẫn đổi được ở menu ▾ cạnh nút.",
+                Seg::new("set-tr", ["Tiếng Việt", "English"], tr_en as usize).on_pick(|i, _, cx| {
+                    crate::chup::set_tr_en(cx, i == 1);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+        ],
+    );
+
+    // ---------------- Hiện phím / chuột
+    let enabled = cx.global::<hienphim::Hp>().st.cfg.enabled;
+    let hp = card_t(
+        cx,
+        "Hiện phím / chuột",
+        Some(("mới", false)),
+        vec![row(
+            cx,
+            "Bật lớp phủ",
+            "Hiện phím tắt và chuột khi quay màn hình hướng dẫn. Vị trí, kiểu phím, màu, chuột… chỉnh ở tab Hiện phím.",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(Btn::new("hp-open", "Mở tab").on_click(|_, _, cx| crate::chinh::go_keys(cx)))
+                .child(Toggle::new("hp-on", enabled).on_toggle(|on, _, cx| {
+                    let tx = cx.global::<crate::HpTx>().0.clone();
+                    hienphim::set_enabled(cx, on, &tx);
+                    crate::chinh::redraw(cx);
+                })),
+        )],
+    );
+
+    // ---------------- Màn chấm sáng
+    let lv = cx.global::<crate::khay::CfgG>().0.wave();
+    let wave = card_t(
+        cx,
+        "Màn chấm sáng",
+        None,
+        vec![div()
+            .py(px(10.))
+            .child(WaveSpeed::new("set-wave", lv).inline().on_pick(|i, _, cx| {
+                cx.global_mut::<crate::khay::CfgG>().0.set_wave(i);
+                cx.global_mut::<crate::model::Model>().st.wave = i;
+                cx.refresh_windows();
+            }))
+            .into_any_element()],
+    );
+
+    // ---------------- Ảnh & video
+    let picking = cd(cx).picking;
+    let save_row = rowx(
+        cx,
+        "Thư mục lưu",
+        st.default_dir.then_some("mặc định"),
+        &[
+            (st.save_dir.clone(), true),
+            ("Nên để ở ổ C — lưu vào ổ USB thì lúc đang quay S.ynk giữ ổ, không tháo được. Ảnh cũ vẫn ở thư mục cũ.".into(), false),
+        ],
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(Btn::new("sv-open", "Mở").ghost().on_click(|_, _, _| core::set_open("save".into())))
+            .child(Btn::new("sv-pick", if picking { "Đang chọn…" } else { "Đổi…" }).disabled(picking).on_click(|_, _, cx| {
+                cd_mut(cx).picking = true;
+                bg(cx, core::set_pick_dir, |cx, r| {
+                    cd_mut(cx).picking = false;
+                    if let Err(e) = r {
+                        crate::sys::log(format!("doi thu muc luu loi: {e}"));
+                    }
+                    crate::chup::reload(cx);
+                });
+            }))
+            .when(!st.default_dir, |d| {
+                d.child(lnk(cx, "sv-reset", "Về mặc định", |cx| {
+                    core::set_reset_dir();
+                    crate::chup::reload(cx);
+                    crate::chinh::redraw(cx);
+                }))
+            }),
+        false,
+    );
+    let media = card_t(
+        cx,
+        "Ảnh & video",
+        None,
+        vec![
+            save_row,
+            row(
+                cx,
+                "Tự xoá sau 30 ngày",
+                "Chỉ xoá ảnh / video do S.ynk đặt tên (S.ynk_….png, .mp4), không đụng file khác trong thư mục.",
+                Toggle::new("set-prune", st.prune).on_toggle(|on, _, cx| {
+                    core::set_prune(on);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+        ],
+    );
+
+    // ---------------- Font đi theo ổ
+    let fs = fonts::fn_state();
+    let fdir = match &letter {
+        Some(l) => format!("{l}:\\{}", fs.dir_name_or()),
+        None => fonts::dir_name(),
+    };
+    let nfam = fs.fams.len();
+    let (fh, fsub): (String, String) = match fs.status {
+        "off" => ("Đang tắt".into(), "Bật để dùng font trong ổ như đã cài.".into()),
+        "nodrive" => ("Chưa cắm ổ USB".into(), "Cắm ổ có thư mục font — S.ynk nạp ngay.".into()),
+        "nodir" => (format!("Chưa có thư mục {fdir}"), "Bấm Mở để tạo thư mục, rồi chép font .ttf / .otf vào.".into()),
+        "empty" => (format!("{fdir} chưa có font"), "Chép font .ttf / .otf / .ttc vào (thư mục con cũng được) rồi bấm Nạp lại.".into()),
+        "loading" => ("Đang nạp font…".into(), fdir.clone()),
+        "loaded" => (
+            format!("Đang dùng {} font · {} họ", fs.count, nfam),
+            format!("từ {fdir}{}", if fs.skipped > 0 { format!(" · bỏ qua {} file lỗi", fs.skipped) } else { String::new() }),
+        ),
+        "unloaded" => ("Đã gỡ font".into(), "Bấm Nạp lại để dùng tiếp.".into()),
+        _ => ("Không nạp được font".into(), fs.err.clone()),
+    };
+    let ftone = match fs.status {
+        "loaded" => p.ok,
+        "error" => p.bad,
+        _ => p.t3,
+    };
+    let (f_on, f_status, f_has_drive) = (fs.on, fs.status, letter.is_some());
+    let (l1, l2, l3) = (letter.clone(), letter.clone(), letter.clone());
+    let mut frows: Vec<AnyElement> = vec![
+        row(
+            cx,
+            "Font đã cài trong Windows",
+            "Xem toàn bộ họ font trong máy: tìm theo tên, xem đủ kiểu, mở thư mục, chép đường dẫn file.",
+            Btn::new("set-fm", "Quản lý font").on_click(|_, _, cx| crate::chinh::go_tab(cx, "fm")),
+        ),
+        row(
+            cx,
+            "Tự nạp font khi cắm ổ",
+            "Font trong thư mục dưới đây dùng được ngay như đã cài — không cài vào Windows: rút ổ hay khởi động lại máy là hết. Trước khi tháo, S.ynk tự gỡ.",
+            Toggle::new("set-font-on", f_on).on_toggle(move |on, _, cx| {
+                let dir = fonts::dir_name();
+                bg(cx, move || fonts::fn_set(on, dir), |_, _| {});
+            }),
+        ),
+        rowx(
+            cx,
+            "Thư mục font trên ổ",
+            None,
+            &[(fdir.clone(), true), ("Tính theo ổ, không theo chữ cái — máy nhà G:, máy công ty E: đều tìm đúng.".into(), false)],
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(Btn::new("fd-open", "Mở").ghost().disabled(!f_has_drive).on_click(move |_, _, _| {
+                    if let Some(l) = l1.clone() {
+                        let _ = fonts::fn_open(l, fonts::dir_name());
+                    }
+                }))
+                .child(Btn::new("fd-pick", "Đổi…").disabled(!f_has_drive).on_click(move |_, _, cx| {
+                    let Some(l) = l2.clone() else { return };
+                    bg(
+                        cx,
+                        move || {
+                            let start = std::path::PathBuf::from(format!("{l}:\\"));
+                            let picked = std::thread::spawn(move || core::pick_folder(synk_core::sink::owner(), &start, "Chọn thư mục font trên ổ")).join().ok()?.ok()??;
+                            let s = picked.display().to_string();
+                            let rel = backup::clean_rel(&s);
+                            (s.to_ascii_uppercase().starts_with(&format!("{}:", l.to_ascii_uppercase())) && !rel.is_empty()).then(|| fonts::fn_set(true, rel))
+                        },
+                        |_, _| {},
+                    );
+                })),
+            false,
+        ),
+        status_row(
+            cx,
+            ftone,
+            &fh,
+            &fsub,
+            f_status == "loading",
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(f_status == "loaded", |d| {
+                    d.child(Btn::new("fl-unload", "Gỡ hết").ghost().on_click(|_, _, cx| bg(cx, fonts::fn_unload, |_, _| {})))
+                })
+                .when(f_on && f_has_drive, |d| {
+                    d.child(Btn::new("fl-reload", "Nạp lại").disabled(f_status == "loading").on_click(move |_, _, cx| {
+                        if let Some(l) = l3.clone() {
+                            let dir = fonts::dir_name();
+                            bg(cx, move || fonts::fn_load(l, dir), |_, _| {});
+                        }
+                    }))
+                }),
+        ),
+    ];
+    if nfam > 0 {
+        let all = cd(cx).fam_all;
+        let shown: Vec<&fonts::Fam> = if all { fs.fams.iter().collect() } else { fs.fams.iter().take(12).collect() };
+        let mut grid = div().flex().flex_col().gap(px(6.));
+        for chunk in shown.chunks(3) {
+            let mut r = div().flex().gap(px(6.));
+            for f in chunk {
+                r = r.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .bg(p.s1)
+                        .child(div().w(px(34.)).flex_none().flex().justify_center().font_family(SharedString::from(f.name.clone())).text_size(px(20.)).text_color(p.t1).child("Aa"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(f.name.clone()))
+                                .child(div().text_size(px(10.)).text_color(p.t3).child(format!("{} kiểu", f.styles.len()))),
+                        ),
+                );
+            }
+            for _ in chunk.len()..3 {
+                r = r.child(div().flex_1());
+            }
+            grid = grid.child(r);
+        }
+        frows.push(
+            div()
+                .my(px(6.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .bg(p.s2)
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().text_size(px(10.)).text_color(p.t3).child(format!("{nfam} họ")))
+                .child(grid)
+                .when(nfam > 12, |d| {
+                    d.child(lnk(cx, "fl-more", &if all { "Thu gọn".to_string() } else { format!("Xem cả {nfam} họ") }, |cx| {
+                        let c = cd_mut(cx);
+                        c.fam_all = !c.fam_all;
+                        crate::chinh::redraw(cx);
+                    }))
+                })
+                .into_any_element(),
+        );
+    }
+    frows.push(
+        div()
+            .my(px(8.))
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(p.s1)
+            .text_size(px(10.))
+            .text_color(p.t3)
+            .child("Mở Illustrator / Photoshop / Premiere sau khi cắm ổ — Adobe chỉ đọc danh sách font lúc khởi động. App đang mở thì tắt đi mở lại để thấy font mới.")
+            .into_any_element(),
+    );
+    let fonts_card = card_t(cx, "Font đi theo ổ", None, frows);
+
+    // ---------------- Sao lưu nhanh
+    let bs = serde_json::to_value(backup::bk_state()).unwrap_or_default();
+    let b_on = bs["on"].as_bool().unwrap_or(true);
+    let b_src: Vec<String> = bs["sources"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let b_dest_cfg = bs["dest"].as_str().unwrap_or("").to_string();
+    let b_dest = if b_dest_cfg.is_empty() { backup::dest_for(letter.as_deref().and_then(|s| s.chars().next()).unwrap_or('X'), &dname).display().to_string() } else { b_dest_cfg.clone() };
+    let b_last = bs["last"].as_object().map(|o| {
+        let g = |k: &str| o.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        (g("at"), g("copied") as usize, g("bytes"), g("same") as usize, g("failed") as usize, g("ms"))
+    });
+    let c = cd(cx);
+    let (busy, prog, berr, cancelled) = (c.bk_busy, c.bk_prog.clone(), c.bk_err.clone(), c.bk_cancelled);
+    let (bh, bsub, btone, bspin): (String, String, Rgba, bool) = if busy {
+        match &prog {
+            Some(pr) if pr.status == "copying" => {
+                let pc = if pr.total_bytes > 0 { ((pr.bytes as f64 / pr.total_bytes as f64) * 100.).round().min(100.) } else { 0. };
+                (format!("Đang chép {} / {} file · {pc}%", pr.done, pr.total), format!("{} / {} · {}", fsz(pr.bytes), fsz(pr.total_bytes), pr.cur), p.ok, true)
+            }
+            Some(pr) => ("Đang so file…".into(), format!("{} file đã xem", grp(pr.seen)), p.ok, true),
+            None => ("Đang so file…".into(), String::new(), p.ok, true),
+        }
+    } else if !berr.is_empty() {
+        ("Sao lưu lỗi".into(), berr, p.bad, false)
+    } else if cancelled {
+        ("Đã dừng".into(), "Phần đã chép vẫn giữ ở nơi lưu — lần sau chép tiếp phần còn lại.".into(), p.t3, false)
+    } else if let Some((at, copied, bytes, same, failed, ms)) = b_last {
+        (
+            format!("Lần cuối {}", ago(at)),
+            format!("chép {copied} file · {} · {} file không đổi{} · {}", fsz(bytes), grp(same), if failed > 0 { format!(" · {failed} file lỗi") } else { String::new() }, dur(ms)),
+            p.ok,
+            false,
+        )
+    } else {
+        (
+            "Chưa sao lưu lần nào".into(),
+            if b_src.is_empty() { "Chọn thư mục ở trên trước.".into() } else { "Bấm Sao lưu ngay, hoặc trượt tháo khi đã bật tự sao lưu.".into() },
+            p.t3,
+            false,
+        )
+    };
+    let nsrc = b_src.len();
+    let prefix = letter.as_ref().map(|l| format!("{l}:\\")).unwrap_or_default();
+    // hàng "Thư mục trên ổ": danh sách + nút ✕ từng dòng
+    let mut src_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(lin("folder", 13., p.t3))
+                .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(format!("Thư mục trên ổ ({nsrc} / {})", backup::MAX_SRC))),
+        );
+    if b_src.is_empty() {
+        src_col = src_col.child(div().text_size(px(10.)).text_color(p.t3).child(format!("Chưa chọn thư mục nào — chọn tối đa {} thư mục quan trọng (dự án, tài liệu…).", backup::MAX_SRC)));
+    }
+    for (i, s) in b_src.iter().enumerate() {
+        let (on2, rest, dd) = (b_on, b_src.clone(), b_dest_cfg.clone());
+        src_col = src_col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(FONT_MONO).text_size(px(10.)).text_color(p.t2).child(format!("{prefix}{s}")))
+                .child(
+                    div()
+                        .id(("bk-x", i))
+                        .cursor_pointer()
+                        .size(px(20.))
+                        .flex_none()
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|d| d.bg(p.s3))
+                        .child(icon("close-sm", 11., p.t3))
+                        .when(!busy, |d| {
+                            d.on_click(move |_, _, cx| {
+                                let mut v = rest.clone();
+                                v.remove(i);
+                                backup::bk_set(on2, v, dd.clone());
+                                crate::chinh::redraw(cx);
+                            })
+                        }),
+                ),
+        );
+    }
+    src_col = src_col.child(div().text_size(px(10.)).text_color(p.t3).child("Tính theo ổ, không theo chữ cái."));
+    let l4 = letter.clone();
+    let can_add = letter.is_some() && nsrc < backup::MAX_SRC && !busy;
+    let src_row = div()
+        .flex()
+        .gap(px(12.))
+        .py(px(10.))
+        .child(src_col)
+        .child(
+            div().flex_none().self_start().mt(px(14.)).child(Btn::new("bk-add", "Thêm…").disabled(!can_add).on_click(move |_, _, cx| {
+                let Some(l) = l4.clone() else { return };
+                bg(cx, move || backup::bk_pick_src(l), |cx, r| {
+                    if let Err(e) = r {
+                        cd_mut(cx).bk_err = e;
+                    }
+                });
+            })),
+        )
+        .into_any_element();
+    let (l5, n5) = (letter.clone(), dname.clone());
+    let (l6, n6) = (letter.clone(), dname.clone());
+    let (l7, n7) = (letter.clone(), dname.clone());
+    let dest_row = rowx(
+        cx,
+        "Nơi lưu",
+        None,
+        &[(b_dest.clone(), true), ("Bản soi gương: cùng cây thư mục, chỉ chép file mới / đã sửa. Không xoá gì ở nơi lưu — file xoá trên ổ vẫn còn ở đây.".into(), false)],
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(Btn::new("bkd-open", "Mở").ghost().on_click(move |_, _, _| {
+                let _ = backup::bk_open(l5.clone(), Some(n5.clone()));
+            }))
+            .child(Btn::new("bkd-pick", "Đổi…").disabled(busy).on_click(move |_, _, cx| {
+                let l = l6.clone();
+                bg(cx, move || backup::bk_pick_dest(l), |cx, r| {
+                    if let Err(e) = r {
+                        cd_mut(cx).bk_err = e;
+                    }
+                });
+                let _ = &n6;
+            })),
+        false,
+    );
+    let run_btn: AnyElement = if busy {
+        Btn::new("bk-stop", "Dừng").ghost().on_click(|_, _, _| backup::bk_cancel()).into_any_element()
+    } else {
+        Btn::new("bk-run", "Sao lưu ngay").disabled(letter.is_none() || nsrc == 0).on_click(move |_, _, cx| {
+            let Some(l) = l7.clone() else { return };
+            run_backup(cx, l, n7.clone());
+        })
+        .into_any_element()
+    };
+    let bk_card = card_t(
+        cx,
+        "Sao lưu nhanh",
+        None,
+        vec![
+            row(
+                cx,
+                "Tự sao lưu khi trượt tháo",
+                "Trước khi tháo, S.ynk chép phần mới / đã sửa sang nơi lưu rồi mới tháo. Đang sao lưu có nút Bỏ qua (tháo luôn) và Huỷ tháo.",
+                Toggle::new("set-bk-on", b_on).on_toggle(move |on, _, cx| {
+                    let (s, d) = (b_src.clone(), b_dest_cfg.clone());
+                    backup::bk_set(on, s, d);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+            src_row,
+            dest_row,
+            status_row(cx, btone, &bh, &bsub, bspin, run_btn),
+        ],
+    );
+
+    // ---------------- Giới thiệu + cập nhật
+    let cfg = &cx.global::<crate::khay::CfgG>().0;
+    let auto = cfg.update_auto();
+    let upd = capnhat::state(cx);
+    let (head, sub, tone): (String, String, Rgba) = match &upd {
+        Upd::Idle => ("Chưa kiểm tra".into(), "Bấm Kiểm tra: tìm bộ cài trong thư mục đặt ở \"update_dir\" (chup.txt, cần checksums.txt khớp SHA256) rồi GitHub nếu có.".into(), p.t3),
+        Upd::NoRepo => ("Chưa có nơi phát hành".into(), "Khi S.ynk lên GitHub: thêm \"update_repo\": \"chủ/tên-kho\" vào ui.json rồi bấm Kiểm tra.".into(), p.t3),
+        Upd::Checking => ("Đang kiểm tra…".into(), "Hỏi GitHub Releases".into(), p.t3),
+        Upd::Latest { at } => (format!("Đang là bản mới nhất · kiểm lúc {at}"), String::new(), p.ok),
+        Upd::Newer { ver, notes, at, .. } => (format!("Có bản mới {ver} · kiểm lúc {at}"), notes.lines().take(3).collect::<Vec<_>>().join(" · "), p.warn),
+        Upd::Err(e) => ("Không kiểm tra được".into(), e.clone(), p.bad),
+    };
+    let new_url = if let Upd::Newer { url, .. } = &upd { Some(url.clone()).filter(|u| !capnhat::is_local(u)) } else { None };
+    let local_new = if let Upd::Newer { url, ver, .. } = &upd { Some((url.clone(), ver.clone())).filter(|(u, _)| capnhat::is_local(u)) } else { None };
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let appdata = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default());
+    let ab_head = div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .pb(px(10.))
+        .child(layered("logo", 36., 36., &[("c0", synk_ui::theme::logo_bg()), ("c1", synk_ui::theme::logo_off()), ("c2", p.ok)]))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("S.ynk"))
+                .child(div().text_size(px(10.)).text_color(p.t3).child("Tháo ổ an toàn · theo dõi máy · chụp & quay màn hình · dọn dẹp")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ok).child(format!("Phiên bản {}", capnhat::CUR)))
+                .child(div().text_size(px(10.)).text_color(p.t3).child(format!("build {}", built_txt()))),
+        );
+    let upd_row = div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .py(px(10.))
+        .child(div().size(px(8.)).rounded(px(4.)).flex_none().bg(tone))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(head))
+                .when(!sub.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.t3).child(sub))),
+        )
+        .when_some(new_url, |d, url| {
+            d.child(Btn::new("upd-open", "Mở trang tải").pri().on_click(move |_, _, _| {
+                let _ = std::process::Command::new("explorer.exe").arg(&url).spawn();
+            }))
+        })
+        .when_some(local_new, |d, (pkg, ver)| {
+            d.child(Btn::new("upd-install", "Cài bản này").pri().on_click(move |_, _, cx| {
+                if let Err(e) = capnhat::install_local(&pkg, &ver) {
+                    crate::sys::log(format!("cai ban cap nhat loi: {e}"));
+                    crate::sys::tell_user(&format!("Không cài được bản {ver}:\n{e}"));
+                } else {
+                    cx.quit();
+                }
+            }))
+        })
+        .child(Btn::new("upd-check", "Kiểm tra").disabled(matches!(upd, Upd::Checking)).on_click(|_, _, cx| capnhat::check(cx, crate::chinh::redraw)))
+        .into_any_element();
+    let logd = appdata.join("S.ynk-rs");
+    let rows_ab: Vec<AnyElement> = vec![
+        upd_row,
+        row(
+            cx,
+            "Tự kiểm tra khi mở S.ynk",
+            "Mỗi lần mở cửa sổ chính, hỏi GitHub (1 yêu cầu, không gửi thông tin máy).",
+            Toggle::new("upd-auto", auto).on_toggle(|on, _, cx| {
+                cx.global_mut::<crate::khay::CfgG>().0.set_update_auto(on);
+                crate::chinh::redraw(cx);
+            }),
+        ),
+        rowx(
+            cx,
+            "Thư mục cài đặt",
+            None,
+            &[(exe_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default(), true)],
+            Btn::new("open-exe", "Mở").on_click(move |_, _, _| {
+                if let Some(d) = exe_dir.clone() {
+                    open_dir(d)
+                }
+            }),
+            false,
+        ),
+        row(cx, "Nhật ký (log)", "khay.log — gửi kèm khi báo lỗi.", Btn::new("open-log", "Mở").on_click(move |_, _, _| open_dir(logd.clone()))),
+    ];
+    let mut list = div().flex().flex_col().border_t_1().border_color(p.line).mt(px(0.));
+    for (i, r) in rows_ab.into_iter().enumerate() {
+        list = list.child(div().when(i > 0, |d| d.border_t_1().border_color(p.line)).child(r));
+    }
+    let about = div().flex().flex_col().px(px(16.)).py(px(14.)).rounded(px(18.)).bg(p.s2).border_1().border_color(p.line).child(ab_head).child(list);
+
+    div()
+        .w_full()
+        .max_w(px(760.))
+        .mx_auto()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(top)
+        .child(chung)
+        .child(hp)
+        .child(wave)
+        .child(media)
+        .child(fonts_card)
+        .child(bk_card)
+        .child(about)
+        .child(news(cx))
+}
+
+trait DirName {
+    fn dir_name_or(&self) -> String;
+}
+impl DirName for fonts::State {
+    fn dir_name_or(&self) -> String {
+        if self.dir.is_empty() {
+            fonts::dir_name()
+        } else {
+            self.dir.clone()
+        }
+    }
+}
+
+fn fmt_date(d: &str) -> String {
+    let p: Vec<&str> = d.split('-').collect();
+    if p.len() == 3 && p[0].len() == 4 {
+        if let (Ok(y), Ok(m), Ok(dd)) = (p[0].parse::<u32>(), p[1].parse::<u32>(), p[2].get(..2).unwrap_or(p[2]).parse::<u32>()) {
+            return format!("{dd}/{m}/{y}");
+        }
+    }
+    d.to_string()
+}
+
+/// "Có gì mới": CHANGELOG.md (## [x] — ngày / ### mục / - dòng, dòng thụt lề nối vào dòng trước). 2 bản đầu, "Xem cả N phiên bản".
+fn news(cx: &App) -> Div {
+    let p = &theme(cx).css;
+    struct Rel {
+        v: String,
+        date: String,
+        groups: Vec<(String, Vec<String>)>,
+    }
+    let mut rels: Vec<Rel> = Vec::new();
+    for line in CHANGELOG.lines() {
+        if let Some(h) = line.strip_prefix("## [") {
+            if let Some((v, rest)) = h.split_once(']') {
+                rels.push(Rel { v: v.into(), date: rest.trim_start_matches([' ', '—', '-']).trim().into(), groups: vec![] });
+            }
+            continue;
+        }
+        let Some(r) = rels.last_mut() else { continue };
+        if let Some(g) = line.strip_prefix("### ") {
+            let g = match g.trim() {
+                "Added" => "Thêm",
+                "Changed" => "Thay đổi",
+                "Fixed" => "Sửa lỗi",
+                "Removed" => "Bỏ",
+                "Security" => "Bảo mật",
+                "Deprecated" => "Sắp bỏ",
+                x => x,
+            };
+            r.groups.push((g.into(), vec![]));
+        } else if let Some(g) = r.groups.last_mut() {
+            if let Some(it) = line.strip_prefix("- ") {
+                g.1.push(it.trim().into());
+            } else if line.starts_with("  ") && !line.trim().is_empty() {
+                if let Some(last) = g.1.last_mut() {
+                    last.push(' ');
+                    last.push_str(line.trim());
+                }
+            }
+        }
+    }
+    let clean = |s: &str| s.replace("**", "").replace('`', "");
+    let all = cd(cx).news_all;
+    let in_log = rels.iter().any(|r| r.v == capnhat::CUR);
+    let miss = format!("thiếu mục {}", capnhat::CUR);
+    let mut d = div()
+        .flex()
+        .flex_col()
+        .px(px(16.))
+        .py(px(14.))
+        .rounded(px(18.))
+        .bg(p.s2)
+        .border_1()
+        .border_color(p.line)
+        .child(title_bar(cx, "Có gì mới", (!in_log).then_some((miss.as_str(), true))));
+    let n = rels.len();
+    for (i, r) in rels.iter().enumerate().take(if all { n } else { 2 }) {
+        let cur = r.v == capnhat::CUR;
+        let mut b = div()
+            .flex()
+            .flex_col()
+            .py(px(10.))
+            .when(i > 0, |d| d.border_t_1().border_color(p.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(if cur { p.ok } else { p.t1 }).child(r.v.clone()))
+                    .when(cur, |d| d.child(tag(cx, "đang dùng", false)))
+                    .child(div().ml_auto().text_size(px(10.)).text_color(p.t3).child(fmt_date(&r.date))),
+            );
+        for (h, items) in &r.groups {
+            let mut g = div().flex().flex_col().mt(px(6.)).child(div().text_size(px(10.)).text_color(p.t3).child(h.clone()));
+            for it in items {
+                g = g.child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .pl(px(4.))
+                        .mt(px(2.))
+                        .child(div().text_size(px(10.5)).text_color(p.t2).child("•"))
+                        .child(div().flex_1().text_size(px(10.5)).line_height(px(16.)).text_color(p.t2).child(clean(it))),
+                );
+            }
+            b = b.child(g);
+        }
+        d = d.child(b);
+    }
+    if n > 2 {
+        d = d.child(div().mt(px(6.)).child(lnk(cx, "news-more", &if all { "Thu gọn".to_string() } else { format!("Xem cả {n} phiên bản") }, |cx| {
+            let c = cd_mut(cx);
+            c.news_all = !c.news_all;
+            crate::chinh::redraw(cx);
+        })));
+    }
+    d
+}

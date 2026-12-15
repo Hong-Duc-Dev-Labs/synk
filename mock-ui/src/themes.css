@@ -1,0 +1,113 @@
+/* Bo góc / cỡ chữ / khoảng cách: KHÔNG đặt ở đây — chung cho mọi chủ đề trong ui-standard.css (luật SCCTLM_Vector).
+   4 demo màu (docs\ke-hoach-4-demo-mau.md). html có class .th + .th-a|b|c|d (theme.ts). Gốc = không có class.
+   Biến màu đặt trong theme.ts; file này chỉ chứa luật bố cục / thay màu viết cứng của app.css. */
+
+/* ---------- chung cho A B C D ---------- */
+.th body:not(.tray):not(.recbody){background:var(--bg)}   /* khay: cửa sổ trong suốt — nền đặc ở đây từng làm lộ 4 góc đen ngoài đường bo */
+.th .win{background:var(--bg);box-shadow:none}
+.th .titlebar{background:var(--bg);border-bottom-color:transparent}
+.th .lcd-wrap,.th .lcd2box{background:var(--lcd-bg)}
+.th .lcd-mark,.th .lcd-tools button{background:var(--lcd-bg)}
+.th .pill.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 35%,transparent);background:color-mix(in srgb,var(--ok) 8%,transparent)}
+.th .btn.pri{background:var(--ok);border-color:var(--ok);color:#111}
+.th .btn.pri:hover{background:color-mix(in srgb,var(--ok) 85%,#fff)}
+.th .btn{border-radius:999px}
+.th .eject .fill{background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--ok) 22%,transparent))}
+.th .eject.done{background:color-mix(in srgb,var(--ok) 14%,transparent);border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
+.th .flyout{background:color-mix(in srgb,var(--s1) 94%,transparent);border-color:var(--line2)}
+.th .dt{background:var(--s2)}
+.th .dt-back{background:color-mix(in srgb,var(--bg) 60%,transparent)}
+.th .tabs{background:var(--s2);border-color:transparent}
+
+/* ---------- A · Lime Bento ---------- */
+.th-a .card,.th-a .sen,.th-a .lcd-wrap,.th-a .mini-sens > div{border-color:transparent}
+.th-a .sen.on{border-color:var(--c);background:color-mix(in srgb,var(--c) 7%,var(--s2))}
+.th-a .tabs button.on{background:#fff;color:#111}
+.th-a .tabs button.on svg{stroke:#111}
+/* thẻ ổ = thẻ nổi bật nền chanh, chữ tối; màn chấm lõm tối bên trong */
+.th-a .hero{background:var(--ok);color:#111}
+.th-a .hero .drive-meta,.th-a .hero .stat .k,.th-a .hero .sstat .k{color:rgba(0,0,0,.55)}
+.th-a .hero .stat .v small,.th-a .hero .sstat .v small{color:rgba(0,0,0,.55)}
+.th-a .hero .sstat{background:rgba(0,0,0,.07);box-shadow:none}
+.th-a .hero .drive-ic{background:#111;border-color:#111}
+.th-a .hero .lock{background:rgba(0,0,0,.08);border-color:transparent;color:rgba(0,0,0,.65)}
+.th-a .hero .pill{background:#111;border-color:#111}
+.th-a .hero .pill.idle{color:#ddd}
+.th-a .hero .btn.pri{background:#111;border-color:#111;color:var(--ok)}
+.th-a .hero .eject{background:#111;border-color:#111}
+.th-a .hero .eject .track-text{color:#cfcfca}
+.th-a .hero .eject .knob{background:var(--ok);box-shadow:none}
+.th-a .hero .eject .knob i{background:#111}
+.th-a .hero .eject.blocked .knob i{background:var(--bad)}
+.th-a .hero .eject.done{background:#111}
+.th-a .hero .eject.done .track-text{color:var(--ok)}
+.th-a .hero .ej-err{background:rgba(0,0,0,.85);color:#ffb3b3;border-color:transparent}
+.th-a .hero .lcd-wrap{margin:10px 12px 0}
+
+/* ---------- B · Lime + Violet ---------- */
+.th-b .card,.th-b .sen,.th-b .lcd-wrap,.th-b .mini-sens > div{border-color:transparent}
+.th-b .tabs button.on{background:var(--ok);color:#111}
+.th-b .tabs button.on svg{stroke:#111}
+/* ô đang chọn tô đặc màu mục, chữ tối (như thẻ "Company") */
+.th-b .sen.on{background:var(--c);border-color:var(--c)}
+.th-b .sen.on .k,.th-b .sen.on .k > span:first-child,.th-b .sen.on .kn .ico,.th-b .sen.on .v,.th-b .sen.on .tchip{color:#111}
+.th-b .sen.on .v small,.th-b .sen.on .sub2{color:rgba(0,0,0,.6)}
+.th-b .sen.on .mbar{background:rgba(0,0,0,.15)}
+.th-b .sen.on .mbar b{background:#111 !important}
+.th-b .sen.on .mbar s{background:rgba(0,0,0,.3)}
+/* thanh chỉ số gạch chéo */
+.th-b .mbar{height:8px}
+.th-b .mbar b::after{content:'';position:absolute;inset:0;border-radius:inherit;background:repeating-linear-gradient(135deg,rgba(0,0,0,.38) 0 2px,transparent 2px 5px)}
+.th-b .mini-sens > div.on{background:var(--c);border-color:var(--c)}
+.th-b .mini-sens > div.on .k,.th-b .mini-sens > div.on .k .ico,.th-b .mini-sens > div.on .v,.th-b .mini-sens > div.on .tchip{color:#111}
+.th-b .eject .knob{background:var(--ok);box-shadow:none}
+.th-b .eject .knob i{background:#111}
+.th-b .eject.blocked .knob i{background:var(--bad)}
+
+/* ---------- C · Prism Mono ---------- */
+.th-c .sen.on{border-color:color-mix(in srgb,var(--c) 70%,transparent);background:var(--s2)}
+.th-c .sen .v{font-weight:500}
+.th-c .mbar{height:3px}
+.th-c .mbar s{display:none}
+.th-c .tabs button.on{background:var(--s3)}
+.th-c .tabs button.on svg{stroke:var(--t1)}
+.th-c .lcd-wrap{border-color:var(--line)}
+.th-c .btn.pri{background:#f2f2f2;border-color:#f2f2f2;color:#000}
+.th-c .eject .knob{background:#161616}
+.th-c .eject .knob i{background:#f2f2f2}
+.th-c .eject.blocked .knob i{background:var(--bad)}
+
+/* ---------- D · Sáng – tối ---------- */
+.th-d .card,.th-d .lcd-wrap{border-color:transparent}
+.th-d .tabs button.on{background:#fff;color:#111}
+.th-d .tabs button.on svg{stroke:#111}
+/* ô chỉ số = thẻ kem chữ đen */
+.th-d .sen,.th-d .mini-sens > div{background:var(--card-l);border-color:transparent}
+.th-d .sen:hover,.th-d .mini-sens > div:hover{background:#fafaf6}
+.th-d .sen .k,.th-d .mini-sens .k{color:var(--ink3)}
+.th-d .sen .v,.th-d .mini-sens .v{color:var(--ink)}
+.th-d .sen .v small{color:var(--ink2)}
+.th-d .sen .sub2{color:var(--ink3)}
+.th-d .sen .mbar{background:var(--card-l2)}
+.th-d .sen .mbar s{background:#c8c8c0}
+.th-d .sen.on,.th-d .mini-sens > div.on{background:#fff;box-shadow:inset 0 0 0 2px var(--c);border-color:transparent}
+.th-d .sen.on .k > span:first-child,.th-d .mini-sens > div.on .k{color:var(--ink)}
+.th-d .sen .tchip.ok,.th-d .mini-sens .tchip.ok{color:#2c9e4b}
+.th-d .sen .tchip.na,.th-d .mini-sens .tchip.na{color:var(--ink3)}
+.th-d .eject .knob{background:var(--ok);box-shadow:none}
+.th-d .eject .knob i{background:#111}
+.th-d .eject.blocked .knob i{background:var(--bad)}
+
+/* ---------- nút chủ đề trên thanh tiêu đề (ThemeMenu.svelte) ---------- */
+.titlebar{position:relative;z-index:40}   /* backdrop-filter tạo lớp riêng → menu chủ đề bị thân trang vẽ đè */
+.thm{position:relative;display:flex}
+.thm .wbtn.on,.thm .wbtn:hover{color:var(--t1);background:var(--s3)}
+.thm-menu{position:absolute;right:0;top:36px;z-index:30;min-width:220px;padding:6px;border-radius:14px;background:var(--s2);border:1px solid var(--line2);box-shadow:0 18px 50px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:2px}
+.thm-menu button{all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;padding:7px 9px;border-radius:9px;color:var(--t2);font-size:12.5px;font-weight:600}
+.thm-menu button:hover{background:var(--s3);color:var(--t1)}
+.thm-menu button.on{color:var(--t1)}
+.thm-menu .sw{display:flex;gap:3px}
+.thm-menu .sw{flex:none}
+.thm-menu .sw i{display:block;flex:none;width:12px;height:12px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(255,255,255,.22)}
+.thm-menu .nm{flex:1}
+.thm-menu .ck{color:var(--ok)}

@@ -1,0 +1,15 @@
+[package]
+name = "gd0"
+description = "S.ynk GD0 - bai thu rui ro GPUI tren Windows"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+gpui-kit = "0.13"
+sysinfo = "0.37"
+tray-icon = "0.21"
+raw-window-handle = "0.6"
+
+[dependencies.windows]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_System_ProcessStatus"]

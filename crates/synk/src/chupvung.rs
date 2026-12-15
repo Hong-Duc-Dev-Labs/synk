@@ -1,0 +1,1428 @@
+//! Lớp phủ chụp vùng: chụp đứng hình màn hình đang có con trỏ → cửa sổ phủ toàn màn hiện ảnh đó, làm tối;
+//! kéo chuột khoanh vùng (thả = lưu + chép), bấm không kéo hoặc phím F = cả màn, Esc = huỷ.
+
+use std::sync::Arc;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use synk_core::capture::{self, Shot};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::sys;
+
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct Ctx {
+    shot: Arc<Shot>,
+    /// 1.0.21: ảnh nền lớp phủ trong bộ nhớ (trước: file tạm tên cố định → GPUI giữ ảnh theo đường dẫn, lần chụp sau hiện ảnh CŨ)
+    /// 1.0.25: `RenderImage` dựng sẵn thay `Image` — `Image` giải mã ở nền nên 2–3 khung đầu cửa sổ phủ chỉ có nền trắng (nháy màn)
+    png: Arc<RenderImage>,
+    scale: f32,
+    restore: Option<HWND>,
+    /// 0 chụp ảnh · 1 quay video · 2 hút màu · 5 chụp + vẽ chú thích · 6 Lens (tìm ảnh) · 7 Lens (dịch, trình duyệt)
+    mode: u8,
+    /// 1.0.19: các màn (l, t, r, b px vật lý) — thanh công cụ / gợi ý bám màn, F = cả màn đang có con trỏ
+    mons: Vec<(i32, i32, i32, i32)>,
+}
+
+struct Edit {
+    shapes: Vec<crate::annot::Shape>,
+    /// 1.0.13: nét vừa hoàn tác — Ctrl+Y lấy lại (Cap.svelte redo); vẽ nét mới thì xoá
+    redo: Vec<crate::annot::Shape>,
+    cur: Option<crate::annot::Shape>,
+    tool: crate::annot::Kind,
+    color: u32,
+    wi: usize,
+}
+
+struct Ov {
+    edit: Option<Edit>,
+    c: Ctx,
+    drag: Option<(f32, f32, f32, f32)>,
+    cur: (f32, f32),
+    focus: FocusHandle,
+    done: bool,
+    /// 1.0.12: bảng màu / độ dày đang mở
+    pal: bool,
+    /// 1.0.14: menu ▾ cạnh nút Dịch (ngôn ngữ đích · Dịch bằng Google Lens)
+    tr_menu: bool,
+    /// 1.0.20: đang kéo lại vùng (Cap.svelte `rz`): (cạnh, vùng lúc bắt đầu, điểm bấm)
+    rz: Option<(u8, (f32, f32, f32, f32), (f32, f32))>,
+    /// cạnh đang rê chuột trên (đổi con trỏ)
+    hov: u8,
+    /// 1.0.25: Google Lens trong lớp phủ — bản dịch vẽ đè lên ảnh (như Google Lens Dịch)
+    tr: Option<TrLayer>,
+    tr_busy: bool,
+    /// 1.0.25: dấu chữ OCR kiểu Google Lens / Live Text + chữ đầy đủ đã chép
+    ocr_bands: Option<Vec<Band>>,
+    ocr_text: String,
+    ocr_busy: bool,
+    /// thông báo nhỏ trong lớp phủ (tự tắt)
+    notice: String,
+    notice_gen: u64,
+}
+
+/// một dòng bản dịch vẽ đè (toạ độ logic của cửa sổ phủ), fg/bg = RGB
+#[derive(Clone)]
+struct TrLine {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    text: String,
+    fg: u32,
+    bg: u32,
+}
+
+struct TrLayer {
+    lines: Vec<TrLine>,
+    /// ngôn ngữ người dùng yêu cầu (để biết có cần dịch lại khi đổi ngôn ngữ đích không)
+    req: String,
+    show: bool,
+}
+
+struct TrRes {
+    ocr: String,
+    translated: String,
+    lang: String,
+    to: String,
+    switched: bool,
+    lines: Vec<TrLine>,
+    lens: bool,
+}
+
+#[derive(Clone)]
+struct Band {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// vùng chọn → JPEG nhỏ gọn gửi Google Lens (giống Chrome: tối đa 1600 px / 1,5 triệu điểm ảnh)
+fn jpeg_for_lens(c: &Shot) -> Result<(Vec<u8>, &'static str, u32, u32), String> {
+    let (w, h) = (c.w as u32, c.h as u32);
+    if w == 0 || h == 0 || c.px.len() < (w as usize * h as usize * 4) {
+        return Err("Ảnh rỗng".into());
+    }
+    let img = image::RgbaImage::from_raw(w, h, c.px.clone()).ok_or("Ảnh rỗng")?;
+    let (area, lim) = (w as f64 * h as f64, 1600.0);
+    let img = if area > 1_500_000.0 || w as f64 > lim || h as f64 > lim {
+        let k = (1_500_000.0 / area).sqrt().min(lim / w as f64).min(lim / h as f64);
+        let nw = ((w as f64 * k).round() as u32).max(1);
+        let nh = ((h as f64 * k).round() as u32).max(1);
+        image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let (nw, nh) = (img.width(), img.height());
+    let rgb = image::DynamicImage::ImageRgba8(img).into_rgb8();
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+    enc.encode_image(&image::DynamicImage::ImageRgb8(rgb)).map_err(|e| e.to_string())?;
+    Ok((out, "image/jpeg", nw, nh))
+}
+
+/// vẽ bản dịch lên ảnh đã cắt khi bấm Xong lúc đang hiện bản dịch (chữ + nền màu như đang thấy trong lớp phủ)
+fn paint_translation(img: &mut Shot, lines: &[TrLine], ox: f32, oy: f32, sc: f32) {
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::Graphics::Gdi::*;
+    let (w, h) = (img.w, img.h);
+    if lines.is_empty() || w <= 0 || h <= 0 || img.px.len() < (w as usize * h as usize * 4) {
+        return;
+    }
+    let mut bgra = Vec::with_capacity(img.px.len());
+    for p in img.px.chunks_exact(4) {
+        bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+    }
+    let bi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    unsafe {
+        let Ok(bmp) = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else { return };
+        if bits.is_null() {
+            let _ = DeleteObject(bmp.into());
+            return;
+        }
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+        let dc = CreateCompatibleDC(None);
+        let old = SelectObject(dc, bmp.into());
+        SetBkMode(dc, TRANSPARENT);
+        let face: Vec<u16> = "Segoe UI".encode_utf16().chain(Some(0)).collect();
+        for l in lines {
+            let x0 = (((l.x - ox) * sc).floor() as i32).clamp(0, w - 1);
+            let y0 = (((l.y - oy) * sc).floor() as i32).clamp(0, h - 1);
+            let x1 = ((((l.x + l.w) - ox) * sc).ceil() as i32).clamp(x0 + 1, w);
+            let y1 = ((((l.y + l.h) - oy) * sc).ceil() as i32).clamp(y0 + 1, h);
+            // nền chữ nới thêm chút như Google Lens để che hết chân chữ gốc
+            let pad = ((l.h * 0.08).clamp(1.5, 4.) * sc).ceil() as i32;
+            let bgc = ((l.bg & 255) << 16) | (l.bg & 0xff00) | ((l.bg >> 16) & 255);
+            let br = CreateSolidBrush(COLORREF(bgc));
+            let _ = FillRect(dc, &RECT { left: (x0 - pad).max(0), top: (y0 - pad).max(0), right: (x1 + pad).min(w), bottom: (y1 + pad).min(h) }, br);
+            let _ = DeleteObject(br.into());
+            let fs = (fit_fs(&l.text, l.w, l.h) * sc).max(6.).round() as i32;
+            let font = CreateFontW(-fs, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, (DEFAULT_PITCH.0 as u32) | (FF_DONTCARE.0 as u32), windows::core::PCWSTR(face.as_ptr()));
+            let of = SelectObject(dc, font.into());
+            let fgc = ((l.fg & 255) << 16) | (l.fg & 0xff00) | ((l.fg >> 16) & 255);
+            SetTextColor(dc, COLORREF(fgc));
+            let mut text: Vec<u16> = l.text.encode_utf16().collect();
+            let mut rc = RECT { left: x0 + 1, top: y0, right: x1 - 1, bottom: y1 };
+            if rc.right > rc.left && rc.bottom > rc.top {
+                DrawTextW(dc, &mut text, &mut rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            }
+            SelectObject(dc, of);
+            let _ = DeleteObject(font.into());
+        }
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        std::ptr::copy_nonoverlapping(bits as *const u8, bgra.as_mut_ptr(), bgra.len());
+        let _ = DeleteObject(bmp.into());
+    }
+    for (p, s) in img.px.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+        p[0] = s[2];
+        p[1] = s[1];
+        p[2] = s[0];
+        p[3] = 255;
+    }
+}
+
+fn lang_name(l: &str) -> String {
+    match l.split(['-', '_']).next().unwrap_or("") {
+        "vi" => "Tiếng Việt".into(),
+        "en" => "English".into(),
+        "ja" => "tiếng Nhật".into(),
+        "ko" => "tiếng Hàn".into(),
+        "zh" => "tiếng Trung".into(),
+        "fr" => "tiếng Pháp".into(),
+        "de" => "tiếng Đức".into(),
+        "ru" => "tiếng Nga".into(),
+        "th" => "tiếng Thái".into(),
+        x if !x.is_empty() => x.to_string(),
+        _ => "ngôn ngữ khác".into(),
+    }
+}
+
+/// cỡ chữ vừa khung dòng (như Google Lens thu chữ cho vừa ô gốc)
+fn fit_fs(text: &str, w: f32, h: f32) -> f32 {
+    let units: f32 = text
+        .chars()
+        .map(|c| if c == ' ' { 0.32 } else if c.is_ascii() { 0.58 } else if (c as u32) < 0x2000 { 0.62 } else { 1.0 })
+        .sum();
+    let by_w = if units > 0. { w / units } else { h * 0.85 };
+    (h * 0.86).min(by_w).clamp(5.5, 64.0)
+}
+
+/// màu chữ/nền quanh khung (chuẩn hoá) khi Google Lens không gửi kèm màu
+fn sample_colors(c: &Shot, l: &synk_core::lens::LensLine) -> (u32, u32) {
+    let (w, h) = (c.w as f32, c.h as f32);
+    let x0 = ((l.x * w).floor() as i32 - 2).clamp(0, c.w - 1);
+    let y0 = ((l.y * h).floor() as i32 - 2).clamp(0, c.h - 1);
+    let x1 = (((l.x + l.w) * w).ceil() as i32 + 2).clamp(0, c.w - 1);
+    let y1 = (((l.y + l.h) * h).ceil() as i32 + 2).clamp(0, c.h - 1);
+    let mut sum = [0u32; 3];
+    let mut n = 0u32;
+    let pts = {
+        let mut v = Vec::with_capacity(((x1 - x0 + 1) * 2 + (y1 - y0 + 1) * 2) as usize);
+        for x in x0..=x1 {
+            v.push((x, y0));
+            v.push((x, y1));
+        }
+        for y in y0..=y1 {
+            v.push((x0, y));
+            v.push((x1, y));
+        }
+        v
+    };
+    for (x, y) in pts {
+        let i = ((y * c.w + x) * 4) as usize;
+        for k in 0..3 {
+            sum[k] += c.px[i + k] as u32;
+        }
+        n += 1;
+    }
+    if n == 0 {
+        return (0x111111, 0xffffff);
+    }
+    let (r, g, b) = (sum[0] / n, sum[1] / n, sum[2] / n);
+    let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.;
+    (if lum > 0.55 { 0x111111 } else { 0xffffff }, (r << 16) | (g << 8) | b)
+}
+
+/// cạnh của vùng chọn: bắc · nam · tây · đông (ghép bit cho góc)
+const EN: u8 = 1;
+const ES: u8 = 2;
+const EW: u8 = 4;
+const EE: u8 = 8;
+
+/// Bắt đầu: chụp màn có con trỏ, mở lớp phủ. 1.0.10: chụp ảnh GIỮ cửa sổ S.ynk trên màn (để chụp được cả S.ynk khi
+/// gửi góp ý); chỉ quay video (mode 1) mới thu cửa sổ chính.
+pub fn start(cx: &mut App, delay_ms: u64, mode: u8) {
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    sys::log("chup vung: bat dau");
+    let hw = crate::chinh::main_hwnd(cx);
+    let was_vis = mode == 1 && hw.map(|h| unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }).unwrap_or(false);
+    if let (Some(h), true) = (hw, was_vis) {
+        unsafe {
+            let _ = ShowWindow(h, SW_MINIMIZE);
+        }
+    }
+    let restore = if was_vis { hw } else { None };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(delay_ms.max(350))).await;
+        let r = cx
+            .background_spawn(async {
+                // 1.0.19: chụp CẢ màn hình ảo (mọi màn) để khoanh vùng kéo xuyên sang màn khác được
+                let c = capture::grab().ok_or("Không chụp được màn hình".to_string())?;
+                // 1.0.25: `RenderImage` chứa ảnh ở dạng BGRA (gpui đổi RGBA→BGRA khi giải mã), còn `Shot.px` là RGBA.
+                // Đưa nguyên RGBA vào sẽ bị đỏ↔xanh → ảnh nền lớp phủ hiện như âm bản.
+                let mut bgra = c.px.clone();
+                for p in bgra.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                }
+                let buf = image::RgbaImage::from_raw(c.w as u32, c.h as u32, bgra).ok_or("Ảnh chụp rỗng".to_string())?;
+                let png = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+                Ok::<_, String>((c, png))
+            })
+            .await;
+        cx.update(|cx| match r {
+            Ok((c, png)) => open(cx, Ctx { shot: Arc::new(c), png, scale: 1.0, restore, mode, mons: vec![] }),
+            Err(e) => {
+                BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                crate::chup::say_pub(cx, format!("Lỗi: {e}"));
+                if let Some(h) = restore {
+                    show(h);
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+fn show(h: HWND) {
+    unsafe {
+        let _ = ShowWindow(h, SW_RESTORE);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Mọi màn hình (toàn màn, px vật lý).
+fn monitors() -> Vec<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows::core::BOOL;
+    unsafe extern "system" fn cb(_: HMONITOR, _: HDC, r: *mut RECT, l: LPARAM) -> BOOL {
+        let v = unsafe { &mut *(l.0 as *mut Vec<(i32, i32, i32, i32)>) };
+        let r = unsafe { *r };
+        v.push((r.left, r.top, r.right, r.bottom));
+        BOOL(1)
+    }
+    let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
+}
+
+fn open(cx: &mut App, mut c: Ctx) {
+    // cửa sổ phủ trải cả màn hình ảo; tỉ lệ khởi đầu lấy theo màn có con trỏ (render đọc lại window.scale_factor())
+    let s = sys::monitor_at(None).map(|m| m.scale).unwrap_or(1.);
+    c.scale = s;
+    c.mons = monitors();
+    let rect = (c.shot.x, c.shot.y, c.shot.x + c.shot.w, c.shot.y + c.shot.h);
+    let cur0 = {
+        let (x, y) = sys::cursor();
+        ((x - c.shot.x) as f32 / s, (y - c.shot.y) as f32 / s)
+    };
+    let bounds = Bounds {
+        origin: point(px(c.shot.x as f32 / s), px(c.shot.y as f32 / s)),
+        size: size(px(c.shot.w as f32 / s), px(c.shot.h as f32 / s)),
+    };
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        focus: true,
+        show: true,
+        ..Default::default()
+    };
+    let restore = c.restore;
+    let task = cx.open_window(opts, move |window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|_| Ov { edit: None, c, drag: None, cur: cur0, focus, done: false, pal: false, tr_menu: false, rz: None, hov: 0, tr: None, tr_busy: false, ocr_bands: None, ocr_text: String::new(), ocr_busy: false, notice: String::new(), notice_gen: 0 })
+    });
+    cx.spawn(async move |cx| {
+        let r = task.await;
+        cx.update(|cx| match r {
+            Ok(w) => {
+                let _ = w.update(cx, |_, window, _| {
+                    if let Some(h) = sys::hwnd_of(window) {
+                        place(h, rect);
+                    }
+                });
+                // 1.0.19: cửa sổ trải nhiều màn khác DPI → Windows gửi WM_DPICHANGED và GPUI co cửa sổ theo khung gợi ý;
+                // đặt lại lần nữa sau khi DPI đã ổn định để vẫn phủ kín mọi màn
+                cx.spawn(async move |cx| {
+                    for _ in 0..2 {
+                        cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+                        let _ = cx.update(|cx| {
+                            let _ = w.update(cx, |_, window, _| {
+                                if let Some(h) = sys::hwnd_of(window) {
+                                    let ok = sys::client_and_window_rect(h).map(|(c, _)| (c.left, c.top, c.right, c.bottom) == rect).unwrap_or(true);
+                                    if !ok {
+                                        sys::log("chup vung: dat lai lop phu sau doi DPI");
+                                        place(h, rect);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                })
+                .detach();
+            }
+            Err(e) => {
+                BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                sys::log(format!("chup vung: mo lop phu loi: {e}"));
+                if let Some(h) = restore {
+                    show(h);
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn place(h: HWND, (l, t, r, b): (i32, i32, i32, i32)) {
+    let (dl, dt, dr, db) = match sys::client_and_window_rect(h) {
+        Some((c, w)) => (c.left - w.left, c.top - w.top, w.right - c.right, w.bottom - c.bottom),
+        None => (0, 0, 0, 0),
+    };
+    unsafe {
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), l - dl, t - dt, (r - l) + dl + dr, (b - t) + dt + db, SWP_SHOWWINDOW);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+impl Ov {
+    /// 1.0.19: màn chứa điểm logic (x, y) → khung (l, t, r, b) theo px logic của lớp phủ; không có màn nào → màn gần nhất
+    fn mon(&self, x: f32, y: f32) -> (f32, f32, f32, f32) {
+        let s = self.c.scale;
+        let (px, py) = (self.c.shot.x + (x * s) as i32, self.c.shot.y + (y * s) as i32);
+        let d = |m: &(i32, i32, i32, i32)| {
+            let dx = (m.0 - px).max(px - m.2 + 1).max(0) as i64;
+            let dy = (m.1 - py).max(py - m.3 + 1).max(0) as i64;
+            dx * dx + dy * dy
+        };
+        match self.c.mons.iter().min_by_key(|m| d(m)) {
+            Some(&(l, t, r, b)) => {
+                let f = |v: i32, o: i32| (v - o) as f32 / s;
+                (f(l, self.c.shot.x), f(t, self.c.shot.y), f(r, self.c.shot.x), f(b, self.c.shot.y))
+            }
+            None => (0., 0., self.c.shot.w as f32 / s, self.c.shot.h as f32 / s),
+        }
+    }
+
+    /// màu điểm ảnh thật tại toạ độ logic (x, y)
+    fn pixel(&self, x: f32, y: f32) -> [u8; 3] {
+        let (px, py) = (((x * self.c.scale) as i32).clamp(0, self.c.shot.w - 1), ((y * self.c.scale) as i32).clamp(0, self.c.shot.h - 1));
+        let i = ((py * self.c.shot.w + px) * 4) as usize;
+        let p = &self.c.shot.px;
+        [p[i], p[i + 1], p[i + 2]]
+    }
+
+    /// thông báo nhỏ trong lớp phủ, tự tắt sau 3,2 giây
+    fn say(&mut self, cx: &mut Context<Self>, m: impl Into<String>) {
+        self.notice = m.into();
+        self.notice_gen += 1;
+        let g = self.notice_gen;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(3200)).await;
+            let _ = this.update(cx, |ov, cx| {
+                if ov.notice_gen == g {
+                    ov.notice.clear();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// vùng chọn hiện tại: toạ độ logic + hình chữ nhật pixel trong ảnh chụp
+    fn sel_px(&self) -> Option<((f32, f32, f32, f32), (i32, i32, i32, i32))> {
+        let (x0, y0, x1, y1) = self.sel()?;
+        if x1 - x0 < 4. || y1 - y0 < 4. {
+            return None;
+        }
+        let s = self.c.scale;
+        let rg = ((x0 * s).round() as i32, (y0 * s).round() as i32, ((x1 - x0) * s).round() as i32, ((y1 - y0) * s).round() as i32);
+        Some(((x0, y0, x1, y1), rg))
+    }
+
+    /// 1.0.25: Copy chữ kiểu Google Lens — Lens đọc chữ (tiếng Việt / Trung / Nhật…) → chép vào clipboard +
+    /// tô dấu nhẹ lên từng dòng chữ như Google Lens. Bấm lại để ẩn dấu. Lỗi mạng → Windows OCR dự phòng.
+    fn run_ocr(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.done || self.ocr_busy {
+            return;
+        }
+        if self.ocr_bands.is_some() {
+            self.ocr_bands = None;
+            self.say(cx, "Đã ẩn dấu chữ");
+            return;
+        }
+        let Some((sel, (cx0, cy0, cw, ch))) = self.sel_px() else {
+            self.say(cx, "Hãy khoanh vùng chữ trước");
+            return;
+        };
+        self.ocr_busy = true;
+        self.say(cx, "Đang gửi ảnh vùng chọn lên Google Lens để đọc chữ…");
+        let shot = self.c.shot.clone();
+        let task = cx.background_spawn(async move {
+            let c = shot.crop(cx0, cy0, cw, ch);
+            // 1) Google Lens (đọc được mọi ngôn ngữ, trả khung từng dòng)
+            if let Ok((jpg, mime, w, h)) = jpeg_for_lens(&c) {
+                if let Ok(o) = synk_core::lens::scan(&jpg, mime, w, h, None) {
+                    if !o.text.trim().is_empty() {
+                        return Ok::<_, String>((o.text, o.lines, false));
+                    }
+                }
+            }
+            // 2) dự phòng: Windows OCR (không có khung)
+            let o = synk_core::dich::ocr_rgba(&c.px, c.w, c.h)?;
+            let text = o.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+            if text.trim().is_empty() {
+                return Err(format!("Không thấy chữ trong vùng này (OCR {})", o.lang));
+            }
+            Ok((text, Vec::new(), true))
+        });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |ov, cx| {
+                ov.ocr_busy = false;
+                match r {
+                    Ok((text, lines, fallback)) => {
+                        let _ = capture::set_text(&text);
+                        crate::chup::text_done(cx, text.clone(), String::new());
+                        let bands: Vec<Band> = lines
+                            .iter()
+                            .filter(|l| l.w > 0. && l.h > 0.)
+                            .map(|l| Band { x: sel.0 + l.x * (sel.2 - sel.0), y: sel.1 + l.y * (sel.3 - sel.1), w: l.w * (sel.2 - sel.0), h: l.h * (sel.3 - sel.1) })
+                            .collect();
+                        if !bands.is_empty() {
+                            ov.ocr_bands = Some(bands);
+                            ov.tr = None;
+                        }
+                        ov.ocr_text = text;
+                        let n = ov.ocr_text.lines().filter(|l| !l.trim().is_empty()).count();
+                        let msg = if fallback { format!("Đã chép {n} dòng chữ (Windows OCR — Google Lens lỗi)") } else { format!("Đã chép {n} dòng chữ bằng Google Lens · đặt trong bộ nhớ đệm") };
+                        crate::chup::say_pub(cx, msg.clone());
+                        ov.say(cx, msg);
+                    }
+                    Err(e) => ov.say(cx, format!("Lỗi đọc chữ: {e}")),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 1.0.25: Dịch kiểu Google Lens — Lens đọc chữ + dịch + trả khung từng dòng → vẽ chữ dịch đè lên ảnh
+    /// (chép bản dịch vào clipboard + cập nhật thẻ "Chữ trong ảnh"). Bấm lại để xem ảnh gốc / bản dịch.
+    /// Văn bản vốn đã là ngôn ngữ đích → Lens tự dịch sang ngôn ngữ còn lại (vi ↔ en).
+    /// Lỗi mạng → Windows OCR + Google Dịch chữ (không vẽ đè được).
+    fn run_translate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.done || self.tr_busy {
+            return;
+        }
+        let want = if crate::chup::target_en(cx) { "en" } else { "vi" };
+        if let Some(t) = self.tr.as_mut() {
+            if t.req == want {
+                t.show = !t.show;
+                let show = t.show;
+                cx.notify();
+                self.say(cx, if show { "Đã hiện bản dịch · bấm lại để xem ảnh gốc" } else { "Đã hiện ảnh gốc · bấm lại để xem bản dịch" });
+                return;
+            }
+        }
+        let Some((sel, (cx0, cy0, cw, ch))) = self.sel_px() else {
+            self.say(cx, "Hãy khoanh vùng chữ trước");
+            return;
+        };
+        self.tr_busy = true;
+        self.say(cx, "Đang gửi ảnh vùng chọn lên Google Lens để dịch…");
+        let shot = self.c.shot.clone();
+        let task = cx.background_spawn(async move {
+            let c = shot.crop(cx0, cy0, cw, ch);
+            let mut lens_err = String::new();
+            // 1) Google Lens: đọc chữ + dịch + khung từng dòng (mọi ngôn ngữ, kể cả tiếng Việt)
+            if let Ok((jpg, mime, w, h)) = jpeg_for_lens(&c) {
+                match synk_core::lens::scan(&jpg, mime, w, h, Some(want)) {
+                    Ok(o) => {
+                        if !o.translated.trim().is_empty() {
+                            let mut lines = Vec::new();
+                            for l in &o.lines {
+                                if l.text.trim().is_empty() || l.w <= 0. || l.h <= 0. {
+                                    continue;
+                                }
+                                let (fg, bg) = if l.fg != 0 && l.bg != 0 { (l.fg, l.bg) } else { sample_colors(&c, l) };
+                                lines.push(TrLine {
+                                    x: sel.0 + l.x * (sel.2 - sel.0),
+                                    y: sel.1 + l.y * (sel.3 - sel.1),
+                                    w: l.w * (sel.2 - sel.0),
+                                    h: l.h * (sel.3 - sel.1),
+                                    text: l.text.clone(),
+                                    fg,
+                                    bg,
+                                });
+                            }
+                            return Ok::<_, String>(TrRes { ocr: o.text, translated: o.translated, lang: o.lang, to: o.to, switched: o.switched, lines, lens: true });
+                        }
+                        if o.text.trim().is_empty() {
+                            return Err("Không thấy chữ trong vùng này".into());
+                        }
+                        lens_err = "Google Lens không trả bản dịch".into();
+                    }
+                    Err(e) => lens_err = e,
+                }
+            }
+            // 2) dự phòng: Windows OCR + Google Dịch chữ
+            let o = synk_core::dich::ocr_rgba(&c.px, c.w, c.h)?;
+            let text = o.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+            if text.trim().is_empty() {
+                return Err(format!("Không thấy chữ trong vùng này (OCR {}{})", o.lang, if lens_err.is_empty() { String::new() } else { format!(" · Google Lens: {lens_err}") }));
+            }
+            match synk_core::dich::translate(&text, want) {
+                Ok((trd, src)) => Ok(TrRes { ocr: text, translated: trd, lang: src, to: want.to_string(), switched: false, lines: Vec::new(), lens: false }),
+                Err(e) => Err(format!("dịch không được — {e}{}", if lens_err.is_empty() { String::new() } else { format!(" (Google Lens: {lens_err})") })),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |ov, cx| {
+                ov.tr_busy = false;
+                match r {
+                    Ok(res) => {
+                        let _ = capture::set_text(&res.translated);
+                        crate::chup::text_done(cx, res.ocr.clone(), res.translated.clone());
+                        ov.ocr_bands = None;
+                        let msg = if res.switched {
+                            format!("Chữ vốn là {} → dịch sang {} bằng Google Lens · đã chép bản dịch", lang_name(&res.lang), lang_name(&res.to))
+                        } else if !res.lens {
+                            "Đã dịch (Windows OCR + Google Dịch — Google Lens lỗi) · đặt bản dịch trong bộ nhớ đệm".to_string()
+                        } else if res.lines.is_empty() {
+                            format!("Đã dịch sang {} bằng Google Lens · đặt bản dịch trong bộ nhớ đệm", lang_name(&res.to))
+                        } else {
+                            format!("Đã dịch sang {} bằng Google Lens · bấm lại để xem ảnh gốc", lang_name(&res.to))
+                        };
+                        if res.lines.is_empty() {
+                            ov.tr = None;
+                        } else {
+                            ov.tr = Some(TrLayer { lines: res.lines, req: want.to_string(), show: true });
+                        }
+                        crate::chup::say_pub(cx, msg.clone());
+                        ov.say(cx, msg);
+                    }
+                    Err(e) => {
+                        let msg = format!("Lỗi dịch: {e}");
+                        crate::chup::say_pub(cx, msg.clone());
+                        ov.say(cx, msg);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        let c = self.pixel(self.cur.0, self.cur.1);
+        let h = crate::mau::hex(c);
+        crate::mau::push_history(&h);
+        let _ = synk_core::capture::set_text(&h);
+        let restore = self.c.restore;
+        window.remove_window();
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(r) = restore {
+            show(r);
+        }
+        crate::chup::say_pub(cx, format!("Đã hút {h} · đã chép vào bộ nhớ đệm"));
+        crate::chup::color_picked(cx, h);
+    }
+
+    /// 1.0.20 (Cap.svelte edgeAt): điểm nằm trên cạnh / góc nào của vùng (±7 px) — chỉ khi đã khoanh xong (chế độ vẽ)
+    fn edge_at(&self, x: f32, y: f32) -> u8 {
+        let (Some(_), Some((x0, y0, x1, y1))) = (self.edit.as_ref(), self.sel()) else { return 0 };
+        const T: f32 = 7.;
+        if x < x0 - T || x > x1 + T || y < y0 - T || y > y1 + T {
+            return 0;
+        }
+        let mut e = 0;
+        if (y - y0).abs() <= T {
+            e |= EN;
+        } else if (y - y1).abs() <= T {
+            e |= ES;
+        }
+        if (x - x0).abs() <= T {
+            e |= EW;
+        } else if (x - x1).abs() <= T {
+            e |= EE;
+        }
+        e
+    }
+
+    /// Cap.svelte resizeTo: kéo cạnh / góc, giữ trong ảnh
+    fn resize_to(&mut self, x: f32, y: f32) {
+        let Some((e, (a0, b0, a1, b1), (px0, py0))) = self.rz else { return };
+        let (dx, dy) = (x - px0, y - py0);
+        let (mut x0, mut y0, mut x1, mut y1) = (a0, b0, a1, b1);
+        if e & EW != 0 {
+            x0 += dx;
+        }
+        if e & EE != 0 {
+            x1 += dx;
+        }
+        if e & EN != 0 {
+            y0 += dy;
+        }
+        if e & ES != 0 {
+            y1 += dy;
+        }
+        let (w, h) = (self.c.shot.w as f32 / self.c.scale, self.c.shot.h as f32 / self.c.scale);
+        let (l, r) = (x0.min(x1).max(0.), x0.max(x1).min(w));
+        let (t, b) = (y0.min(y1).max(0.), y0.max(y1).min(h));
+        self.drag = Some((l, t, r, b));
+    }
+
+    /// vùng đã khoanh theo px logic (x0,y0,x1,y1 sắp xếp)
+    fn sel(&self) -> Option<(f32, f32, f32, f32)> {
+        self.drag.map(|(a, b, c, d)| (a.min(c), b.min(d), a.max(c), b.max(d)))
+    }
+
+    /// kết thúc: `region` = vùng px logic (None = cả màn); None + `cancel` = huỷ
+    fn finish(&mut self, region: Option<(f32, f32, f32, f32)>, cancel: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        sys::log(format!("chup vung: xong vung={region:?} huy={cancel} ti_le={} anh={}x{}@({},{})", self.c.scale, self.c.shot.w, self.c.shot.h, self.c.shot.x, self.c.shot.y));
+        // 1.0.19: lớp phủ trải mọi màn → "cả màn" (F / bấm không kéo) = màn đang có con trỏ, không phải cả màn hình ảo
+        let region = if cancel { region } else { region.or_else(|| Some(self.mon(self.cur.0, self.cur.1))) };
+        let restore = self.c.restore;
+        let shot = self.c.shot.clone();
+        let s = self.c.scale;
+        window.remove_window();
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        if cancel {
+            if let Some(h) = restore {
+                show(h);
+            }
+            return;
+        }
+        if self.c.mode == 1 {
+            let r = region.map(|(x0, y0, x1, y1)| [shot.x + (x0 * s).round() as i32, shot.y + (y0 * s).round() as i32, ((x1 - x0) * s).round() as i32, ((y1 - y0) * s).round() as i32]);
+            let h = restore;
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await; // chờ lớp phủ tắt hẳn
+                cx.update(|cx| crate::quay::begin(cx, r, h));
+            })
+            .detach();
+            return;
+        }
+        if matches!(self.c.mode, 6 | 7) {
+            let tr = self.c.mode == 7;
+            let rg = region.map(|(x0, y0, x1, y1)| ((x0 * s).round() as i32, (y0 * s).round() as i32, ((x1 - x0) * s).round() as i32, ((y1 - y0) * s).round() as i32));
+            let ann = self.edit.take().map(|e| e.shapes).filter(|v| !v.is_empty()).zip(region);
+            let t = cx.background_spawn(async move {
+                let mut c = match rg {
+                    Some((x, y, w, h)) => shot.crop(x, y, w, h),
+                    None => shot.crop(0, 0, shot.w, shot.h),
+                };
+                if let Some((sh, (x0, y0, _, _))) = ann {
+                    crate::annot::apply(&mut c, &sh, x0, y0, s);
+                }
+                // 1.0.25: JPEG nhỏ (gửi nhanh, không vượt giới hạn 12 MB của Lens); kèm cả nét vẽ chú thích
+                let bytes = match jpeg_for_lens(&c) {
+                    Ok((b, ..)) => b,
+                    Err(_) => c.png()?,
+                };
+                synk_core::dich::lens(&bytes, tr)
+            });
+            cx.spawn(async move |_, cx| {
+                let r = t.await;
+                cx.update(|cx| {
+                    if let Some(h) = restore {
+                        show(h);
+                    }
+                    crate::chup::say_pub(cx, match r {
+                        Ok(()) => "Đã mở Google Lens trong trình duyệt".to_string(),
+                        Err(e) => format!("Lỗi Google Lens: {e}"),
+                    });
+                });
+            })
+            .detach();
+            return;
+        }
+        let rg = region.map(|(x0, y0, x1, y1)| ((x0 * s).round() as i32, (y0 * s).round() as i32, ((x1 - x0) * s).round() as i32, ((y1 - y0) * s).round() as i32));
+        let ann = self.edit.take().map(|e| e.shapes).filter(|v| !v.is_empty()).zip(region);
+        // 1.0.25: đang hiện bản dịch (Google Lens) → lưu ảnh kèm chữ dịch như đang thấy (như bản web trước)
+        let trl: Vec<TrLine> = self.tr.as_ref().filter(|t| t.show).map(|t| t.lines.clone()).unwrap_or_default();
+        let t = cx.background_spawn(async move {
+            let mut c = match rg {
+                Some((x, y, w, h)) => shot.crop(x, y, w, h),
+                None => shot.crop(0, 0, shot.w, shot.h),
+            };
+            if let Some((sh, (x0, y0, _, _))) = ann {
+                crate::annot::apply(&mut c, &sh, x0, y0, s);
+            }
+            if let (Some((x0, y0, _, _)), false) = (region, trl.is_empty()) {
+                paint_translation(&mut c, &trl, x0, y0, s);
+            }
+            c.save_and_copy().map(|f| (f, c.w, c.h))
+        });
+        cx.spawn(async move |_, cx| {
+            let r = t.await;
+            cx.update(|cx| {
+                if let Some(h) = restore {
+                    show(h);
+                }
+                crate::chup::say_pub(
+                    cx,
+                    match r {
+                        Ok((f, w, h)) => format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm · {}", f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                        Err(e) => format!("Lỗi: {e}"),
+                    },
+                );
+                crate::chup::reload(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for Ov {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vs = window.viewport_size();
+        let (vw, vh) = (f32::from(vs.width), f32::from(vs.height));
+        // 1.0.19: cửa sổ trải nhiều màn — tỉ lệ thật là của GPUI (có thể đổi sau WM_DPICHANGED); ảnh vẽ kín cửa sổ nên vẫn 1:1 điểm ảnh
+        self.c.scale = window.scale_factor();
+        let dim = rgba(0x000000a0);
+        let mut root = div()
+            .id("cv")
+            .size_full()
+            .relative()
+            .cursor(match self.rz.map(|r| r.0).unwrap_or(self.hov) {
+                0 => CursorStyle::Crosshair,
+                EN | ES => CursorStyle::ResizeUpDown,
+                EW | EE => CursorStyle::ResizeLeftRight,
+                e if e == EN | EW || e == ES | EE => CursorStyle::ResizeUpLeftDownRight,
+                _ => CursorStyle::ResizeUpRightDownLeft,
+            })
+            .track_focus(&self.focus)
+            .child(img(self.c.png.clone()).absolute().top_0().left_0().w(px(vw)).h(px(vh)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
+                "escape" => this.finish(None, true, window, cx),
+                "enter" if this.edit.is_some() => {
+                    let r = this.sel();
+                    this.finish(r, false, window, cx)
+                }
+                "z" if this.edit.is_some() && e.keystroke.modifiers.control => {
+                    if let Some(ed) = this.edit.as_mut() {
+                        if let Some(sh) = ed.shapes.pop() {
+                            ed.redo.push(sh);
+                        }
+                    }
+                    cx.notify();
+                }
+                "y" if this.edit.is_some() && e.keystroke.modifiers.control => {
+                    if let Some(ed) = this.edit.as_mut() {
+                        if let Some(sh) = ed.redo.pop() {
+                            ed.redo.clear();
+                        ed.shapes.push(sh);
+                        }
+                    }
+                    cx.notify();
+                }
+                "f" | "enter" if this.c.mode != 2 && this.edit.is_none() => this.finish(None, false, window, cx),
+                _ => {}
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
+                if this.c.mode == 2 {
+                    this.cur = (x, y);
+                    this.pick(window, cx);
+                    return;
+                }
+                // 1.0.20: bấm trên cạnh / góc → kéo lại vùng (như web)
+                let e = this.edge_at(x, y);
+                sys::log(format!("chup vung: bam ({x:.0},{y:.0}) canh={e} vung={:?} ti_le={}", this.sel(), this.c.scale));
+                if let (true, Some(s0)) = (e != 0, this.sel()) {
+                    this.pal = false;
+                    this.tr_menu = false;
+                    this.tr = None;
+                    this.ocr_bands = None;
+                    this.rz = Some((e, s0, (x, y)));
+                    cx.notify();
+                    return;
+                }
+                if let (Some(ed), Some((x0, y0, x1, y1))) = (this.edit.as_mut(), this.drag.map(|(a, b, c, d)| (a.min(c), b.min(d), a.max(c), b.max(d)))) {
+                    if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                        use crate::annot::*;
+                        if ed.tool == Kind::Num {
+                            let n = ed.shapes.iter().filter(|s| s.kind == Kind::Num).count() as u32 + 1;
+                            ed.redo.clear();
+                            ed.shapes.push(Shape::new(Kind::Num, (x, y), ed.color, WIDTHS[ed.wi], n));
+                        } else {
+                            ed.cur = Some(Shape::new(ed.tool, (x, y), ed.color, WIDTHS[ed.wi], 0));
+                        }
+                        cx.notify();
+                    }
+                    return;
+                }
+                this.tr = None;
+                this.ocr_bands = None;
+                this.drag = Some((x, y, x, y));
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                this.cur = (f32::from(e.position.x), f32::from(e.position.y));
+                if this.c.mode == 2 {
+                    cx.notify();
+                    return;
+                }
+                if this.rz.is_some() {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        this.resize_to(this.cur.0, this.cur.1);
+                    } else {
+                        this.rz = None; // thả chuột ngoài cửa sổ
+                    }
+                    cx.notify();
+                    return;
+                }
+                let drawing = this.edit.as_ref().map(|e| e.cur.is_some()).unwrap_or(false);
+                let h = if drawing { 0 } else { this.edge_at(this.cur.0, this.cur.1) };
+                if h != this.hov {
+                    this.hov = h;
+                    cx.notify();
+                }
+                if let Some(ed) = this.edit.as_mut() {
+                    if let Some(sh) = ed.cur.as_mut() {
+                        sh.drag(this.cur);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let (Some(d), true) = (this.drag.as_mut(), e.pressed_button == Some(MouseButton::Left)) {
+                    d.2 = f32::from(e.position.x);
+                    d.3 = f32::from(e.position.y);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                if this.c.mode == 2 {
+                    return;
+                }
+                if let Some((_, s0, _)) = this.rz.take() {
+                    this.resize_to(f32::from(e.position.x), f32::from(e.position.y));
+                    // vùng quá nhỏ → trả lại vùng cũ (Cap.svelte up)
+                    if this.sel().map(|(a, b, c, d)| c - a < 4. || d - b < 4.).unwrap_or(true) {
+                        this.drag = Some(s0);
+                    }
+                    cx.notify();
+                    return;
+                }
+                if let Some(ed) = this.edit.as_mut() {
+                    if let Some(sh) = ed.cur.take() {
+                        ed.shapes.push(sh);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(d) = this.drag.as_mut() {
+                    d.2 = f32::from(e.position.x);
+                    d.3 = f32::from(e.position.y);
+                }
+                match this.sel() {
+                    // 1.0.11: chụp thường (0) cũng hiện thanh công cụ sau khi khoanh (vẽ · copy chữ · dịch · xong) như bản Tauri cũ
+                    Some((x0, y0, x1, y1)) if matches!(this.c.mode, 0 | 5) && x1 - x0 >= 20. && y1 - y0 >= 20. => {
+                        sys::log("chup vung: vao che do ve");
+                        this.edit = Some(Edit { shapes: vec![], redo: vec![], cur: None, tool: crate::annot::Kind::Arrow, color: crate::annot::COLORS[0], wi: 0 });
+                        cx.notify();
+                    }
+                    Some((x0, y0, x1, y1)) if x1 - x0 >= 6. && y1 - y0 >= 6. => this.finish(Some((x0, y0, x1, y1)), false, window, cx),
+                    Some(_) => this.finish(None, false, window, cx), // bấm không kéo = cả màn
+                    None => {}
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, window, cx| this.finish(None, true, window, cx)));
+        if self.c.mode == 2 {
+            let (cxp, cyp) = self.cur;
+            let (n, cell) = (11i32, 12.0f32);
+            let ls = n as f32 * cell;
+            let (_, _, mr, mb) = self.mon(cxp, cyp);
+            let lx = if cxp + 24. + ls > mr { cxp - 24. - ls } else { cxp + 24. };
+            let ly = if cyp + 24. + ls + 40. > mb { cyp - 24. - ls - 40. } else { cyp + 24. };
+            let (ppx, ppy) = ((cxp * self.c.scale) as i32, (cyp * self.c.scale) as i32);
+            let mut grid = div().flex().flex_col().border_1().border_color(rgb(0x3a3a3c));
+            for dy in -(n / 2)..=(n / 2) {
+                let mut row = div().flex();
+                for dx in -(n / 2)..=(n / 2) {
+                    let c = self.pixel((ppx + dx) as f32 / self.c.scale, (ppy + dy) as f32 / self.c.scale);
+                    let mut cellv = div().size(px(cell)).bg(rgb(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32));
+                    if dx == 0 && dy == 0 {
+                        cellv = cellv.border_1().border_color(rgb(0xffffff));
+                    }
+                    row = row.child(cellv);
+                }
+                grid = grid.child(row);
+            }
+            let c = self.pixel(cxp, cyp);
+            root = root.child(
+                div().absolute().top(px(ly)).left(px(lx)).flex().flex_col().gap(px(4.)).child(grid).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(999.))
+                        .bg(rgb(0x1c1c1e))
+                        .child(div().size(px(14.)).rounded(px(7.)).bg(rgb(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32)).border_1().border_color(rgb(0x6a6a6c)))
+                        .child(div().text_size(px(12.)).text_color(rgb(0xffffff)).child(crate::mau::hex(c))),
+                ),
+            );
+        }
+        match self.sel() {
+            None => root = root.child(div().absolute().top_0().left_0().size_full().bg(if self.c.mode == 2 { rgba(0x00000000) } else { dim })),
+            Some((x0, y0, x1, y1)) => {
+                root = root
+                    .child(div().absolute().top_0().left_0().w(px(vw)).h(px(y0)).bg(dim))
+                    .child(div().absolute().top(px(y1)).left_0().w(px(vw)).h(px((vh - y1).max(0.))).bg(dim))
+                    .child(div().absolute().top(px(y0)).left_0().w(px(x0)).h(px((y1 - y0).max(0.))).bg(dim))
+                    .child(div().absolute().top(px(y0)).left(px(x1)).w(px((vw - x1).max(0.))).h(px((y1 - y0).max(0.))).bg(dim))
+                    .child(div().absolute().top(px(y0)).left(px(x0)).w(px(x1 - x0)).h(px(y1 - y0)).border_1().border_color(rgb(0x5cfb78)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px((y0 - 24.).max(2.)))
+                            .left(px(x0))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .bg(rgb(0x1c1c1e))
+                            .text_size(px(11.))
+                            .text_color(rgb(0xffffff))
+                            .child(format!("{} × {}", ((x1 - x0) * self.c.scale).round(), ((y1 - y0) * self.c.scale).round())),
+                    );
+            }
+        }
+        // 1.0.25: Google Lens — tô dấu chữ OCR (như Lens / Live Text) + chữ dịch vẽ đè lên ảnh (như Lens Dịch)
+        if let Some(bands) = &self.ocr_bands {
+            for b in bands {
+                root = root.child(div().absolute().left(px((b.x - 2.).max(0.))).top(px((b.y - 2.).max(0.))).w(px(b.w + 4.)).h(px(b.h + 4.)).rounded(px(3.)).bg(rgba(0xffffff2e)));
+            }
+        }
+        if let Some(tr) = self.tr.as_ref().filter(|t| t.show) {
+            for l in &tr.lines {
+                let fs = fit_fs(&l.text, l.w, l.h);
+                let pad = (l.h * 0.08).clamp(1.5, 4.);
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(l.x - pad))
+                        .top(px(l.y - pad))
+                        .w(px(l.w + pad * 2.))
+                        .h(px(l.h + pad * 2.))
+                        .bg(rgb(l.bg))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .px(px(pad + 1.))
+                        .child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(fs))
+                                .line_height(px(fs * 1.12))
+                                .text_color(rgb(l.fg))
+                                .child(l.text.clone()),
+                        ),
+                );
+            }
+        }
+        if let (Some(ed), Some((x0, y0, x1, y1))) = (self.edit.as_ref(), self.sel()) {
+            use crate::annot::*;
+            let mut all = ed.shapes.clone();
+            all.extend(ed.cur.clone());
+            root = root.child(preview(all));
+            // 1.0.20: 8 tay nắm kéo lại vùng (Cap.svelte: tròn trắng r 4.5, viền đen mờ)
+            let (mx, my) = ((x0 + x1) / 2., (y0 + y1) / 2.);
+            for (hx, hy) in [(x0, y0), (mx, y0), (x1, y0), (x1, my), (x1, y1), (mx, y1), (x0, y1), (x0, my)] {
+                root = root.child(div().absolute().left(px(hx - 5.)).top(px(hy - 5.)).size(px(10.)).rounded(px(5.)).bg(rgb(0xffffff)).border_1().border_color(rgba(0x0000008c)));
+            }
+            // 1.0.12 — thanh 2 dòng giống web (Cap.svelte .cap-bar.cb2): trên = công cụ vẽ (icon) + nút màu/độ dày;
+            // dưới = Copy chữ · Dịch | Hoàn tác · Khoanh lại · Bỏ | Xong · X
+            let fg = rgb(0xc9c9cf);
+            let btn = |id: &'static str, ico: &'static str, on: bool| {
+                div()
+                    .id(id)
+                    .size(px(30.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(rgba(0xffffff24)))
+                    .hover(|s| s.bg(rgba(0xffffff14)))
+                    .child(synk_ui::icons::icon(ico, 17., if on { rgb(0xffffff) } else { fg }))
+            };
+            const ICO: [&str; 7] = ["cb-arrow", "cb-rect", "cb-ellipse", "cb-pen", "cb-marker", "cb-num", "cb-blur"];
+            const TID: [&str; 7] = ["t0", "t1", "t2", "t3", "t4", "t5", "t6"];
+            let mut tools = div().flex().flex_1().justify_between().gap(px(1.)).p(px(2.)).rounded(px(12.)).bg(rgba(0xffffff0d));
+            for (i, (k, _)) in KINDS.iter().enumerate() {
+                let k = *k;
+                tools = tools.child(btn(TID[i], ICO[i], ed.tool == k).on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(e) = this.edit.as_mut() {
+                        e.tool = k;
+                    }
+                    cx.notify();
+                })));
+            }
+            let dot = 6. + ed.wi as f32 * 3.;
+            let palb = div()
+                .id("pal")
+                .size(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(self.pal, |d| d.bg(rgba(0xffffff24)))
+                .hover(|s| s.bg(rgba(0xffffff14)))
+                .child(div().size(px(20.)).rounded(px(10.)).bg(rgb(ed.color)).border_1().border_color(rgba(0xffffff4d)).flex().items_center().justify_center().child(div().size(px(dot)).rounded(px(dot / 2.)).bg(rgba(0x0000008c))))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.pal = !this.pal;
+                    this.tr_menu = false;
+                    cx.notify();
+                }));
+            let row1 = div().flex().items_center().gap(px(4.)).child(tools).child(palb);
+            let sep = || div().w(px(1.)).h(px(20.)).mx(px(2.)).flex_none().bg(rgba(0xffffff1f));
+            let act = |id: &'static str, ico: &'static str, f: fn(&mut Ov, &mut Window, &mut Context<Ov>)| {
+                btn(id, ico, false).on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    f(this, w, cx);
+                }))
+            };
+            let ok = div()
+                .id("ok")
+                .h(px(32.))
+                .flex_none()
+                .ml_auto()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .pl(px(9.))
+                .pr(px(12.))
+                .rounded(px(10.))
+                .bg(rgb(0xB8EE8A))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.92))
+                .child(synk_ui::icons::icon("cb-ok", 17., rgb(0x111111)))
+                .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x111111)).child("Xong"))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let r = this.sel();
+                    this.finish(r, false, window, cx);
+                }));
+            let tr_on = self.tr.as_ref().map(|t| t.show).unwrap_or(false);
+            let group2 = div()
+                .flex()
+                .gap(px(1.))
+                .p(px(2.))
+                .rounded(px(12.))
+                .bg(rgba(0xffffff0d))
+                // 1.0.25: Copy chữ — Google Lens đọc chữ (mọi ngôn ngữ) + tô dấu từng dòng như Lens
+                .child(btn("ocr", "cb-ocr", self.ocr_bands.is_some()).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    this.run_ocr(w, cx);
+                })))
+                // 1.0.25: Dịch — Google Lens dịch + vẽ chữ dịch đè lên ảnh; bấm lại = xem ảnh gốc / bản dịch
+                .child(btn("tr", "cb-tr", tr_on).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    this.run_translate(w, cx);
+                })))
+                .child(btn("caret", "cb-caret", self.tr_menu).w(px(22.)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.tr_menu = !this.tr_menu;
+                    this.pal = false;
+                    cx.notify();
+                })))
+                .child(act("lens", "cb-search", |this, w, cx| {
+                    this.c.mode = 6;
+                    let r = this.sel();
+                    this.finish(r, false, w, cx);
+                }));
+            let row2 = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(group2)
+                .child(sep())
+                .child(act("un", "cb-undo", |this, _, cx| {
+                    if let Some(e) = this.edit.as_mut() {
+                        if let Some(sh) = e.shapes.pop() {
+                            e.redo.push(sh);
+                        }
+                    }
+                    cx.notify();
+                }))
+                .child(act("re", "cb-redo", |this, _, cx| {
+                    if let Some(e) = this.edit.as_mut() {
+                        if let Some(sh) = e.redo.pop() {
+                            e.shapes.push(sh);
+                        }
+                    }
+                    cx.notify();
+                }))
+                .child(act("rs", "cb-resel", |this, _, cx| {
+                    this.edit = None;
+                    this.drag = None;
+                    this.pal = false;
+                    this.tr = None;
+                    this.ocr_bands = None;
+                    cx.notify();
+                }))
+                .child(act("del", "cb-del", |this, w, cx| this.finish(None, true, w, cx)))
+                .child(sep())
+                .child(ok)
+                .child(act("x", "fly-x", |this, w, cx| this.finish(None, true, w, cx)));
+            let tb = div()
+                .id("cb2")
+                .absolute()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .p(px(6.))
+                .rounded(px(16.))
+                .bg(rgba(0x16161af7))
+                .border_1()
+                .border_color(rgba(0xffffff1f))
+                .cursor_default()
+                .child(row1)
+                .child(row2);
+            const BAR_H: f32 = 84.;
+            // 1.0.20: 372 → 404 — hàng dưới cần ~398 px (nhóm chữ 119 · 4 nút 120 · Xong ~73 · ✕ 30 · 2 vạch · khe 4), trước đó ✕ lòi ra ngoài mép
+            const BAR_W: f32 = 404.;
+            // 1.0.19: bám màn chứa đáy-giữa vùng chọn (vùng có thể trải 2 màn; khoảng trống giữa 2 màn lệch cỡ không hiện được)
+            let (ml, mt, mr, mb) = self.mon((x0 + x1) / 2., y1.min(vh - 1.));
+            let below = y1 + 10. + BAR_H < mb;
+            let ty = if below {
+                y1 + 10.
+            } else if y0 - 10. - BAR_H > mt {
+                y0 - 10. - BAR_H
+            } else {
+                y1.min(mb) - BAR_H - 8.
+            };
+            let half = BAR_W.min(mr - ml - 16.) / 2.;
+            let tx = ((x0 + x1) / 2.).min(mr - 8. - half).max(ml + 8. + half) - half;
+            root = root.child(tb.w(px(BAR_W)).top(px(ty)).left(px(tx)));
+            // menu ▾ Dịch sang (Cap.svelte .cap-menu): Tiếng Việt / English + Dịch bằng Google Lens (trong app / trình duyệt)
+            if self.tr_menu {
+                const MENU_H: f32 = 206.;
+                let my = if ty > (mt + mb) / 2. { (ty - 8. - MENU_H).max(mt + 4.) } else { ty + BAR_H + 8. };
+                let en = crate::chup::tr_en(cx);
+                let item = |id: &'static str, on: bool, text: &'static str| {
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0xffffff14)))
+                        .text_size(px(12.5))
+                        .text_color(rgb(0xe6e6ea))
+                        .child(div().w(px(16.)).flex_none().when(on, |d| d.child(synk_ui::icons::icon("cb-check", 14., rgb(0xB8EE8A)))))
+                        .child(text)
+                };
+                root = root.child(
+                    div()
+                        .id("cap-menu")
+                        .absolute()
+                        .top(px(my))
+                        .left(px(tx))
+                        .w(px(314.))
+                        .flex()
+                        .flex_col()
+                        .p(px(6.))
+                        .rounded(px(12.))
+                        .bg(rgba(0x18181bfa))
+                        .border_1()
+                        .border_color(rgba(0xffffff1f))
+                        .cursor_default()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(div().px(px(8.)).py(px(3.)).text_size(px(11.)).text_color(rgb(0x8e8e96)).child("Dịch sang"))
+                        .child(item("to-vi", !en, "Tiếng Việt (tự nhận ngôn ngữ gốc)").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            crate::chup::set_tr_en(cx, false);
+                            this.tr_menu = false;
+                            if this.tr.is_some() {
+                                this.tr = None;
+                                this.run_translate(w, cx);
+                            }
+                            cx.notify();
+                        })))
+                        .child(item("to-en", en, "English").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            crate::chup::set_tr_en(cx, true);
+                            this.tr_menu = false;
+                            if this.tr.is_some() {
+                                this.tr = None;
+                                this.run_translate(w, cx);
+                            }
+                            cx.notify();
+                        })))
+                        .child(div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(rgba(0xffffff14)))
+                        .child(item("lens-tr", false, "Dịch bằng Google Lens · vẽ đè lên ảnh").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            this.tr_menu = false;
+                            this.tr = None;
+                            this.run_translate(w, cx);
+                        })))
+                        .child(item("lens-web", false, "Mở Google Lens trong trình duyệt — dịch trang").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            this.tr_menu = false;
+                            this.c.mode = 7;
+                            let r = this.sel();
+                            this.finish(r, false, w, cx);
+                        })))
+                        .child(div().px(px(8.)).pt(px(5.)).pb(px(3.)).text_size(px(10.5)).line_height(px(14.)).text_color(rgb(0x9a9aa3)).child("Ảnh vùng chọn được gửi lên Google Lens khi Dịch / Copy chữ / tìm ảnh.")),
+                );
+            }
+            // bảng màu + độ dày (web .cap-pal): mở dưới thanh, sát đáy thì mở lên trên
+            if self.pal {
+                let mut colors = div().flex().gap(px(4.)).justify_center();
+                for (i, c) in COLORS.iter().enumerate() {
+                    let c = *c;
+                    let on = ed.color == c;
+                    colors = colors.child(
+                        div()
+                            .id(["c0", "c1", "c2", "c3", "c4", "c5"][i])
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xffffff14)))
+                            .child(div().size(px(18.)).rounded(px(9.)).bg(rgb(c)).map(|d| if on { d.border_2().border_color(rgb(0xffffff)) } else { d.border_1().border_color(rgba(0xffffff40)) }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(e) = this.edit.as_mut() {
+                                    e.color = c;
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                let mut widths = div().flex().gap(px(4.)).justify_center();
+                for i in 0..WIDTHS.len() {
+                    let on = ed.wi == i;
+                    let s = 4. + i as f32 * 3.;
+                    widths = widths.child(
+                        div()
+                            .id(("wd", i))
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(rgba(0xffffff24)))
+                            .hover(|s| s.bg(rgba(0xffffff14)))
+                            .child(div().size(px(s)).rounded(px(s / 2.)).bg(if on { rgb(0xffffff) } else { fg }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(e) = this.edit.as_mut() {
+                                    e.wi = i;
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                const PAL_H: f32 = 86.;
+                let py = if below && ty + BAR_H + 8. + PAL_H < mb { ty + BAR_H + 8. } else { (ty - 8. - PAL_H).max(mt + 4.) };
+                root = root.child(
+                    div()
+                        .id("cap-pal")
+                        .absolute()
+                        .top(px(py))
+                        .left(px(tx))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .p(px(8.))
+                        .rounded(px(12.))
+                        .bg(rgba(0x18181bfa))
+                        .border_1()
+                        .border_color(rgba(0xffffff1f))
+                        .cursor_default()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(colors)
+                        .child(widths),
+                );
+            }
+        }
+        if self.drag.is_none() {
+            // 1.0.19: dòng gợi ý hiện giữa màn đang có con trỏ
+            let (ml, mt, mr, _) = self.mon(self.cur.0, self.cur.1);
+            root = root.child(
+                div().absolute().top(px(mt + 24.)).left(px((ml + mr) / 2. - 290.)).w(px(580.)).py(px(6.)).rounded(px(999.)).bg(rgb(0x1c1c1e)).text_size(px(12.)).text_color(rgb(0xffffff)).flex().justify_center().child(match self.c.mode { 1 => "Kéo chọn vùng để QUAY · F = cả màn · Esc = huỷ", 5 => "Kéo chọn vùng để chụp rồi VẼ CHÚ THÍCH · Esc = huỷ", 2 => "Rê chuột tới màu cần hút · bấm = chép HEX · Esc = huỷ", _ => "Kéo chọn vùng → vẽ · Google Lens: chép chữ · dịch (vẽ đè) · tìm ảnh · F = cả màn · Esc = huỷ" }),
+            );
+            if !self.notice.is_empty() {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .top(px(mt + 58.))
+                        .left(px((ml + mr) / 2. - 290.))
+                        .w(px(580.))
+                        .py(px(6.))
+                        .rounded(px(999.))
+                        .bg(rgba(0x1f2a1cff))
+                        .border_1()
+                        .border_color(rgba(0xB8EE8A66))
+                        .text_size(px(12.))
+                        .text_color(rgb(0xB8EE8A))
+                        .flex()
+                        .justify_center()
+                        .child(self.notice.clone()),
+                );
+            }
+        }
+        root
+    }
+}

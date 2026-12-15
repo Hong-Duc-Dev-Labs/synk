@@ -1,0 +1,424 @@
+/* =====================================================================
+   CHUẨN UI — luật của SCCTLM_Vector áp cho S.ynk (07/12/2026, người dùng chọn "áp đủ, trừ số liệu lớn").
+   Nạp CUỐI CÙNG (sau app.css + themes.css). Chung cho mọi chủ đề A–D.
+   - Thang chữ 4 cỡ: 10 dòng phụ · 11 chữ thân, nhãn, chip · 13 nút chính, nhãn chính · 15 tên card. Đậm 400 / 600.
+     Ngoại lệ: số liệu lớn (ô chỉ số, KPI, số chấm LCD) giữ cỡ riêng — là số, không phải chữ.
+   - Chiều cao control: 20 nhỏ · 26 thường · 32 nút chính (thanh trượt tháo ổ là ngoại lệ, giữ to).
+   - Bo góc: 4 ô tick · 6 nút icon vuông · 8 hộp con · 18 card (padding 10 → đồng tâm 18 − 10 = 8) ·
+     viên tròn cho nút chữ, ô nhập, segmented, chip, pill.
+   - Segmented đồng tâm: ngoài 30 → hở 4 → trong 22.
+   - Nhịp: hàng trong card cách 8, nút chính cách 10; card cách nhau 10.
+   ===================================================================== */
+:root{
+  --fs-xs:10px; --fs-sm:11px; --fs-md:13px; --fs-lg:15px;
+  --h-sm:20px; --h-md:26px; --h-lg:32px;
+  --r-chk:4px; --r-ico:6px; --r-box:8px; --r-card:18px; --r-pill:999px;
+  --pad-card:10px; --gap-row:8px; --gap-pri:10px; --gap-card:10px;
+}
+body{font-size:var(--fs-sm)}
+b,strong{font-weight:600}
+
+/* ---------- card: bo 18, padding 10, hàng cách 8 ---------- */
+.card,.sen{border-radius:var(--r-card);padding:var(--pad-card)}
+.body,.pane{gap:var(--gap-card);padding:var(--gap-card)}
+.col,.sensors{gap:var(--gap-card)}
+.card h3,.sec-h{font-size:var(--fs-sm);font-weight:600}
+.dt{border-radius:var(--r-card);padding:var(--pad-card) 14px 14px;gap:var(--gap-row)}
+.modal{border-radius:var(--r-card);padding:14px;gap:var(--gap-row)}
+.flyout{--fly-r:var(--r-card);padding:var(--pad-card);gap:var(--gap-row)}
+
+/* thẻ ổ: padding 10, các khối cách 8 (trước là lề 14–16 rời rạc) */
+.hero{padding:var(--pad-card);display:flex;flex-direction:column;gap:var(--gap-row)}
+.hero-top{padding:0}
+.hero .lcd-wrap{margin:0}
+.hero-foot{padding:0;gap:var(--gap-row)}
+.drive-name{font-size:var(--fs-lg);font-weight:600}
+.drive-meta{font-size:var(--fs-sm)}
+.drive-ic{border-radius:var(--r-box);width:36px;height:36px}
+
+/* ---------- hộp con: bo 8 ---------- */
+.lcd-wrap,.lcd2box,.sstat,.kpi,.box,.core,.cat,.flist,.shot,.mini-sens > div,.steps,.note-box{border-radius:var(--r-box)}
+.app,.ar,.ra-row,.fi,.thm-menu button{border-radius:var(--r-box)}
+.thm-menu{border-radius:14px}   /* menu: padding 6 → mục bo 8 ≈ đồng tâm */
+.mini-sens > div{padding:6px}
+
+/* ---------- nút ---------- */
+.btn{box-sizing:border-box;height:var(--h-md);padding:0 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--r-pill);font-size:var(--fs-sm);font-weight:600}
+.btn.wide{height:var(--h-lg);font-size:var(--fs-md);padding:0;margin-top:2px}   /* nút chính: cao 32, cách 10 (= gap 8 + 2) */
+.btn.pri:not(.wide){height:var(--h-md)}
+.fi .btn,.ra-row .btn{height:var(--h-sm);padding:0 8px;font-size:var(--fs-xs)}
+/* nút icon vuông bo 6 */
+.wbtn{border-radius:var(--r-ico);width:30px;height:30px}
+.lcd-tools button{border-radius:var(--r-ico);height:var(--h-sm);box-sizing:border-box;display:inline-flex;align-items:center;font-size:var(--fs-xs);padding:0 7px}
+.ai,.app .ic,.ra-row .ai,.ar .ai{border-radius:var(--r-ico)}
+.cat .ck{border-radius:var(--r-chk)}
+.capt .shot .x{border-radius:var(--r-ico)}
+/* pill trạng thái + chip: cao 20, chữ 11/600 */
+.pill{box-sizing:border-box;height:var(--h-sm);padding:0 9px;font-size:var(--fs-sm);font-weight:600}
+.lock{height:var(--h-sm);box-sizing:border-box;font-size:var(--fs-xs)}
+.adm{font-size:var(--fs-xs)}
+/* ô nhập: viên, cao 26 */
+.ra-q{height:var(--h-md);font-size:var(--fs-sm)}
+/* công tắc: cao 20 */
+.tg{height:var(--h-sm);box-sizing:border-box}
+
+/* ---------- segmented đồng tâm: ngoài 30 → hở 4 → trong 22 ---------- */
+.tabs,.seg{box-sizing:border-box;height:30px;padding:3px;gap:2px;border-radius:var(--r-pill);align-items:center}   /* viền 1 + hở 3 = 4 */
+.tabs button,.seg button{box-sizing:border-box;height:22px;padding:0 10px;display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);font-weight:600;border-radius:var(--r-pill)}
+
+/* ---------- thang chữ ---------- */
+.stat .k,.sstat .k,.kpi .k,.mini-sens .k,.core-h,.core-f,.lcd-label,.lcd-tools,.lcd-mark,.muted,.hint,.blk-head .count,.fi .fp,.ra-row .nm span,.cat small,.ar > div span,.app .fl,.sen .sub2,.capt .shot .ft,.capt .bigact small{font-size:var(--fs-xs)}
+.sen .k,.app .why,.cat b,.ar b,.ra-row .nm b,.kv,.note,.clg,.step,.set > div b,.capt .set > div:nth-child(odd) span,.cl-card .muted{font-size:var(--fs-sm)}
+.app .nm,.cl-card h4,.capt .bigact b,.modal h4{font-size:var(--fs-md);font-weight:600}
+.dt-name{font-size:var(--fs-lg);font-weight:600}
+.titlebar b{font-size:var(--fs-md);font-weight:600}
+.tchip{font-size:var(--fs-xs)}
+.cat .sz,.fi .fs,.ar .n,.ra-row .n{font-size:var(--fs-sm)}
+/* đậm: chỉ 400 / 600 */
+.app .ic,.ar .ai,.ra-row .ai{font-weight:600}
+.eject .track-text{font-weight:600;font-size:var(--fs-sm)}
+.stat .v small,.sstat .v small,.kpi .v small,.sen .v small{font-weight:400}
+/* số liệu lớn: giữ cỡ riêng (ngoại lệ đã chốt) — .sen .v 22 · .kpi .v 22 · .hero-foot .sstat .v 15 · số chấm LCD */
+
+/* ---------- nhịp trong card ---------- */
+.cl-card{gap:var(--gap-row)}
+.blk-head{margin-bottom:var(--gap-row)}
+.cats,.capt .hist{gap:var(--gap-row);margin-top:var(--gap-row)}
+.cl-top,.capt .cap-hero{gap:var(--gap-card)}
+.capt .bigact{border-radius:var(--r-card);padding:var(--pad-card) 12px}
+.capt .bigact .ic{border-radius:var(--r-box)}
+.ra-head .muted{text-transform:none;letter-spacing:0;font-weight:400}
+.cats{align-content:start;grid-auto-rows:min-content} .cat{align-content:center}
+
+/* ---------- 08/12: góc cửa sổ đồng tâm — cửa sổ 28 → (khe 10) → card 18 → (padding 10) → hộp con 8 ----------
+   Cửa sổ chính trong suốt (tauri.conf: transparent, shadow false), Windows không vẽ khung → S.ynk tự bo + viền mảnh.
+   Phóng to toàn màn: html.maxed → góc vuông, bỏ viền. */
+:root{--r-win:calc(var(--r-card) + var(--gap-card))}
+html:has(body.mainwin),body.mainwin,body.mainwin #app{background:transparent!important}
+body.mainwin .win,.th body.mainwin .win{border-radius:var(--r-win);border:1px solid var(--line2);box-sizing:border-box}
+html.maxed body.mainwin .win{border-radius:0;border:0}
+/* hộp con / nút nằm sát góc hộp cha: bo = bo cha − khoảng cách tới viền */
+.lcd-tools button{border-radius:4px}          /* trong màn chấm bo 8, cách mép 5 → ~3–4 */
+.app .ic{border-radius:var(--r-ico)}
+
+/* ---------- 08/12: thanh "Trượt để tháo" theo demo khay — chữ thường 13/400, nút tròn xanh + chấm tối, mọi chủ đề ---------- */
+.eject .track-text,.th .eject .track-text,.th-a .hero .eject .track-text{font-size:var(--fs-md);font-weight:400;letter-spacing:0;text-transform:none;color:var(--t2)}
+.hero .eject .track-text{font-size:var(--fs-lg)}
+.eject .knob,.th .eject .knob,.th-a .hero .eject .knob,.th-c .eject .knob{background:var(--ok);box-shadow:none}
+.eject .knob i,.th .eject .knob i,.th-a .hero .eject .knob i,.th-c .eject .knob i,
+.eject.blocked .knob i,.th .eject.blocked .knob i,.th-a .hero .eject.blocked .knob i{background:#0d0e13;width:14px;height:14px}
+.eject.off .knob{background:var(--s3)} .eject.off .knob i{background:var(--t3)}
+.eject.done .track-text{color:var(--ok)}
+.flyout .eject{height:46px}
+.flyout .eject .knob{width:36px;height:36px;top:4px;left:4px}
+.flyout .eject.done .knob{left:calc(100% - 40px)}
+.flyout .eject .knob i{width:12px;height:12px}
+.flyout .eject .track-text{font-size:var(--fs-md);padding-right:20px}
+
+/* ---------- 08/12: khay theo demo — đầu khay = logo + 3 nút icon (Chụp · Quay · Tăng tốc); tên ổ to; ô chỉ số bo 12 ---------- */
+.fly-head{display:flex;align-items:center;gap:2px;padding-left:2px}   /* 1.0.11: 5 nút đủ chỗ ở khay hẹp */
+.fly-brand{all:unset;cursor:pointer;display:flex;align-items:center;gap:8px;border-radius:var(--r-ico);padding:2px}
+.fly-brand:focus-visible{outline:1px solid var(--ok)}
+@container fly (max-width:299px){ .fly-brand > :last-child:not(:first-child){display:none} }
+.flyout .logo{width:26px;height:26px}.flyout .wordmark{height:17px}
+.fly-ic{all:unset;cursor:pointer;flex:none;width:30px;height:30px;display:grid;place-items:center;border-radius:9px;color:var(--t2);transition:background .15s,color .15s}
+.fly-ic svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.fly-ic:hover{background:var(--s3);color:var(--t1)}
+.fly-ic.boost:hover{background:color-mix(in srgb,#64d5f0 22%,transparent);color:#64d5f0}
+.flyout .drive-name{font-size:var(--fs-lg);font-weight:600}
+.flyout .drive-meta{font-family:var(--mono);font-size:var(--fs-sm);color:var(--t2)}
+.lcd2box{border-radius:12px}
+.lcd2-tag{right:6px;top:6px;border-radius:999px}
+.lcd2-tag button{width:20px;height:20px;padding:0;display:grid;place-items:center;border-radius:50%;background:var(--s3)}
+.mini-sens{gap:6px}
+.mini-sens > div{border-radius:12px;padding:8px 9px;display:flex;flex-direction:column;gap:3px}
+.mini-sens .k{font-size:var(--fs-sm);gap:5px;overflow:hidden}
+.mini-sens .v{font-size:var(--fs-lg)}
+.flyout{--fly-r:24px;padding:14px;gap:10px}
+/* nút cửa sổ: icon SVG cùng khung 16 → thẳng hàng (trước dùng ký tự ― ▢ ✕ nên lệch) */
+.wbtn svg.wi{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;display:block}
+
+/* ---------- 08/12 rà soát UI · luật chung 1: bỏ chữ IN HOA — nhãn nhỏ viết chữ thường như khay demo (CPU / GPU… vẫn hoa vì là viết tắt) ---------- */
+.card h3,.lcd-label,.lcd-tools,.lcd-mark,.sen .k,.kpi .k,.sec-h,.lcd2-tag,.ra-th button,.ch-k,.cg-h b,.cp-lib .day,.set2 .rg small,.bmenu .bm-h{
+  text-transform:none;letter-spacing:.1px}
+.card h3,.sec-h{font-size:var(--fs-md);font-weight:600;color:var(--t2)}
+.sen .k,.kpi .k,.ch-k{font-size:var(--fs-sm);font-weight:600}
+
+/* ---------- rà soát · Ổ khác: chữ ổ · tên · % đã dùng, thanh, dòng trống / tổng ---------- */
+.body.bento-body{padding:var(--gap-card)}
+.drives{gap:var(--gap-row);margin-top:var(--gap-row)}
+.drv{display:flex;flex-direction:column;align-items:stretch;gap:4px;font-size:var(--fs-sm)}
+.drv-top{display:flex;align-items:baseline;gap:8px;min-width:0}
+.drv-top .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t1)}
+.drv-top .pc{font-family:var(--mono);color:var(--t2)} .drv-top .pc.hi{color:var(--bad)}
+.drv .bar b.hi{background:var(--bad)}
+.drv .fr{font-family:var(--mono);font-size:var(--fs-xs);color:var(--t3)}
+/* icon nhỏ dùng chung (Gi.svelte) */
+.gi{display:inline-block;vertical-align:-1px;flex:none}
+.lcd-tools button{display:inline-flex;align-items:center;gap:4px}
+
+/* ---------- rà soát · Chi tiết: thanh trên gói dòng gọn, nhóm Cập nhật là segmented đồng tâm, chữ không xuống dòng ---------- */
+.dt-top{flex-wrap:wrap;row-gap:8px}
+.dt-top .rate{flex:none;white-space:nowrap;border-radius:var(--r-pill);padding:3px;font-size:var(--fs-sm);margin-right:0}
+.dt-top .rate button{border-radius:var(--r-pill);padding:3px 10px}
+.dt-close{display:grid;place-items:center}
+.dt-close{margin-left:auto}
+
+/* ---------- 08/12 (tối): tab trên thanh tiêu đề — đồng tâm 36 / hở 4 / 28, icon cùng khung 24 · 16 px · nét 1.8 (hết méo lệch) ---------- */
+.titlebar .tabs{height:36px;padding:4px;gap:2px;margin-left:12px}
+.titlebar .tabs button{height:28px;padding:0 13px 0 10px;gap:7px;font-size:var(--fs-md);line-height:1}
+.titlebar .tabs button span{display:block;padding-top:1px}
+.titlebar .tabs svg{width:16px;height:16px;stroke-width:1.8;flex:none}
+@container win (max-width:600px){ .titlebar .tabs button{padding:0 9px} }
+/* số phiên bản cạnh logo */
+.titlebar .ver{font-family:var(--mono);font-size:var(--fs-xs);color:var(--t3);border:1px solid var(--line2);border-radius:var(--r-pill);padding:1px 7px;margin-left:2px;align-self:center;white-space:nowrap}
+@container win (max-width:600px){ .titlebar .ver{display:none} }
+
+/* ---------- 08/12 (tối): thanh công cụ chụp gọn — nhóm nền chìm, nút 32, bo đồng tâm 16 → 12 → 8 ---------- */
+.cap-bar.cb2{gap:4px;padding:6px;border-radius:16px;background:rgba(22,22,26,.97)}
+.cb2 button{height:32px;min-width:32px;border-radius:8px}
+.cb2 svg{width:17px;height:17px}
+.cb2 .cb-g{display:flex;gap:1px;padding:2px;border-radius:12px;background:rgba(255,255,255,.05)}
+.cb2 .cb-g button{height:30px;min-width:30px}
+.cb2 .sep{height:20px;margin:0 2px}
+.cb2 .caret{min-width:18px;margin-left:-3px}
+.cb2 .ok{padding:0 12px 0 9px;border-radius:10px;font-size:var(--fs-md);font-weight:600}
+.cb2 .x{color:#9a9aa2} .cb2 .x:hover{background:rgba(255,93,93,.16);color:#ff6b6b}
+.cb2 button.busy{animation:cbBusy 1s ease-in-out infinite}
+@keyframes cbBusy{50%{opacity:.35}}
+/* nút màu: vòng màu hiện tại + chấm độ dày */
+.cb2 .pal-b::after{content:none}
+.cb2 .pal-b{position:relative}
+.cb2 .pal-b i{display:block;width:20px;height:20px;border-radius:50%;background:var(--sw);box-shadow:inset 0 0 0 1px rgba(255,255,255,.3);position:relative}
+.cb2 .pal-b i::after{content:"";position:absolute;left:50%;top:50%;width:var(--d);height:var(--d);transform:translate(-50%,-50%);border-radius:50%;background:rgba(0,0,0,.55)}
+.cap-pal{min-width:0;gap:6px;padding:8px}
+.cap-pal .pal-row{display:flex;gap:4px;justify-content:center}
+.cap-pal button{all:unset;cursor:pointer;width:28px;height:28px;display:grid;place-items:center;border-radius:8px;color:#c9c9cf}
+.cap-pal button:hover{background:rgba(255,255,255,.08)}
+.cap-pal .sw::after{content:"";width:18px;height:18px;border-radius:50%;background:var(--sw);box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
+.cap-pal .sw.on::after{box-shadow:0 0 0 2px rgba(24,24,27,1),0 0 0 4px #fff}
+.cap-pal .wd i{display:block;border-radius:50%;background:currentColor}
+.cap-pal .wd.on{background:rgba(255,255,255,.14);color:#fff}
+/* thanh chuẩn bị quay: nút X */
+.cap-go .x{color:#9a9aa2;margin-left:2px} .cap-go .x:hover{background:rgba(255,93,93,.16);color:#ff6b6b}
+
+/* 09/12: thanh chụp 2 dòng — trên: công cụ vẽ + màu · dưới: chữ · hoàn tác · Xong / X (2 dòng cùng rộng) */
+.cap-bar.cb2{flex-direction:column;align-items:stretch;gap:4px}
+.cb2 .cb-r{display:flex;align-items:center;gap:4px}
+.cb2 .cb-r:first-child{justify-content:space-between}
+.cb2 .cb-r:first-child .cb-g{flex:1;justify-content:space-between}
+.cb2 .cb-r .ok{margin-left:auto}
+
+/* 08/12 (0.8.5) khay hẹp: ô chỉ số chỉ còn icon (hết cắt chữ CF / GF / RA…); nút ✕ màn chấm chỉ hiện khi rê chuột */
+.mini-sens .kt{overflow:hidden;text-overflow:ellipsis}
+@container fly (max-width:360px){
+  .mini-sens .kt{display:none}
+  .mini-sens .k{justify-content:flex-start}
+  .lcd2-tag{opacity:0;transition:opacity .15s}
+  .lcd2box:hover .lcd2-tag,.lcd2-tag:focus-within{opacity:1}
+}
+
+/* 0.8.5 cửa sổ hẹp: cột grid không giãn theo thanh tiêu đề (trước: 600 px → trang rộng 623, nút Đóng bị cắt);
+   chữ tab không xuống dòng; hẹp dần thì bỏ tên máy rồi bỏ chữ tab (giữ icon + tooltip) */
+.win{grid-template-columns:minmax(0,1fr)}
+.titlebar{min-width:0}
+.titlebar .tabs button{white-space:nowrap}
+@container win (max-width:820px){ .titlebar .sub{display:none} }
+@container win (max-width:680px){ .titlebar .tabs button span{display:none} .titlebar .tabs button{padding:0 9px} }
+
+/* 0.8.5 bảng Chi tiết: dưới 1100 px bỏ dòng gợi ý phím → nút ✕ ở cùng hàng tab (trước bị đẩy xuống hàng riêng);
+   ô bộ xử lý GPU giãn hết bề ngang (auto-fit) */
+@container win (max-width:1100px){ .dt-top .hint{display:none} }
+@container win (max-width:900px){ .engines{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))} }
+
+/* 0.8.5 hộp thoại chung (Dialog.svelte) — card 18, padding 16, nút viên tròn; nguy hiểm = nút đỏ */
+.dlg-back{position:absolute;inset:0;z-index:60;display:grid;place-items:center;padding:16px;background:rgba(7,8,11,.6);backdrop-filter:blur(6px);animation:dlgFade .12s ease-out}
+.dlg{width:min(400px,100%);box-sizing:border-box;background:var(--s1);border:1px solid var(--line2);border-radius:var(--r-card,18px);padding:16px;display:flex;flex-direction:column;gap:10px;box-shadow:0 24px 60px rgba(0,0,0,.5);animation:dlgPop .14s ease-out}
+.dlg-h{display:flex;align-items:center;gap:8px}
+.dlg-h b{font-size:var(--fs-lg);font-weight:600;color:var(--t1);line-height:1.3}
+.dlg-ic{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
+.dlg-ic svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.dlg-l{margin:0;padding:8px 10px;list-style:none;background:var(--s2);border-radius:var(--r-box,8px);max-height:150px;overflow:auto;display:flex;flex-direction:column;gap:4px;font-size:var(--fs-sm);color:var(--t1);font-weight:600;word-break:break-all}
+.dlg-b{margin:0;font-size:var(--fs-sm);color:var(--t2);line-height:1.5;white-space:pre-line}
+.dlg-a{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+.dlg-a .btn{min-width:84px}
+.btn.dlg-danger{background:var(--bad);border-color:var(--bad);color:#160a0a}
+.btn.dlg-danger:hover{filter:brightness(1.08)}
+.btn:focus-visible{outline:2px solid color-mix(in srgb,var(--t1) 60%,transparent);outline-offset:2px}
+@keyframes dlgFade{from{opacity:0}}
+@keyframes dlgPop{from{opacity:0;transform:translateY(6px) scale(.98)}}
+.th-d .dlg{background:var(--card-l,#fff);border-color:transparent}
+.th-d .dlg-h b,.th-d .dlg-l{color:var(--ink,#111)}
+.th-d .dlg-b{color:var(--ink3,#555)}
+.th-d .dlg-l{background:rgba(0,0,0,.05)}
+
+/* 0.8.5 giữ chỗ thanh cuộn: danh sách app ngắn lại (thanh cuộn biến mất) không làm card ổ rộng thêm 10 px
+   → thanh "Trượt để tháo" không nhảy hàng ngay lúc sắp trượt */
+.bento-body{scrollbar-gutter:stable}
+
+/* 0.8.5 menu chủ đề / bố cục: tên không xuống dòng ("B · Lime + Violet") */
+.thm-menu .nm{white-space:nowrap}
+
+/* 0.9 Font đi theo ổ (Cài đặt) */
+.cp-set .r span.fdir-ed{display:flex;align-items:center;font-family:var(--mono);font-size:var(--fs-sm);color:var(--t3);margin:2px 0}
+.fdir-ed input{all:unset;flex:1;min-width:80px;font-family:var(--mono);font-size:var(--fs-sm);color:var(--t1);border-bottom:1px solid var(--ok);padding:1px 2px}
+.fst b{display:flex;align-items:center;gap:7px}
+.fst .dot{width:7px;height:7px;border-radius:50%;background:var(--t3);flex:none}
+.fst.ok .dot{background:var(--ok);box-shadow:0 0 8px color-mix(in srgb,var(--ok) 60%,transparent)}
+.fst.bad .dot{background:var(--bad)}
+.fst .spin{width:10px;height:10px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--ok);animation:fspin .8s linear infinite;flex:none}
+@keyframes fspin{to{transform:rotate(360deg)}}
+.flist2{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:var(--r-box,8px);background:var(--s2)}
+.fl-h{display:flex;align-items:center;gap:10px}
+.fl-h span{font-size:var(--fs-xs);color:var(--t3);white-space:nowrap}
+.fl-q{all:unset;flex:1;box-sizing:border-box;height:var(--h-sm,26px);padding:0 12px;border-radius:999px;background:var(--s1);border:1px solid var(--line);font-size:var(--fs-sm);color:var(--t1)}
+.fl-q:focus{border-color:color-mix(in srgb,var(--ok) 50%,var(--line))}
+.fl-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px}
+.fam{display:grid;grid-template-columns:34px minmax(0,1fr);grid-template-rows:auto auto;column-gap:8px;align-items:center;padding:6px 8px;border-radius:6px;background:var(--s1)}
+.fam .aa{grid-row:1/3;font-size:20px;line-height:1;color:var(--t1);text-align:center}
+.fam .fn{font-size:var(--fs-sm);font-weight:600;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fam .fs{font-size:var(--fs-xs);color:var(--t3)}
+.flist2 .lnk.more{align-self:flex-start}
+.ftip{font-size:var(--fs-xs);color:var(--t2);line-height:1.5}
+/* chip font trên card ổ */
+.lock.fchip{cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.lock.fchip b{font-family:var(--ui);font-weight:600;letter-spacing:-.3px}
+.lock.fchip:hover{color:var(--t1);border-color:var(--line2)}
+.lock.fchip.ld{opacity:.6}
+
+/* ===== 0.9 Kiểm tra media Premiere trước khi về (A1) ===== */
+.mc-strip{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;border-radius:var(--r-box);font-size:var(--fs-sm);color:var(--t2);background:var(--s2);border:1px solid var(--line)}
+button.mc-strip{cursor:pointer}
+.mc-strip .t{display:flex;flex-direction:column;min-width:0;flex:1}
+.mc-strip .t b{font-weight:600;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-strip .t span{font-size:var(--fs-xs);color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-strip em{font-style:normal;font-weight:600;color:#ffb36b;white-space:nowrap}
+.mc-strip.warn{border-color:rgba(255,160,80,.35);background:rgba(255,160,80,.08)}
+.mc-strip.warn:hover{background:rgba(255,160,80,.14)}
+.mc-strip.ok .dot,.mc-empty.ok .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.mc-strip .spin,.mc-empty .spin{width:10px;height:10px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--ok);animation:fspin .8s linear infinite;flex:none}
+.mc-pr{flex:none;display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:#2a1a4a;color:#c9a2ff;border:1px solid #6b46c1;font-size:var(--fs-sm);font-weight:600}
+
+.mc-back{position:absolute;inset:0;z-index:55;display:grid;place-items:center;padding:16px;background:rgba(7,8,11,.6);backdrop-filter:blur(6px);animation:dlgFade .12s ease-out}
+.mc{width:min(620px,100%);max-height:100%;box-sizing:border-box;background:var(--s1);border:1px solid var(--line2);border-radius:var(--r-card,18px);padding:14px;display:flex;flex-direction:column;gap:10px;box-shadow:0 24px 60px rgba(0,0,0,.5);animation:dlgPop .14s ease-out;min-height:0}
+.mc-h{display:flex;align-items:center;gap:8px}
+.mc-h .mc-pr{width:32px;height:32px;font-size:var(--fs-md)}
+.mc-ht{display:flex;flex-direction:column;min-width:0;flex:1}
+.mc-ht b{font-size:var(--fs-md);font-weight:600;color:var(--t1)}
+.mc-ht span{font-size:var(--fs-xs);color:var(--t3)}
+.mc-h .dt-close{margin-left:0}
+.mc-empty{display:flex;align-items:center;gap:8px;padding:18px 12px;border-radius:var(--r-box);background:var(--s2);font-size:var(--fs-sm);color:var(--t2)}
+.mc-sum{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mc-sum > div{display:flex;flex-direction:column;padding:8px 10px;border-radius:var(--r-box);background:var(--s2)}
+.mc-sum b{font-size:var(--fs-lg);font-weight:600;color:var(--t1)}
+.mc-sum > div:first-child b{color:#ffb36b}
+.mc-sum b.okc{color:var(--ok)}
+.mc-sum span{font-size:var(--fs-xs);color:var(--t3)}
+.mc-list{display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:0;scrollbar-gutter:stable}
+.mc-p{display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:var(--r-box);border:1px solid var(--line)}
+.mc-ph{display:flex;align-items:baseline;gap:8px}
+.mc-ph b{font-size:var(--fs-sm);font-weight:600;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-ph span{margin-left:auto;font-size:var(--fs-xs);color:var(--t3);white-space:nowrap}
+.mc-pp{font-size:var(--fs-xs);color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:4px}
+.mc-f{display:grid;grid-template-columns:16px minmax(0,1.2fr) minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:3px 4px;border-radius:6px;font-size:var(--fs-sm);cursor:pointer}
+.mc-f:hover{background:var(--s2)}
+.mc-f.dim{cursor:default}
+.mc-f input{margin:0;width:14px;height:14px;accent-color:var(--ok)}
+.mc-cb{width:14px}
+.mc-fn{color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-fd{color:var(--t3);font-size:var(--fs-xs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.mc-fs{color:var(--t2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mc-st{font-size:var(--fs-xs);font-weight:600;padding:1px 7px;border-radius:99px;white-space:nowrap}
+.mc-st.out{color:#ffb36b;background:rgba(255,160,80,.12)}
+.mc-st.missing{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
+.mc-st.copied{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.mc-tip{font-size:var(--fs-sm);color:var(--t2);padding:8px 10px;line-height:1.45}
+.mc-tip code,.mc-foot code{font-size:var(--fs-xs);padding:0 4px;border-radius:4px;background:var(--s3)}
+.mc-prog{display:flex;flex-direction:column;gap:6px;font-size:var(--fs-xs);color:var(--t3)}
+.mc-bar{height:6px;border-radius:99px;background:var(--s3);overflow:hidden}
+.mc-bar i{display:block;height:100%;background:var(--ok);transition:width .2s}
+.mc-foot{display:flex;flex-direction:column;gap:8px}
+.mc-foot > span{font-size:var(--fs-xs);color:var(--t3)}
+.mc-foot .btn.pri{width:100%}
+.mc-foot .badc{color:var(--bad)}
+@container win (max-width:560px){.mc-fd{display:none}.mc-f{grid-template-columns:16px minmax(0,1fr) auto auto}}
+.th-d .mc{background:var(--card-l,#fff);border-color:transparent}
+.mc-more{font-size:var(--fs-xs);color:var(--t3);padding:2px 4px 0 28px}
+.mc-om{padding:8px 10px;border-radius:var(--r-box);border:1px dashed var(--line2)}
+
+/* ===== 0.9 Sao lưu nhanh (A3) ===== */
+.lock.bkchip{cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.lock.bkchip:hover{color:var(--t1)}
+.lock.bkchip.ld{color:var(--ok)}
+.lock.bkchip.ld .gi{animation:fspin 1s linear infinite}
+.lock.bkchip.bad{color:var(--bad)}
+.bk-strip{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:var(--r-box);background:var(--s2);border:1px solid color-mix(in srgb,var(--ok) 35%,transparent)}
+.bk-strip .t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.bk-strip .t b{font-size:var(--fs-sm);font-weight:600;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bk-strip .t span{font-size:var(--fs-xs);color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cp-set .bk-row{display:flex;align-items:center;gap:4px;min-width:0}
+.cp-set .bk-row .path{flex:1;min-width:0}
+.bk-x.dt-close{width:20px;height:20px;border-radius:6px;margin-left:0;flex:none}
+.cp-set .nb{font-weight:600;color:var(--t2)}
+@container hero (max-width:640px){.drive-name .lchip{display:none}}
+.cp-set .r span.bk-row{display:flex;align-items:center;gap:4px;margin-top:2px}
+.cp-set .r span.bk-row .path{margin-top:0;flex:0 1 auto}
+.cp-set .r b.nb{display:inline;color:var(--t2)}
+.cp-set .r.bk-src .acts{align-self:flex-start;margin-top:14px}
+
+/* ===== 0.9 Hút màu + thước pixel (B1) — lớp phủ Chụp chế độ Màu ===== */
+.cap-top .ct-col{padding:0 10px;font-size:12.5px;font-weight:600;color:#18181b}
+.cap-top button.col.on{background:linear-gradient(135deg,#B8EE8A,#64D5F0 50%,#D984F7);color:#111}
+.cpk{position:fixed;inset:0;z-index:4;cursor:crosshair;user-select:none;touch-action:none}
+.cpk-svg{position:absolute;inset:0;pointer-events:none}
+.cpk-svg .m-box{fill:rgba(100,213,240,.12);stroke:#64D5F0;stroke-width:1;stroke-dasharray:5 3}
+.cpk-svg .m-diag{stroke:#64D5F0;stroke-width:1;opacity:.7}
+.cpk-svg .m-ray{stroke:#ff4d6d;stroke-width:1}
+.cpk-svg .m-cap{stroke:#ff4d6d;stroke-width:1.5}
+.m-tag{position:fixed;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:1px;padding:4px 9px;border-radius:8px;background:rgba(17,17,17,.9);color:#fff;pointer-events:none;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.4)}
+.m-tag b{font:600 13px/1.2 Consolas,monospace}
+.m-tag span{font-size:10px;color:#aab}
+.cpk-loupe{position:fixed;width:170px;padding:8px;box-sizing:border-box;border-radius:14px;background:#18181b;box-shadow:0 18px 50px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.1);pointer-events:none;display:flex;flex-direction:column;gap:6px}
+.cap .cpk-loupe canvas{position:static;inset:auto;display:block;width:154px;height:154px;border-radius:8px;image-rendering:pixelated}
+.cpk-val{display:flex;flex-direction:column;padding:5px 8px;border-radius:8px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+.cpk-val b{font:600 13px/1.3 Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cpk-val span{font-size:10px;opacity:.75}
+.cpk-xy{font:10px Consolas,monospace;color:#8b8f9c;text-align:center}
+.cpk-xy i{font-style:normal;opacity:.7}
+.cpk-hint{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);padding:7px 14px;border-radius:999px;background:rgba(17,17,17,.88);color:#cfd2da;font-size:12px;white-space:nowrap;box-shadow:0 8px 30px rgba(0,0,0,.4);cursor:default}
+.cpk-hint b{color:#fff;font-weight:600}
+.cpk-hint em{font-style:normal;color:#ff4d6d;font-weight:600}
+.cpk-hist{position:fixed;left:50%;bottom:66px;transform:translateX(-50%);display:flex;gap:4px;padding:5px;border-radius:12px;background:rgba(17,17,17,.88);box-shadow:0 8px 30px rgba(0,0,0,.4);cursor:default}
+.cpk-hist button{all:unset;cursor:pointer;width:20px;height:20px;border-radius:6px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+.cpk-hist button:hover{transform:scale(1.15)}
+.cpk-toast{position:fixed;left:50%;top:64px;transform:translateX(-50%);padding:7px 14px;border-radius:999px;background:#B8EE8A;color:#111;font:600 12.5px var(--ui);pointer-events:none;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+.m-tag.up{transform:translate(-50%,-100%)}
+/* tab Chụp: thẻ Hút màu & thước */
+.cp-col{display:flex;flex-direction:column;gap:8px}
+.cp-col .cp-h{display:flex;align-items:center;gap:10px}
+.cp-col .cp-h .cp-t{flex:1;min-width:0}
+.cp-col .cp-ic.col{background:linear-gradient(135deg,#B8EE8A,#64D5F0 50%,#D984F7);color:#111}
+.col-hist{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.col-hist .sw2{all:unset;cursor:pointer;box-sizing:border-box;width:56px;height:26px;border-radius:6px;background:var(--c);display:grid;place-items:center;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+.col-hist .sw2 span{font:600 10px Consolas,monospace;opacity:0;transition:opacity .12s}
+.col-hist .sw2:hover span{opacity:.9}
+.col-hist .sw2:hover{transform:translateY(-1px)}
+.col-hist .lnk{margin-left:4px}
+
+/* ======================= 09/12 — CĂN CHỮ TRONG VIÊN (người dùng: "box có chữ phải căn đều 4 góc, như luật bo góc") =======================
+   Luật: (1) trên = dưới — chiều cao cố định 20 / 26 / 32 + căn giữa dọc; Be Vietnam Pro có (ascent − cap) 260 ≈ descent 265 nên chữ hoa
+   nằm đúng giữa. (2) hai bên = bán kính — viên bo tròn thì lề ngang = nửa chiều cao (20 → 10, 26 → 13), chữ bắt đầu đúng chỗ đường
+   cong kết thúc. (3) không giãn chữ (letter-spacing dồn khoảng thừa về bên phải → lệch). (4) chữ nhỏ dùng Be Vietnam Pro + số đều
+   (tabular-nums) thay JetBrains Mono — mono chỉ giữ cho số to trên ô chỉ số / màn chấm. */
+.drive-meta,.flyout .drive-meta{font-family:var(--ui);font-variant-numeric:tabular-nums;font-size:var(--fs-sm);color:var(--t3);letter-spacing:0}
+.titlebar .ver{display:inline-flex;align-items:center;box-sizing:border-box;height:var(--h-sm);padding:0 calc(var(--h-sm) / 2);
+  font:600 var(--fs-xs)/1 var(--ui);font-variant-numeric:tabular-nums;letter-spacing:0}
+.pill,.lock{padding-inline:calc(var(--h-sm) / 2);letter-spacing:0;font-variant-numeric:tabular-nums}
+.lock{font-family:var(--ui)}
+.lock.fchip{padding-inline:3px calc(var(--h-sm) / 2)}               /* có vòng Ag bên trái: vòng cách viền 3 = đồng tâm */
+.btn{padding-inline:calc(var(--h-md) / 2)}
+.btn.pri.wide{padding-inline:16px}
+.lcd-tools{letter-spacing:0;text-transform:none;font-family:var(--ui)}
+.lcd-tools button{padding:0 calc(var(--h-sm) / 2);gap:5px;font:400 var(--fs-xs)/1 var(--ui);letter-spacing:0;text-transform:none}
+.lcd-tools button:has(> :only-child:not(span)){padding:0;width:var(--h-sm);justify-content:center}   /* nút chỉ có icon: vuông */
+.lcd-tools .tchip{font-family:var(--ui);letter-spacing:0;font-variant-numeric:tabular-nums}

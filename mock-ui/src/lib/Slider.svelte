@@ -1,0 +1,30 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  // Nút trượt để tháo. Trượt quá 80 % → onfull(). Đang tháo / đã ngắt → không kéo được, bấm gọi onlocked().
+  // flash: tăng số để lắc nút (bị chặn).
+  let { onfull, onlocked, label = 'Trượt để tháo', off = false, blocked = false, done = false, busy = false, flash = 0 }:
+    { onfull: () => void; onlocked?: () => void; label?: string; off?: boolean; blocked?: boolean; done?: boolean; busy?: boolean; flash?: number } = $props();
+  let el: HTMLDivElement, knob: HTMLDivElement, fill: HTMLDivElement;
+  let drag = false, sx = 0, max = 0, pad = 5, kw = 42, shake = $state(false);
+  const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+  function doShake() { shake = false; requestAnimationFrame(() => (shake = true)); }
+  let lastFlash = untrack(() => flash);   // chỉ lắc khi flash tăng sau lúc mở
+  $effect(() => { if (flash !== lastFlash) { lastFlash = flash; doShake(); } });
+  function down(e: PointerEvent) {
+    if (done || busy) { onlocked?.(); return; }
+    kw = knob.offsetWidth; pad = knob.offsetLeft;
+    drag = true; sx = e.clientX; max = el.clientWidth - kw - pad * 2; el.classList.add('dragging'); el.setPointerCapture(e.pointerId);
+  }
+  function move(e: PointerEvent) { if (!drag) return; const x = clamp(e.clientX - sx, 0, max); knob.style.left = pad + x + 'px'; fill.style.width = x + pad + kw + 'px'; }
+  function up(e: PointerEvent) {
+    if (!drag) return; drag = false; el.classList.remove('dragging');
+    const x = clamp(e.clientX - sx, 0, max); knob.style.left = ''; fill.style.width = '';
+    if (x > max * 0.8) { onfull(); if (off) doShake(); }
+    else if (x < 6) el.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(8px)' }, { transform: 'translateX(0)' }], { duration: 350 });
+  }
+</script>
+<div class="eject" class:off class:shake class:blocked class:done class:busy bind:this={el} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} role="slider" aria-valuenow={done ? 100 : 0} tabindex="-1">
+  <div class="fill" bind:this={fill}></div>
+  <div class="track-text">{label}</div>
+  <div class="knob" bind:this={knob}><i></i></div>
+</div>

@@ -1,0 +1,19 @@
+{
+  "name": "synk",
+  "private": true,
+  "version": "1.0.23",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6",
+    "svelte": "^5",
+    "typescript": "^5",
+    "vite": "^7"
+  }
+}

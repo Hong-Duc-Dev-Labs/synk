@@ -1,0 +1,24 @@
+1 ICON "synk.ico"
+1 VERSIONINFO
+FILEVERSION 1,0,29,0
+PRODUCTVERSION 1,0,29,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "MHK"
+      VALUE "FileDescription", "S.ynk"
+      VALUE "FileVersion", "1.0.29"
+      VALUE "ProductName", "S.ynk"
+      VALUE "ProductVersion", "1.0.29"
+      VALUE "OriginalFilename", "synk.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
