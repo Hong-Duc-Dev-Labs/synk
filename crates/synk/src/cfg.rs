@@ -10,6 +10,8 @@ pub const TRAY_H: f32 = 330.;
 /// tauri.conf.json cửa sổ "tray": minWidth 240, minHeight 250, maxWidth 560
 pub const TRAY_MIN: (f32, f32) = (240., 250.);
 pub const TRAY_MAX_W: f32 = 560.;
+/// Kho phát hành mặc định của S.ynk (GitHub Releases).
+pub const DEFAULT_UPDATE_REPO: &str = "Hong-Duc-Dev-Labs/synk";
 
 pub struct Cfg {
     raw: Map<String, Value>,
@@ -108,9 +110,15 @@ impl Cfg {
         self.raw.insert("home_tools".into(), json!(v));
         self.save();
     }
-    /// Kho GitHub "chủ/tên" để kiểm tra bản mới (chưa đặt = chưa có nơi phát hành).
-    pub fn update_repo(&self) -> Option<String> {
-        self.raw.get("update_repo").and_then(|v| v.as_str()).map(str::trim).filter(|s| s.contains('/')).map(str::to_string)
+    /// Kho GitHub "chủ/tên" để kiểm tra bản mới. Có thể ghi đè bằng `update_repo` trong ui.json.
+    pub fn update_repo(&self) -> String {
+        self.raw
+            .get("update_repo")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| s.contains('/'))
+            .unwrap_or(DEFAULT_UPDATE_REPO)
+            .to_string()
     }
     /// Tự kiểm tra bản mới mỗi lần mở cửa sổ chính (mặc định bật).
     pub fn update_auto(&self) -> bool {

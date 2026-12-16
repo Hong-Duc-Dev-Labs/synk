@@ -1,6 +1,7 @@
-//! Kiểm tra bản mới (09/12) — hỏi GitHub Releases của kho đặt trong ui.json `update_repo` ("chủ/tên").
+//! Kiểm tra và tự cập nhật từ GitHub Releases mặc định (`Hong-Duc-Dev-Labs/synk`), có thể ghi đè bằng `update_repo`.
 //! Gọi `curl.exe` có sẵn trong Windows 10/11 (không thêm crate HTTP — build offline), chạy ở luồng nền.
-//! Gói trên ổ cứng (thư mục `update_dir` trong chup.txt) chỉ được cài khi SHA256 khớp checksums.txt; GitHub chỉ mở trang tải.
+//! Bản tải từ GitHub chỉ được cài khi tên asset khớp tag release và SHA256 khớp `checksums.txt` của chính release đó.
+//! Gói trên ổ cứng (thư mục `update_dir` trong chup.txt) vẫn được ưu tiên nếu có và cũng phải khớp checksums.txt.
 
 use gpui_kit::*;
 use std::os::windows::process::CommandExt;
@@ -14,11 +15,19 @@ pub const CUR: &str = env!("CARGO_PKG_VERSION");
 pub enum Upd {
     #[default]
     Idle,
-    /// chưa đặt kho GitHub
-    NoRepo,
     Checking,
     Latest { at: String },
-    Newer { ver: String, url: String, notes: String, at: String },
+    Newer {
+        ver: String,
+        url: String,
+        notes: String,
+        at: String,
+        /// URL asset `S.ynk-Setup-v<ver>.exe` của release (nếu release có đính kèm bộ cài)
+        asset: Option<String>,
+        /// URL asset `checksums.txt` / `SHA256SUMS.txt` của cùng release
+        sum: Option<String>,
+    },
+    Installing { ver: String },
     Err(String),
 }
 
@@ -73,7 +82,26 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
-fn fetch(repo: &str) -> Result<(String, String, String), String> {
+struct ReleaseInfo {
+    ver: String,
+    url: String,
+    notes: String,
+    asset: Option<String>,
+    sum: Option<String>,
+}
+
+fn asset_url(release: &serde_json::Value, name: &str) -> Option<String> {
+    release
+        .get("assets")?
+        .as_array()?
+        .iter()
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))?
+        .get("browser_download_url")
+        .and_then(|u| u.as_str())
+        .map(str::to_string)
+}
+
+fn fetch(repo: &str) -> Result<Option<ReleaseInfo>, String> {
     // /releases (không /latest): bản alpha là pre-release, /latest bỏ qua pre-release
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
     let out = std::process::Command::new("curl.exe")
@@ -93,21 +121,35 @@ fn fetch(repo: &str) -> Result<(String, String, String), String> {
         .ok_or("GitHub trả về dữ liệu lạ")?
         .iter()
         .filter(|r| !r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false))
-        .filter_map(|r| Some((r.get("tag_name")?.as_str()?.trim_start_matches('v').to_string(), r)))
+        .filter_map(|r| Some((r.get("tag_name")?.as_str()?.trim_start_matches('v').trim_start_matches('V').to_string(), r)))
         .max_by(|a, b| if newer(&a.0, &b.0) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
-    match best {
-        None => Ok((String::new(), String::new(), String::new())),
-        Some((tag, r)) => Ok((
-            tag,
-            r.get("html_url").and_then(|u| u.as_str()).unwrap_or_default().to_string(),
-            r.get("body").and_then(|u| u.as_str()).unwrap_or_default().chars().take(600).collect(),
-        )),
-    }
+    Ok(best.map(|(ver, r)| {
+        let asset = asset_url(r, &format!("S.ynk-Setup-v{ver}.exe"));
+        let sum = asset.as_ref().and_then(|_| asset_url(r, "checksums.txt").or_else(|| asset_url(r, "SHA256SUMS.txt")));
+        ReleaseInfo {
+            url: r.get("html_url").and_then(|u| u.as_str()).unwrap_or_default().to_string(),
+            notes: r.get("body").and_then(|u| u.as_str()).unwrap_or_default().chars().take(600).collect(),
+            asset,
+            sum,
+            ver,
+        }
+    }))
 }
 
 pub fn is_local(pkg: &str) -> bool {
+    if pkg.contains("://") {
+        return false;
+    }
     let l = pkg.to_ascii_lowercase();
     l.ends_with(".zip") || l.ends_with(".exe")
+}
+
+fn safe_ver(ver: &str) -> bool {
+    !ver.is_empty()
+        && ver.len() <= 32
+        && !ver.starts_with('.')
+        && !ver.contains("..")
+        && ver.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
 /// Thư mục chứa bản phát hành cục bộ — chỉ lấy từ cài đặt `update_dir` (chup.txt).
@@ -266,10 +308,91 @@ pub fn install_local(pkg: &str, ver: &str) -> Result<(), String> {
         .map_err(|e| format!("không chạy được bộ cài: {e}"))
 }
 
-/// Kiểm tra (nút "Kiểm tra", tự kiểm khi mở cửa sổ chính và định kỳ). Ưu tiên gói trên ổ cục bộ, rồi GitHub nếu có đặt kho.
+fn curl_get(url: &str, out: &std::path::Path) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("địa chỉ tải không dùng HTTPS".to_string());
+    }
+    let _ = std::fs::remove_file(out);
+    let res = std::process::Command::new("curl.exe")
+        .args(["-fsSL", "--retry", "2", "--retry-delay", "1", "--max-time", "180", "-o"])
+        .arg(out)
+        .arg(url)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .map_err(|e| format!("không chạy được curl.exe: {e}"))?;
+    if !res.status.success() {
+        let _ = std::fs::remove_file(out);
+        let err = String::from_utf8_lossy(&res.stderr);
+        return Err(format!("tải thất bại ({}) từ {url}: {}", res.status.code().map(|c| c.to_string()).unwrap_or_else(|| "lỗi".into()), err.trim()));
+    }
+    Ok(())
+}
+
+/// Tải bộ cài + checksums của một release vào `%LOCALAPPDATA%\S.ynk\update\<ver>\`, xác thực SHA256 rồi trả đường dẫn.
+pub fn download_release(asset: &str, sum: &str, ver: &str) -> Result<std::path::PathBuf, String> {
+    if !safe_ver(ver) {
+        return Err(format!("số phiên bản không hợp lệ: {ver}"));
+    }
+    let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into()))
+        .join("S.ynk")
+        .join("update")
+        .join(ver);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("không tạo được {}: {e}", dir.display()))?;
+    let pkg = dir.join(format!("S.ynk-Setup-v{ver}.exe"));
+    curl_get(asset, &pkg)?;
+    if let Err(e) = curl_get(sum, &dir.join("checksums.txt")) {
+        let _ = std::fs::remove_file(&pkg);
+        return Err(e);
+    }
+    if let Err(e) = verify_package(&pkg) {
+        let _ = std::fs::remove_file(&pkg);
+        return Err(e);
+    }
+    Ok(pkg)
+}
+
+/// Tải, xác thực và cài bản trên GitHub Releases ở nền; thành công thì thoát để bộ cài thay file.
+pub fn install_remote(cx: &mut App, asset: &str, sum: &str, ver: &str, redraw: fn(&mut App)) {
+    if matches!(state(cx), Upd::Installing { .. } | Upd::Checking) {
+        return;
+    }
+    if !safe_ver(ver) {
+        let e = format!("số phiên bản không hợp lệ: {ver}");
+        log(format!("cap nhat: {e}"));
+        cx.set_global(UpdG(Upd::Err(e)));
+        redraw(cx);
+        return;
+    }
+    cx.set_global(UpdG(Upd::Installing { ver: ver.to_string() }));
+    redraw(cx);
+    let (asset, sum, v_task, v_msg) = (asset.to_string(), sum.to_string(), ver.to_string(), ver.to_string());
+    let task = cx.background_spawn(async move {
+        let pkg = download_release(&asset, &sum, &v_task)?;
+        install_local(&pkg.to_string_lossy(), &v_task)
+    });
+    cx.spawn(async move |cx| {
+        let r: Result<(), String> = task.await;
+        cx.update(|cx| match r {
+            Ok(()) => {
+                log(format!("cap nhat: đã tải và chạy bộ cài {v_msg}"));
+                cx.quit();
+            }
+            Err(e) => {
+                let msg = format!("Không cài được bản {v_msg}: {e}");
+                log(format!("cap nhat: {msg}"));
+                cx.set_global(UpdG(Upd::Err(e)));
+                crate::sys::tell_user(&msg);
+                redraw(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Kiểm tra (nút "Kiểm tra", tự kiểm khi mở cửa sổ chính và định kỳ). Ưu tiên gói trên ổ cục bộ, rồi GitHub Releases.
 pub fn check(cx: &mut App, redraw: fn(&mut App)) {
     let repo = cx.global::<CfgG>().0.update_repo();
-    if matches!(state(cx), Upd::Checking) {
+    if matches!(state(cx), Upd::Checking | Upd::Installing { .. }) {
         return;
     }
     let had_newer = matches!(state(cx), Upd::Newer { .. });
@@ -280,20 +403,20 @@ pub fn check(cx: &mut App, redraw: fn(&mut App)) {
     let task = cx.background_spawn(async move {
         if let Some((v, zip)) = local_latest() {
             if newer(&v, CUR) {
-                return Ok(Some((v, zip.display().to_string(), "Bản cài trên ổ cứng (không cần mạng).".to_string())));
+                return Ok(Some((v, zip.display().to_string(), "Bản cài trên ổ cứng (không cần mạng).".to_string(), None, None)));
             }
         }
-        match repo {
-            Some(r) => fetch(&r).map(|(t, u, n)| (!t.is_empty() && newer(&t, CUR)).then_some((t, u, n))),
-            None => Ok(None),
-        }
+        fetch(&repo).map(|o| {
+            o.filter(|r| newer(&r.ver, CUR))
+                .map(|r| (r.ver, r.url, r.notes, r.asset, r.sum))
+        })
     });
     cx.spawn(async move |cx| {
-        let r: Result<Option<(String, String, String)>, String> = task.await;
+        let r: Result<Option<(String, String, String, Option<String>, Option<String>)>, String> = task.await;
         cx.update(|cx| {
             let at = now_hm();
             let s = match r {
-                Ok(Some((ver, url, notes))) => Upd::Newer { ver, url, notes, at },
+                Ok(Some((ver, url, notes, asset, sum))) => Upd::Newer { ver, url, notes, at, asset, sum },
                 Ok(None) => Upd::Latest { at },
                 Err(e) => Upd::Err(e),
             };
@@ -320,6 +443,16 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn github_asset_url_is_not_local_and_versions_are_safe() {
+        assert!(!is_local("https://github.com/Hong-Duc-Dev-Labs/synk/releases/download/v1.0.30/S.ynk-Setup-v1.0.30.exe"));
+        assert!(super::safe_ver("1.0.30"));
+        assert!(super::safe_ver("1.0.30-beta.1"));
+        assert!(!super::safe_ver("../1.0.30"));
+        assert!(!super::safe_ver("1.0.30/evil"));
+        assert!(!super::safe_ver(""));
+    }
+
+    #[::core::prelude::v1::test]
     fn package_checksum_must_match() {
         let dir = std::env::temp_dir().join(format!("synk-checksum-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -335,6 +468,19 @@ mod tests {
         std::fs::write(dir.join("checksums.txt"), "0000  other.exe\n").unwrap();
         assert!(verify_package(&pkg).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[::core::prelude::v1::test]
+    fn release_assets_are_matched_by_expected_names() {
+        let r = serde_json::json!({
+            "assets": [
+                {"name": "S.ynk-Setup-v1.0.30.exe", "browser_download_url": "https://example.test/setup.exe"},
+                {"name": "checksums.txt", "browser_download_url": "https://example.test/checksums.txt"}
+            ]
+        });
+        assert_eq!(super::asset_url(&r, "S.ynk-Setup-v1.0.30.exe").as_deref(), Some("https://example.test/setup.exe"));
+        assert_eq!(super::asset_url(&r, "checksums.txt").as_deref(), Some("https://example.test/checksums.txt"));
+        assert!(super::asset_url(&r, "other.exe").is_none());
     }
     #[::core::prelude::v1::test]
     fn semver() {

@@ -895,15 +895,20 @@ pub fn pane(cx: &App) -> Div {
     let auto = cfg.update_auto();
     let upd = capnhat::state(cx);
     let (head, sub, tone): (String, String, Rgba) = match &upd {
-        Upd::Idle => ("Chưa kiểm tra".into(), "Bấm Kiểm tra: tìm bộ cài trong thư mục đặt ở \"update_dir\" (chup.txt, cần checksums.txt khớp SHA256) rồi GitHub nếu có.".into(), p.t3),
-        Upd::NoRepo => ("Chưa có nơi phát hành".into(), "Khi S.ynk lên GitHub: thêm \"update_repo\": \"chủ/tên-kho\" vào ui.json rồi bấm Kiểm tra.".into(), p.t3),
+        Upd::Idle => ("Chưa kiểm tra".into(), "Bấm Kiểm tra để hỏi GitHub Releases (bản cài được xác thực SHA256 trước khi chạy).".into(), p.t3),
         Upd::Checking => ("Đang kiểm tra…".into(), "Hỏi GitHub Releases".into(), p.t3),
+        Upd::Installing { ver } => (format!("Đang tải và cài bản {ver}…"), "S.ynk sẽ tự tắt, thay bản mới rồi mở lại.".into(), p.warn),
         Upd::Latest { at } => (format!("Đang là bản mới nhất · kiểm lúc {at}"), String::new(), p.ok),
         Upd::Newer { ver, notes, at, .. } => (format!("Có bản mới {ver} · kiểm lúc {at}"), notes.lines().take(3).collect::<Vec<_>>().join(" · "), p.warn),
         Upd::Err(e) => ("Không kiểm tra được".into(), e.clone(), p.bad),
     };
-    let new_url = if let Upd::Newer { url, .. } = &upd { Some(url.clone()).filter(|u| !capnhat::is_local(u)) } else { None };
     let local_new = if let Upd::Newer { url, ver, .. } = &upd { Some((url.clone(), ver.clone())).filter(|(u, _)| capnhat::is_local(u)) } else { None };
+    let remote_new = if let Upd::Newer { ver, asset: Some(a), sum: Some(s), .. } = &upd {
+        Some((a.clone(), s.clone(), ver.clone()))
+    } else {
+        None
+    };
+    let page_url = if let Upd::Newer { url, .. } = &upd { remote_new.is_none().then(|| url.clone()) } else { None };
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let appdata = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default());
     let ab_head = div()
@@ -945,7 +950,7 @@ pub fn pane(cx: &App) -> Div {
                 .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(head))
                 .when(!sub.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.t3).child(sub))),
         )
-        .when_some(new_url, |d, url| {
+        .when_some(page_url, |d, url| {
             d.child(Btn::new("upd-open", "Mở trang tải").pri().on_click(move |_, _, _| {
                 let _ = std::process::Command::new("explorer.exe").arg(&url).spawn();
             }))
@@ -960,7 +965,16 @@ pub fn pane(cx: &App) -> Div {
                 }
             }))
         })
-        .child(Btn::new("upd-check", "Kiểm tra").disabled(matches!(upd, Upd::Checking)).on_click(|_, _, cx| capnhat::check(cx, crate::chinh::redraw)))
+        .when_some(remote_new, |d, (asset, sum, ver)| {
+            d.child(Btn::new("upd-install", "Tải & cài").pri().on_click(move |_, _, cx| {
+                capnhat::install_remote(cx, &asset, &sum, &ver, crate::chinh::redraw);
+            }))
+        })
+        .child(
+            Btn::new("upd-check", "Kiểm tra")
+                .disabled(matches!(upd, Upd::Checking | Upd::Installing { .. }))
+                .on_click(|_, _, cx| capnhat::check(cx, crate::chinh::redraw)),
+        )
         .into_any_element();
     let logd = appdata.join("S.ynk-rs");
     let rows_ab: Vec<AnyElement> = vec![

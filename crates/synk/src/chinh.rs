@@ -1452,27 +1452,49 @@ impl Render for MainWin {
         let dlg = dlg.or_else(|| crate::dondep::dialog(window, cx));
         let dlg = dlg.or_else(|| {
             use crate::capnhat::Upd;
-            let Upd::Newer { ver, url, .. } = crate::capnhat::state(cx) else { return None };
-            if !crate::capnhat::is_local(&url) || self.upd_skip == ver {
+            let Upd::Newer { ver, url, asset, sum, .. } = crate::capnhat::state(cx) else { return None };
+            let local = crate::capnhat::is_local(&url);
+            let remote = asset.clone().zip(sum.clone());
+            if (!local && remote.is_none()) || self.upd_skip == ver {
                 return None;
             }
             let me = cx.entity();
             let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
             let v2 = ver.clone();
+            let title = if local { format!("Có bản S.ynk {ver} trên ổ cứng") } else { format!("Có bản S.ynk {ver} trên GitHub") };
+            let body = if local {
+                format!("Đang dùng {}. Cài ngay: S.ynk tự tắt, thay bản mới rồi mở lại (cài đặt của bạn giữ nguyên).", crate::capnhat::CUR)
+            } else {
+                format!("Đang dùng {}. Tải và cài bản mới từ GitHub Releases (xác thực SHA256): S.ynk tự tắt, thay bản mới rồi mở lại (cài đặt của bạn giữ nguyên).", crate::capnhat::CUR)
+            };
+            let url2 = url.clone();
+            let remote2 = remote.clone();
             Some(
                 div().absolute().inset_0().child(
                     dialog::backdrop().child(
-                        Dialog::new(format!("Có bản S.ynk {ver} trên ổ cứng"))
-                            .body(format!("Đang dùng {}. Cài ngay: S.ynk tự tắt, thay bản mới rồi mở lại (cài đặt của bạn giữ nguyên).", crate::capnhat::CUR))
+                        Dialog::new(title)
+                            .body(body)
                             .ok("Cài ngay")
                             .width(w)
                             .on_pick(move |id, _, cx| {
                                 if id == "ok" {
-                                    match crate::capnhat::install_local(&url, &ver) {
-                                        Ok(()) => cx.quit(),
+                                    let r = if local {
+                                        crate::capnhat::install_local(&url2, &v2)
+                                    } else if let Some((a, s)) = remote2.clone() {
+                                        crate::capnhat::install_remote(cx, &a, &s, &v2, redraw);
+                                        Ok(())
+                                    } else {
+                                        Err("thiếu gói cài trong release".to_string())
+                                    };
+                                    match r {
+                                        Ok(()) => {
+                                            if local {
+                                                cx.quit();
+                                            }
+                                        }
                                         Err(e) => {
                                             log(format!("cai ban cap nhat loi: {e}"));
-                                            sys::tell_user(&format!("Không cài được bản {ver}:\n{e}"));
+                                            sys::tell_user(&format!("Không cài được bản {}:\n{e}", v2));
                                         }
                                     }
                                 } else {

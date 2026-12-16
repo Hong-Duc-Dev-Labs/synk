@@ -75,7 +75,7 @@ $out = Join-Path $root "release\$ver"
 New-Item -ItemType Directory -Force $out | Out-Null
 $exe = Join-Path $out 'S.ynk.exe'
 Copy-Item $built $exe -Force
-& $iscc /Q "/DAppVer=$ver" "/DExe=$exe" "/DOut=$out" (Join-Path $PSScriptRoot 'phat-hanh\synk.iss')
+& $iscc /Q "/DAppVer=$ver" "/DExe=$exe" "/DOut=$out" (Join-Path $PSScriptRoot 'synk.iss')
 if ($LASTEXITCODE) { Loi "Inno Setup lỗi" }
 $setup = Join-Path $out "S.ynk-Setup-v$ver.exe"
 $tmp = Join-Path $env:TEMP "synk-zip-$ver"; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $tmp | Out-Null
@@ -85,7 +85,7 @@ $zip = Join-Path $out 'S.ynk-windows-amd64.zip'
 Compress-Archive -Path "$tmp\*" -DestinationPath $zip -Force
 Remove-Item $tmp -Recurse -Force
 $src = Join-Path $out "S.ynk-v$ver-source.zip"
-& $py.Source @pyArgs (Join-Path $PSScriptRoot 'phat-hanh\nguon-zip.py') $src; if ($LASTEXITCODE) { Loi "zip mã nguồn lỗi" }
+& $py.Source @pyArgs (Join-Path $PSScriptRoot 'nguon-zip.py') $src; if ($LASTEXITCODE) { Loi "zip mã nguồn lỗi" }
 $sums = foreach ($f in @($setup, $zip, $exe, $src)) { "$(HashFile $f)  $(Split-Path $f -Leaf)" }
 Set-Content (Join-Path $out 'checksums.txt') $sums -Encoding ASCII
 Set-Content (Join-Path $out 'GHI-CHU.md') "# S.ynk $ver — $(Get-Date -Format 'dd/MM/yyyy HH:mm'), máy $env:COMPUTERNAME`n`n$ghichu`n`nFile: $(($sums | ForEach-Object { ($_ -split '  ')[1] }) -join ' · ')`n" -Encoding UTF8
@@ -116,6 +116,6 @@ $tt = Join-Path $root 'TIEP-TUC.md'
 $s = if (Test-Path $tt) { [IO.File]::ReadAllText($tt) } else { "# S.ynk — tiếp tục`n" }
 $line = "`n## $(Get-Date -Format 'dd/MM HH:mm') — PHÁT HÀNH $ver (``release\$ver\``) — $ketqua`n- $ghichu`n"
 $i = $s.IndexOf("`n## ")
-$s = if ($i -ge 0) { $s.Insert($i, $dong) } else { $s + $dong }
+$s = if ($i -ge 0) { $s.Insert($i, $line) } else { $s + $line }
 [IO.File]::WriteAllText($tt, $s, (New-Object Text.UTF8Encoding $true))
 Write-Host ""; Write-Host "XONG S.ynk $ver — $ketqua" -ForegroundColor Green

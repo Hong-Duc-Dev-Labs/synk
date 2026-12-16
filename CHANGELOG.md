@@ -1,4 +1,8 @@
-﻿## [1.0.29] — 15/12/2026
+﻿## [1.0.30] — 2026-12-16
+
+- Tự động cập nhật từ GitHub Releases: tải S.ynk-Setup, xác thực SHA256 rồi cài im lặng
+
+## [1.0.29] — 15/12/2026
 ### TP35 bản thường (2FC6:F092)
 - Nhận diện EPZ TP35 bản thường (VID 2FC6 / PID F092) ngoài TP35 Pro (3302:43E6); trước đây model này không hiện trong tab Thiết bị.
 - Trang riêng cho TP35: giải thích model chỉ có HID consumer control + loa, không mở kênh Walkplay HID 64 byte nên không chỉnh được EQ/bộ lọc/mic; vẫn điều khiển được âm lượng Windows của loa TP35.

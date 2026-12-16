@@ -18,6 +18,9 @@ chuột/DAC/micro, hiện phím, chuyển project Premiere, quản lý font, sao
 - `scripts/release/` — script đóng gói bộ cài (Inno Setup), zip mã nguồn.
 - `tools/` — `synk-dev` CLI thử thiết bị, extension WebHID TP35.
 
+## Cập nhật tự động
+Bản cài lấy từ GitHub Releases của `Hong-Duc-Dev-Labs/synk` (có thể ghi đè `update_repo` trong `ui.json`). App kiểm tra khi mở và định kỳ 3 phút; bản mới tải asset `S.ynk-Setup-v<ver>.exe` + `checksums.txt`, xác thực SHA-256 rồi chạy bộ cài lặng lẽ. Bản cài cục bộ trong thư mục `update_dir` vẫn được ưu tiên nếu có.
+
 ## Đã chạy thật (1.0.29)
 
 **Tháo ổ & Trang chủ**
