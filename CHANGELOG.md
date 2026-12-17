@@ -1,4 +1,9 @@
-﻿## [1.0.30] — 2026-12-16
+﻿## [1.0.31] — 2026-12-17
+
+- Tìm kiếm nhanh Spotlight: thanh tìm kiếm nổi kiểu macOS, mặc định mở/đóng bằng `Alt+Space` (đổi trong tab Chụp › Phím tắt & lưu hoặc menu khay). Gõ để lọc tức thì: máy tính (tiền tố `=`), hành động S.ynk, ứng dụng Start Menu, đường dẫn/tệp, URL và tìm web dự phòng (`?`); ↑↓ chọn, Enter mở, Esc hoặc mất focus thì đóng.
+- Spotlight: gửi menu mask key cho tổ hợp Win/Alt để menu hệ thống không bật; thêm mục "Tìm kiếm nhanh…" ở menu khay và dòng cài đặt phím tắt.
+
+## [1.0.30] — 2026-12-16
 
 - Tự động cập nhật từ GitHub Releases: tải S.ynk-Setup, xác thực SHA256 rồi cài im lặng
 
