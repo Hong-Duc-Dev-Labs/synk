@@ -444,8 +444,17 @@ pub fn pane(cx: &App) -> Div {
             row(
                 cx,
                 "Phím tắt chụp / quay",
-                "PrtSc, Win + Shift + S, Win + Shift + R, Win + Shift + C (hút màu), Win + Shift + E (mở màn tháo ổ) — đổi tổ hợp chụp ở tab Chụp.",
+                "PrtSc, Win + Shift + S, Win + Shift + R, Win + Shift + C (hút màu), Win + Shift + E (mở màn tháo ổ), Win + Shift + Space (tìm kiếm nhanh Spotlight) — đổi tổ hợp ở tab Chụp.",
                 Btn::new("set-keys", "Mở").on_click(|_, _, cx| crate::chinh::go_tab(cx, "cap")),
+            ),
+            row(
+                cx,
+                "Tìm kiếm nhanh (Spotlight)",
+                format!(
+                    "Thanh tìm kiếm nổi: {} — mở app, chạy công cụ S.ynk, tính nhanh hoặc tìm web. Đổi phím ở tab Chụp › Phím tắt & lưu.",
+                    crate::sys::hotkey_setting("spot").replace('+', " + ")
+                ),
+                Btn::new("set-spot", "Mở").on_click(|_, _, cx| crate::spotlight::toggle(cx)),
             ),
             row(
                 cx,

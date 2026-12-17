@@ -574,12 +574,14 @@ pub fn combo_tokens(combo: &str) -> Vec<String> {
     Hotkey::parse(combo).map(|h| h.tokens()).unwrap_or_default()
 }
 
-pub const HOTKEY_SLOTS: [(&str, &str); 5] = [
+pub const HOTKEY_SLOTS: [(&str, &str); 6] = [
     ("cap", "Win+Shift+S"),
     ("full", ""),
     ("rec", "Win+Shift+R"),
     ("hut", "Win+Shift+C"),
     ("home", "Win+Shift+E"),
+    // Spotlight: Win + Shift + Space không trùng phím hệ thống (Win+Space đổi bàn phím) hay phím chụp của S.ynk
+    ("spot", "Win+Shift+Space"),
 ];
 
 fn setting_key(slot: &str) -> String {
@@ -599,7 +601,7 @@ pub fn set_hotkey_setting(slot: &str, combo: &str) {
 static HK_CFG: LazyLock<Mutex<Vec<(&'static str, Hotkey)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static HK_CAPTURE: LazyLock<Mutex<Option<async_channel::Sender<String>>>> = LazyLock::new(|| Mutex::new(None));
 
-/// Nạp lại 5 phím tắt từ `chup.txt` (`hk_cap`, `hk_full`, `hk_rec`, `hk_hut`, `hk_home`).
+/// Nạp lại 6 phím tắt từ `chup.txt` (`hk_cap`, `hk_full`, `hk_rec`, `hk_hut`, `hk_home`, `hk_spot`).
 pub fn reload_hotkeys() {
     let mut v = Vec::new();
     for (slot, default) in HOTKEY_SLOTS {
@@ -614,6 +616,7 @@ pub fn reload_hotkeys() {
                 "full" => "full",
                 "rec" => "quay",
                 "hut" => "hut",
+                "spot" => "spotlight",
                 _ => "eject",
             };
             v.push((action, h));
@@ -771,5 +774,21 @@ mod tests {
         assert!(valid_hotkey("PrtSc").is_ok());
         assert!(valid_hotkey("S").is_err(), "chữ đơn không được nuốt toàn máy");
         assert!(valid_hotkey("Escape").is_err());
+    }
+
+    #[test]
+    fn spotlight_hotkey_default_is_valid_and_free() {
+        let spot = HOTKEY_SLOTS.iter().find(|(s, _)| *s == "spot").expect("có slot spotlight").1;
+        assert_eq!(spot, "Win+Shift+Space");
+        assert!(valid_hotkey(spot).is_ok());
+        let h = Hotkey::parse(spot).expect("phân tích được Win+Shift+Space");
+        assert_eq!(h.vk, 0x20);
+        assert_eq!(h.display(), "Win+Shift+Space");
+        assert_eq!(h.tokens(), vec!["Win", "Shift", "Space"]);
+        for (s, d) in HOTKEY_SLOTS {
+            if s != "spot" && !d.is_empty() {
+                assert_ne!(d, spot, "không trùng phím chụp/quay của S.ynk");
+            }
+        }
     }
 }

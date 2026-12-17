@@ -970,6 +970,7 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                         .child(bind_row("bd-rec", "Quay / dừng quay", "rec", false))
                         .child(bind_row("bd-hut", "Hút màu", "hut", false))
                         .child(bind_row("bd-home", "Mở màn tháo ổ", "home", false))
+                        .child(bind_row("bd-spot", "Tìm kiếm nhanh (Spotlight)", "spot", false))
                         .child(
                             div()
                                 .flex()

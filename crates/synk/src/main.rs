@@ -33,6 +33,7 @@ mod capnhat;
 mod fontmay;
 mod chuyenpr;
 mod mediachk;
+mod spotlight;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -92,6 +93,7 @@ fn handle(m: Msg, cx: &mut App) {
             }),
             "tb" => thietbi::open(cx),
             "hp_mouse" => hienphim::change(cx, |c| c.show_mouse = !c.show_mouse),
+            "spotlight" => spotlight::toggle(cx),
             _ => {}
         },
     }
@@ -126,6 +128,8 @@ fn build_tray(tx: async_channel::Sender<Msg>, hp: &synk_core::inputviz::Config) 
     // 0.9.0: "Mở S.ynk" + "Thoát S.ynk" (GĐ 4: cửa sổ chính — tab Trang chủ).
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Mở S.ynk  (nhấp đúp icon)", true, None);
+    let spot_hk = sys::hotkey_setting("spot").replace('+', " + ");
+    let spot = MenuItem::with_id("spotlight", format!("Tìm kiếm nhanh…  ({spot_hk})"), true, None);
     let quit = MenuItem::with_id("quit", "Thoát S.ynk", true, None);
     let hp_on = CheckMenuItem::with_id("hp", "Hiện phím / chuột", true, hp.enabled, None);
     let hp_all = CheckMenuItem::with_id("hp_all", "Hiện mọi phím (không chỉ phím tắt)", true, hp.filter == synk_core::inputviz::Filter::All, None);
@@ -133,7 +137,7 @@ fn build_tray(tx: async_channel::Sender<Msg>, hp: &synk_core::inputviz::Config) 
     let tb = MenuItem::with_id("tb", "Thiết bị (bản thử)…", true, None);
     let sep = PredefinedMenuItem::separator();
     let sep2 = PredefinedMenuItem::separator();
-    if let Err(e) = menu.append_items(&[&open, &tb, &sep, &hp_on, &hp_all, &hp_mouse, &sep2, &quit]) {
+    if let Err(e) = menu.append_items(&[&open, &spot, &tb, &sep, &hp_on, &hp_all, &hp_mouse, &sep2, &quit]) {
         log(format!("menu khay loi: {e}"));
     }
     let mut b = TrayIconBuilder::new().with_tooltip("S.ynk").with_menu(Box::new(menu)).with_menu_on_left_click(false);
@@ -157,7 +161,7 @@ fn main() {
     sys::init_log();
     let args: Vec<String> = std::env::args().collect();
     // --chup-chinh (dev) chạy được cạnh bản đã cài đang chạy: không giành khoá 1 bản
-    let _one = if args.iter().any(|a| a == "--chup-chinh" || a == "--vung-thu") {
+    let _one = if args.iter().any(|a| a == "--chup-chinh" || a == "--vung-thu" || a == "--chup-spot") {
         None
     } else {
         let Some(one) = sys::single_instance() else {
@@ -188,6 +192,7 @@ fn main() {
 
     let (tx, rx) = async_channel::unbounded::<Msg>();
     sink::set(Arc::new(ChanSink(tx.clone())));
+    spotlight::warm();
 
     gpui_kit::application().with_assets(synk_ui::icons::Assets).run(move |cx| {
         synk_ui::init(cx);
@@ -347,6 +352,13 @@ fn main() {
         }
         if args.iter().any(|a| a == "--thiet-bi") {
             thietbi::open(cx);
+        }
+        if args.iter().any(|a| a == "--spot-thu") {
+            spotlight::toggle(cx);
+        }
+        if let Some(i) = args.iter().position(|a| a == "--chup-spot") {
+            let out = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("synk-spot.png"));
+            spotlight::shot_test(cx, out);
         }
         if args.iter().any(|a| a == "--hien-phim-thu") {
             hienphim::self_test(cx, htx.clone());
