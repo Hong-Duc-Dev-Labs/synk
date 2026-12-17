@@ -1,5 +1,5 @@
 //! Spotlight của S.ynk — thanh tìm kiếm nhanh nổi, kiểu macOS Spotlight.
-//! Mở/đóng bằng phím toàn máy `Win+Shift+Space` (đổi trong tab Chụp › Phím tắt & lưu) hoặc menu khay.
+//! Mở/đóng bằng phím toàn máy `Alt+Space` (đổi trong tab Chụp › Phím tắt & lưu) hoặc menu khay.
 //! Cửa sổ PopUp trong suốt, bo 18 px theo token S.ynk, đặt giữa phía trên màn hình có con trỏ.
 //! Gõ để lọc tức thì (máy tính · hành động S.ynk · app Start Menu · đường dẫn/URL · tìm web dự phòng);
 //! ↑↓ chọn, Enter mở, Esc hoặc mất focus thì đóng. Lõi tìm kiếm nằm ở `synk_core::spotlight`.

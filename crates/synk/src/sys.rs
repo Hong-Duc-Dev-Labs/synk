@@ -1,6 +1,7 @@
 //! Win32 nhỏ cho vỏ GPUI: nhật ký đo, RAM tiến trình, màn hình theo điểm, giành foreground, icon khay, 1 bản chạy.
 
 use std::io::Write as _;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -580,8 +581,8 @@ pub const HOTKEY_SLOTS: [(&str, &str); 6] = [
     ("rec", "Win+Shift+R"),
     ("hut", "Win+Shift+C"),
     ("home", "Win+Shift+E"),
-    // Spotlight: Win + Shift + Space không trùng phím hệ thống (Win+Space đổi bàn phím) hay phím chụp của S.ynk
-    ("spot", "Win+Shift+Space"),
+    // Spotlight: Alt + Space (mặc định; hook nuốt phím để Windows không mở system menu)
+    ("spot", "Alt+Space"),
 ];
 
 fn setting_key(slot: &str) -> String {
@@ -630,80 +631,106 @@ pub fn capture_hotkey(tx: async_channel::Sender<String>) {
     *HK_CAPTURE.lock().unwrap() = Some(tx);
 }
 
+/// Quyết định của hook cho một phím nhấn xuống: (hành động, có Win?, có Alt?).
+fn hook_keydown_match(cfg: &[(&'static str, Hotkey)], vk: u32, ctrl: bool, alt: bool, shift: bool, win: bool) -> Option<(&'static str, bool, bool)> {
+    if vk == 0x2C && !ctrl && !alt && !shift && !win {
+        return Some(("chup", false, false));
+    }
+    cfg.iter()
+        .find(|(_, h)| h.matches(vk, ctrl, alt, shift, win))
+        .map(|(a, h)| (*a, h.win, h.alt))
+}
+
+static SWALLOW_UP_VK: AtomicU32 = AtomicU32::new(0);
+
+fn swallow_following_keyup(vk: u32) {
+    SWALLOW_UP_VK.store(vk, Ordering::Relaxed);
+}
+
+/// Nuốt phím nhả của phím chính vừa kích hoạt (vd Space sau Alt+Space). Không nuốt phím bổ trợ:
+/// nuốt Alt nhả trong WH_KEYBOARD_LL làm Windows tưởng Alt còn giữ (kẹt Alt) và Spotlight bỏ gõ phím.
+/// Thay vào đó, khi tổ hợp có Win/Alt, hook gửi phím "ma" 0xE8 (#MenuMaskKey) để chặn menu hệ thống.
+fn should_swallow_keyup(vk: u32) -> bool {
+    !is_modifier(vk) && SWALLOW_UP_VK.swap(0, Ordering::Relaxed) == vk
+}
+
 /// Phím toàn máy (hook bàn phím mức thấp): PrtSc → chụp; các phím tắt đổi được lưu trong `chup.txt`
-/// (`hk_cap` / `hk_full` / `hk_rec` / `hk_hut` / `hk_home`). Gọi `f` (ở luồng hook — chỉ gửi tin, đừng làm nặng) rồi nuốt phím.
+/// (`hk_cap` / `hk_full` / `hk_rec` / `hk_hut` / `hk_home` / `hk_spot`). Gọi `f` (ở luồng hook — chỉ gửi tin, đừng làm nặng) rồi nuốt phím.
 /// Tắt bằng khoá `hotkey=0` trong chup.txt. Gọi 1 lần lúc khởi động.
 pub fn watch_capture_keys(f: impl Fn(&'static str) + Send + Sync + 'static) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY};
-    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN};
+    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
     static CB: OnceLock<Box<dyn Fn(&'static str) + Send + Sync>> = OnceLock::new();
     let _ = CB.set(Box::new(f));
     reload_hotkeys();
     unsafe extern "system" fn hook(code: i32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
-        if code >= 0 && (wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN) {
+        if code >= 0 {
+            let msg = wp.0 as u32;
             let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-            let down = |vk: u32| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } < 0;
-            // đang chờ người dùng bấm tổ hợp mới → ghi lại, không để lọt phím
-            {
-                let mut g = HK_CAPTURE.lock().unwrap();
-                if let Some(tx) = g.as_ref() {
-                    if k.vkCode == 0x1B {
-                        let _ = tx.try_send("cancel".into());
-                        *g = None;
-                        return windows::Win32::Foundation::LRESULT(1);
-                    }
-                    if !is_modifier(k.vkCode) {
-                        let ctrl = down(0x11);
-                        let alt = down(0x12);
-                        let shift = down(0x10);
-                        let win = down(0x5B) || down(0x5C);
-                        let h = Hotkey { ctrl, alt, shift, win, vk: k.vkCode };
-                        let _ = tx.try_send(h.display());
-                        *g = None;
-                        if win {
-                            let key = |up: bool| INPUT {
-                                r#type: INPUT_KEYBOARD,
-                                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
-                            };
-                            SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32);
-                        }
-                        return windows::Win32::Foundation::LRESULT(1);
-                    }
+            if msg == WM_KEYUP || msg == WM_SYSKEYUP {
+                if should_swallow_keyup(k.vkCode) {
                     return windows::Win32::Foundation::LRESULT(1);
                 }
             }
-            let on = synk_core::settings::setting("hotkey").map(|v| v != "0").unwrap_or(true);
-            if !on {
-                return CallNextHookEx(None::<HHOOK>, code, wp, lp);
-            }
-            let ctrl = down(0x11);
-            let alt = down(0x12);
-            let shift = down(0x10);
-            let win = down(0x5B) || down(0x5C);
-            let hit_prt = k.vkCode == 0x2C && !ctrl && !alt && !shift && !win;
-            let found = if hit_prt {
-                Some(("chup", false))
-            } else {
-                HK_CFG
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|(_, h)| h.matches(k.vkCode, ctrl, alt, shift, win))
-                    .map(|(a, h)| (*a, h.win))
-            };
-            if let Some((action, has_win)) = found {
-                if let Some(cb) = CB.get() {
-                    cb(action);
+            if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                let down = |vk: u32| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } < 0;
+                // đang chờ người dùng bấm tổ hợp mới → ghi lại, không để lọt phím
+                {
+                    let mut g = HK_CAPTURE.lock().unwrap();
+                    if let Some(tx) = g.as_ref() {
+                        if k.vkCode == 0x1B {
+                            let _ = tx.try_send("cancel".into());
+                            *g = None;
+                            return windows::Win32::Foundation::LRESULT(1);
+                        }
+                        if !is_modifier(k.vkCode) {
+                            let ctrl = down(0x11);
+                            let alt = down(0x12);
+                            let shift = down(0x10);
+                            let win = down(0x5B) || down(0x5C);
+                            let h = Hotkey { ctrl, alt, shift, win, vk: k.vkCode };
+                            let _ = tx.try_send(h.display());
+                            *g = None;
+                            if win {
+                                let key = |up: bool| INPUT {
+                                    r#type: INPUT_KEYBOARD,
+                                    Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+                                };
+                                SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32);
+                            }
+                            return windows::Win32::Foundation::LRESULT(1);
+                        }
+                        return windows::Win32::Foundation::LRESULT(1);
+                    }
                 }
-                if has_win {
-                    // phím "ma" 0xE8 chen vào giữa để nhả Win không mở Start menu
-                    let key = |up: bool| INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
-                    };
-                    unsafe { SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32) };
+                let on = synk_core::settings::setting("hotkey").map(|v| v != "0").unwrap_or(true);
+                if !on {
+                    return CallNextHookEx(None::<HHOOK>, code, wp, lp);
                 }
-                return windows::Win32::Foundation::LRESULT(1);
+                let ctrl = down(0x11);
+                let alt = down(0x12);
+                let shift = down(0x10);
+                let win = down(0x5B) || down(0x5C);
+                let found = {
+                    let cfg = HK_CFG.lock().unwrap();
+                    hook_keydown_match(&cfg, k.vkCode, ctrl, alt, shift, win)
+                };
+                if let Some((action, has_win, has_alt)) = found {
+                    if let Some(cb) = CB.get() {
+                        cb(action);
+                    }
+                    swallow_following_keyup(k.vkCode);
+                    if has_win || has_alt {
+                        // phím "ma" 0xE8 (#MenuMaskKey) chen vào giữa để nhả Win không mở Start menu
+                        // và nhả Alt đơn (sau Alt+Space) không kích hoạt menu hệ thống
+                        let key = |up: bool| INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+                        };
+                        unsafe { SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32) };
+                    }
+                    return windows::Win32::Foundation::LRESULT(1);
+                }
             }
         }
         unsafe { CallNextHookEx(None::<HHOOK>, code, wp, lp) }
@@ -770,6 +797,7 @@ mod tests {
     #[test]
     fn hotkey_validation() {
         assert!(valid_hotkey("Win+Shift+S").is_ok());
+        assert!(valid_hotkey("Alt+Space").is_ok());
         assert!(valid_hotkey("F2").is_ok());
         assert!(valid_hotkey("PrtSc").is_ok());
         assert!(valid_hotkey("S").is_err(), "chữ đơn không được nuốt toàn máy");
@@ -779,16 +807,33 @@ mod tests {
     #[test]
     fn spotlight_hotkey_default_is_valid_and_free() {
         let spot = HOTKEY_SLOTS.iter().find(|(s, _)| *s == "spot").expect("có slot spotlight").1;
-        assert_eq!(spot, "Win+Shift+Space");
+        assert_eq!(spot, "Alt+Space");
         assert!(valid_hotkey(spot).is_ok());
-        let h = Hotkey::parse(spot).expect("phân tích được Win+Shift+Space");
+        let h = Hotkey::parse(spot).expect("phân tích được Alt+Space");
         assert_eq!(h.vk, 0x20);
-        assert_eq!(h.display(), "Win+Shift+Space");
-        assert_eq!(h.tokens(), vec!["Win", "Shift", "Space"]);
+        assert!(h.alt && !h.ctrl && !h.shift && !h.win);
+        assert_eq!(h.display(), "Alt+Space");
+        assert_eq!(h.tokens(), vec!["Alt", "Space"]);
+        assert!(h.matches(0x20, false, true, false, false));
         for (s, d) in HOTKEY_SLOTS {
             if s != "spot" && !d.is_empty() {
                 assert_ne!(d, spot, "không trùng phím chụp/quay của S.ynk");
             }
         }
+    }
+
+    #[test]
+    fn hook_matches_and_swallows_alt_space() {
+        let spot = HOTKEY_SLOTS.iter().find(|(s, _)| *s == "spot").unwrap().1;
+        let cfg = [("spotlight", Hotkey::parse(spot).unwrap())];
+        // WM_SYSKEYDOWN của phím Space khi đang giữ Alt → khớp Spotlight (Alt nhả được mask bằng 0xE8)
+        assert_eq!(hook_keydown_match(&cfg, 0x20, false, true, false, false), Some(("spotlight", false, true)));
+        assert!(hook_keydown_match(&cfg, 0x20, false, false, false, false).is_none());
+        swallow_following_keyup(0x20);
+        assert!(should_swallow_keyup(0x20), "nuốt Space nhả");
+        assert!(!should_swallow_keyup(0x20), "không nuốt lặp");
+        assert!(!should_swallow_keyup(0xA4), "không nuốt Alt trái nhả (tránh kẹt Alt)");
+        assert!(!should_swallow_keyup(0xA5), "không nuốt Alt phải nhả");
+        assert!(!should_swallow_keyup(0x12), "không nuốt VK_MENU nhả");
     }
 }

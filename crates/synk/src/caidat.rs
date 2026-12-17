@@ -444,7 +444,7 @@ pub fn pane(cx: &App) -> Div {
             row(
                 cx,
                 "Phím tắt chụp / quay",
-                "PrtSc, Win + Shift + S, Win + Shift + R, Win + Shift + C (hút màu), Win + Shift + E (mở màn tháo ổ), Win + Shift + Space (tìm kiếm nhanh Spotlight) — đổi tổ hợp ở tab Chụp.",
+                "PrtSc, Win + Shift + S, Win + Shift + R, Win + Shift + C (hút màu), Win + Shift + E (mở màn tháo ổ), Alt + Space (tìm kiếm nhanh Spotlight) — đổi tổ hợp ở tab Chụp.",
                 Btn::new("set-keys", "Mở").on_click(|_, _, cx| crate::chinh::go_tab(cx, "cap")),
             ),
             row(
