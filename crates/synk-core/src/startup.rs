@@ -298,3 +298,423 @@ pub fn cl_top() -> Vec<TopApp> {
 pub fn cl_close_app(pids: Vec<u32>) -> usize {
     crate::closeapp::close_windows(&pids).len()
 }
+
+/* ============================== Scheduled tasks (Task Scheduler COM) ============================== */
+
+#[derive(Serialize, Clone, Debug)]
+pub struct TaskItem {
+    /// đường dẫn đầy đủ, vd "\Vendor\Updater"
+    pub path: String,
+    pub name: String,
+    pub folder: String,
+    /// đang bật (Enabled)
+    pub on: bool,
+    pub state: String,
+}
+
+/// Tác vụ không thuộc Microsoft (bỏ nhánh \Microsoft).
+pub fn is_user_task(path: &str) -> bool {
+    let p = path.trim();
+    let l = p.to_ascii_lowercase();
+    !p.is_empty() && l != "\\microsoft" && !l.starts_with("\\microsoft\\")
+}
+
+fn task_state_text(s: i32) -> &'static str {
+    match s {
+        1 => "Đã tắt",
+        2 => "Chờ chạy",
+        3 => "Sẵn sàng",
+        4 => "Đang chạy",
+        _ => "Không rõ",
+    }
+}
+
+pub fn list_tasks() -> Result<Vec<TaskItem>, String> {
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::TaskScheduler::{ITaskFolder, TaskScheduler, ITaskService};
+    use windows::Win32::System::Variant::VARIANT;
+
+    unsafe fn walk(f: &ITaskFolder, depth: usize, out: &mut Vec<TaskItem>) -> windows::core::Result<()> {
+        use windows::Win32::System::TaskScheduler::TASK_ENUM_HIDDEN;
+        if depth > 8 {
+            return Ok(());
+        }
+        let fp = f.Path().map(|b| b.to_string()).unwrap_or_default();
+        if !is_user_task(&fp) && !fp.is_empty() {
+            return Ok(());
+        }
+        if let Ok(tasks) = f.GetTasks(TASK_ENUM_HIDDEN.0) {
+            let n = tasks.Count().unwrap_or(0);
+            for i in 0..n {
+                let Ok(t) = tasks.get_Item(&VARIANT::from(i)) else { continue };
+                let path = t.Path().map(|b| b.to_string()).unwrap_or_default();
+                if !is_user_task(&path) {
+                    continue;
+                }
+                let name = t.Name().map(|b| b.to_string()).unwrap_or_else(|_| path.rsplit('\\').next().unwrap_or("").to_string());
+                let folder = path.rsplit_once('\\').map(|(a, _)| if a.is_empty() { "\\" } else { a }).unwrap_or("\\").to_string();
+                let on = t.Enabled().map(|b| b.as_bool()).unwrap_or(true);
+                let state = t.State().map(|s| task_state_text(s.0)).unwrap_or("Không rõ").to_string();
+                out.push(TaskItem { path, name, folder, on, state });
+            }
+        }
+        if let Ok(fs) = f.GetFolders(TASK_ENUM_HIDDEN.0) {
+            let n = fs.Count().unwrap_or(0);
+            for i in 0..n {
+                if let Ok(sub) = fs.get_Item(&VARIANT::from(i)) {
+                    let _ = walk(&sub, depth + 1, out);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let r = (|| -> windows::core::Result<Vec<TaskItem>> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let svc: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let empty = VARIANT::default();
+            svc.Connect(&empty, &empty, &empty, &empty)?;
+            let root = svc.GetFolder(&BSTR::from("\\"))?;
+            let mut out = Vec::new();
+            walk(&root, 0, &mut out)?;
+            out.sort_by(|a, b| a.folder.to_lowercase().cmp(&b.folder.to_lowercase()).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            CoUninitialize();
+            Ok(out)
+        }
+    })();
+    r.map_err(|e| format!("không đọc được danh sách tác vụ: {}", e.message()))
+}
+
+/// Bật/tắt một tác vụ (không phải Microsoft). Tác vụ hệ thống thường cần quyền admin.
+pub fn set_task(path: &str, on: bool) -> Result<(), String> {
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::VARIANT_BOOL;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::TaskScheduler::{TaskScheduler, ITaskService};
+    use windows::Win32::System::Variant::VARIANT;
+    if !is_user_task(path) {
+        return Err("không đụng tác vụ của Microsoft".into());
+    }
+    let r = (|| -> windows::core::Result<()> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let svc: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let empty = VARIANT::default();
+            svc.Connect(&empty, &empty, &empty, &empty)?;
+            let root = svc.GetFolder(&BSTR::from("\\"))?;
+            let t = root.GetTask(&BSTR::from(path))?;
+            t.SetEnabled(VARIANT_BOOL(if on { -1 } else { 0 }))?;
+            CoUninitialize();
+            Ok(())
+        }
+    })();
+    r.map_err(|e| {
+        let code = e.code().0 as u32 & 0xFFFF;
+        if code == 5 {
+            "Windows từ chối — cần quyền admin để đổi tác vụ này".to_string()
+        } else {
+            format!("không đổi được tác vụ: {}", e.message())
+        }
+    })
+}
+
+/* ============================== Dịch vụ (SCM, lọc bỏ dịch vụ Microsoft) ============================== */
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ServiceItem {
+    pub name: String,
+    pub display: String,
+    /// running · stopped · starting · stopping · paused · …
+    pub state: String,
+    /// auto · manual · disabled · boot · system
+    pub start: String,
+    pub delayed: bool,
+    pub pid: u32,
+    pub binary: String,
+    pub driver: bool,
+}
+
+fn reg_dword(sub: &str, name: &str) -> Option<u32> {
+    let (s, n) = (wide(sub), wide(name));
+    let mut v = 0u32;
+    let mut len = 4u32;
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(s.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut core::ffi::c_void), Some(&mut len)) };
+    (r == ERROR_SUCCESS).then_some(v)
+}
+
+fn svc_state_text(s: u32) -> &'static str {
+    match s {
+        1 => "stopped",
+        2 => "starting",
+        3 => "stopping",
+        4 => "running",
+        5 => "continuing",
+        6 => "pausing",
+        7 => "paused",
+        _ => "unknown",
+    }
+}
+
+fn svc_start_key(s: u32) -> &'static str {
+    match s {
+        0 => "boot",
+        1 => "system",
+        2 => "auto",
+        3 => "manual",
+        4 => "disabled",
+        _ => "unknown",
+    }
+}
+
+/// Dịch vụ có phải của Microsoft không (theo CompanyName của file thực thi; không rõ + nằm trong Windows → coi là của Microsoft).
+pub fn is_ms_binary(binary: &str, cache: &mut std::collections::HashMap<String, bool>) -> bool {
+    if binary.trim().is_empty() {
+        return true;
+    }
+    let exe = exe_of(binary);
+    let key = exe.to_string_lossy().to_ascii_lowercase();
+    if let Some(v) = cache.get(&key) {
+        return *v;
+    }
+    let low = key.trim_matches('"').to_string();
+    let in_win = low.starts_with(r"c:\windows\") || low.starts_with(r"\systemroot\") || low.starts_with(r"%systemroot%\") || low.starts_with(r"\??\c:\windows\");
+    let ms = match crate::util::ver_str(&exe, "CompanyName") {
+        Some(c) => c.to_ascii_lowercase().contains("microsoft"),
+        None => in_win,
+    };
+    cache.insert(key, ms);
+    ms
+}
+
+/// Danh sách dịch vụ không thuộc Windows (kèm trạng thái, kiểu khởi động, tiến trình).
+pub fn list_services() -> Result<Vec<ServiceItem>, String> {
+    use windows::Win32::System::Services::*;
+    let r = (|| -> windows::core::Result<Vec<ServiceItem>> {
+        unsafe {
+            let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
+            let svc_type = ENUM_SERVICE_TYPE(SERVICE_WIN32.0 | SERVICE_DRIVER.0);
+            let mut needed = 0u32;
+            let mut returned = 0u32;
+            let mut resume = 0u32;
+            let mut raw: Vec<u64> = Vec::new();
+            let mut ok = false;
+            for _ in 0..5 {
+                let words = ((needed as usize).max(256 * 1024) / 8) + 16;
+                let mut buf = vec![0u64; words];
+                let bytes = std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 8);
+                match EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, svc_type, SERVICE_STATE_ALL, Some(bytes), &mut needed, &mut returned, Some(&mut resume), PCWSTR::null()) {
+                    Ok(()) => {
+                        raw = buf;
+                        ok = true;
+                        break;
+                    }
+                    Err(e) => {
+                        if (e.code().0 as u32 & 0xFFFF) != 122 {
+                            let _ = CloseServiceHandle(scm);
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            if !ok {
+                let _ = CloseServiceHandle(scm);
+                return Ok(Vec::new());
+            }
+            let n = returned as usize;
+            let items = std::slice::from_raw_parts(raw.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW, n);
+            let mut out = Vec::new();
+            let mut cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+            for it in items {
+                let name = it.lpServiceName.to_string().unwrap_or_default();
+                let display = it.lpDisplayName.to_string().unwrap_or_default();
+                let st = it.ServiceStatusProcess;
+                // đọc cấu hình: đường dẫn binary + kiểu khởi động
+                let wn = wide(&name);
+                let (start, binary) = match OpenServiceW(scm, PCWSTR(wn.as_ptr()), SERVICE_QUERY_CONFIG) {
+                    Ok(h) => {
+                        let mut need = 0u32;
+                        let _ = QueryServiceConfigW(h, None, 0, &mut need);
+                        let mut words = vec![0u64; (need as usize / 8) + 16];
+                        let mut q = (0u32, String::new());
+                        if need > 0 {
+                            let ptr = words.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
+                            if QueryServiceConfigW(h, Some(ptr), (words.len() * 8) as u32, &mut need).is_ok() {
+                                q = ((*ptr).dwStartType.0, (*ptr).lpBinaryPathName.to_string().unwrap_or_default());
+                            }
+                        }
+                        let _ = CloseServiceHandle(h);
+                        q
+                    }
+                    Err(_) => (0, String::new()),
+                };
+                if is_ms_binary(&binary, &mut cache) {
+                    continue;
+                }
+                let src = (st.dwServiceType.0 & SERVICE_DRIVER.0) != 0;
+                let delayed = reg_dword(&format!(r"SYSTEM\CurrentControlSet\Services\{name}"), "DelayedAutoStart").unwrap_or(0) != 0;
+                if start == 0 {
+                    // không mở được cấu hình → tra registry
+                    let start = reg_dword(&format!(r"SYSTEM\CurrentControlSet\Services\{name}"), "Start").unwrap_or(3);
+                    out.push(ServiceItem {
+                        name: name.clone(),
+                        display: if display.is_empty() { name.clone() } else { display },
+                        state: svc_state_text(st.dwCurrentState.0).into(),
+                        start: svc_start_key(start).into(),
+                        delayed,
+                        pid: st.dwProcessId,
+                        binary: binary.clone(),
+                        driver: src,
+                    });
+                } else {
+                    out.push(ServiceItem {
+                        name: name.clone(),
+                        display: if display.is_empty() { name.clone() } else { display },
+                        state: svc_state_text(st.dwCurrentState.0).into(),
+                        start: svc_start_key(start).into(),
+                        delayed,
+                        pid: st.dwProcessId,
+                        binary,
+                        driver: src,
+                    });
+                }
+            }
+            let _ = CloseServiceHandle(scm);
+            out.sort_by(|a, b| a.display.to_lowercase().cmp(&b.display.to_lowercase()));
+            Ok(out)
+        }
+    })();
+    r.map_err(|e| format!("không đọc được danh sách dịch vụ: {}", e.message()))
+}
+
+fn open_service(name: &str, access: u32) -> Result<(windows::Win32::System::Services::SC_HANDLE, windows::Win32::System::Services::SC_HANDLE), String> {
+    use windows::Win32::System::Services::*;
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).map_err(|e| format!("không mở được SCM (cần quyền admin?): {}", e.message()))?;
+        let w = wide(name);
+        match OpenServiceW(scm, PCWSTR(w.as_ptr()), access) {
+            Ok(h) => Ok((scm, h)),
+            Err(e) => {
+                let _ = CloseServiceHandle(scm);
+                let code = e.code().0 as u32 & 0xFFFF;
+                Err(if code == 5 { "cần quyền admin để đổi dịch vụ này".to_string() } else { format!("không mở được dịch vụ: {}", e.message()) })
+            }
+        }
+    }
+}
+
+/// Đổi kiểu khởi động: "auto" | "manual" | "disabled" (thường cần quyền admin).
+pub fn service_set_start(name: &str, start: &str) -> Result<(), String> {
+    use windows::Win32::System::Services::*;
+    let st = match start {
+        "auto" => SERVICE_AUTO_START,
+        "manual" => SERVICE_DEMAND_START,
+        "disabled" => SERVICE_DISABLED,
+        _ => return Err("kiểu khởi động không hợp lệ".into()),
+    };
+    let (scm, h) = open_service(name, SERVICE_CHANGE_CONFIG)?;
+    let r = unsafe {
+        ChangeServiceConfigW(
+            h,
+            ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+            st,
+            SERVICE_ERROR(SERVICE_NO_CHANGE),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+    };
+    unsafe {
+        let _ = CloseServiceHandle(h);
+        let _ = CloseServiceHandle(scm);
+    }
+    r.map_err(|e| {
+        let code = e.code().0 as u32 & 0xFFFF;
+        if code == 5 {
+            "cần quyền admin để đổi kiểu khởi động".into()
+        } else {
+            format!("không đổi được kiểu khởi động: {}", e.message())
+        }
+    })
+}
+
+pub fn service_start(name: &str) -> Result<(), String> {
+    use windows::Win32::System::Services::*;
+    let (scm, h) = open_service(name, SERVICE_START)?;
+    let r = unsafe { StartServiceW(h, None) };
+    unsafe {
+        let _ = CloseServiceHandle(h);
+        let _ = CloseServiceHandle(scm);
+    }
+    match r {
+        Ok(()) => Ok(()),
+        Err(e) if (e.code().0 as u32 & 0xFFFF) == 1056 => Ok(()), // đã chạy
+        Err(e) => {
+            let code = e.code().0 as u32 & 0xFFFF;
+            if code == 5 {
+                Err("cần quyền admin để bật dịch vụ này".into())
+            } else {
+                Err(format!("không bật được dịch vụ: {}", e.message()))
+            }
+        }
+    }
+}
+
+pub fn service_stop(name: &str) -> Result<(), String> {
+    use windows::Win32::System::Services::*;
+    let (scm, h) = open_service(name, SERVICE_STOP)?;
+    let mut status = SERVICE_STATUS {
+        dwServiceType: ENUM_SERVICE_TYPE(0),
+        dwCurrentState: SERVICE_STATUS_CURRENT_STATE(0),
+        dwControlsAccepted: 0,
+        dwWin32ExitCode: 0,
+        dwServiceSpecificExitCode: 0,
+        dwCheckPoint: 0,
+        dwWaitHint: 0,
+    };
+    let r = unsafe { ControlService(h, SERVICE_CONTROL_STOP, &mut status) };
+    unsafe {
+        let _ = CloseServiceHandle(h);
+        let _ = CloseServiceHandle(scm);
+    }
+    match r {
+        Ok(()) => Ok(()),
+        Err(e) if (e.code().0 as u32 & 0xFFFF) == 1062 => Ok(()), // chưa chạy
+        Err(e) => {
+            let code = e.code().0 as u32 & 0xFFFF;
+            if code == 5 {
+                Err("cần quyền admin để tắt dịch vụ này".into())
+            } else {
+                Err(format!("không tắt được dịch vụ: {}", e.message()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loc_tac_vu_nguoi_dung() {
+        assert!(is_user_task(r"\Adobe\Acrobat Update"));
+        assert!(is_user_task(r"\GoogleUpdateTaskMachineUA"));
+        assert!(!is_user_task(r"\Microsoft\Windows\UpdateOrchestrator\Schedule Scan"));
+        assert!(!is_user_task(r"\Microsoft"));
+        assert!(!is_user_task(""));
+    }
+
+    #[test]
+    fn nhan_dien_binary_cua_microsoft() {
+        let mut cache = std::collections::HashMap::new();
+        assert!(is_ms_binary("", &mut cache));
+        assert!(is_ms_binary(r"\SystemRoot\System32\svchost.exe -k netsvcs", &mut cache));
+        // file không tồn tại ngoài Windows → không coi là Microsoft
+        assert!(!is_ms_binary(r"D:\SomeApp\someapp.exe --service", &mut cache));
+    }
+}

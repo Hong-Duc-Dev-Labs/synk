@@ -69,4 +69,11 @@ features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Media_Audio_Endpoints",
     "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Services",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_IscsiDisc",
 ]
