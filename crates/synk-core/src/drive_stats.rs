@@ -29,6 +29,18 @@ pub struct DayUsage {
     pub read: u64,
 }
 
+/// Một thuộc tính SMART kiểu ATA (SATA).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SmartAttr {
+    pub id: u8,
+    pub name: String,
+    /// giá trị chuẩn hoá 0..255
+    pub value: u8,
+    pub worst: u8,
+    /// giá trị thô 6 byte (little-endian)
+    pub raw: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct SmartInfo {
     pub temp_c: Option<i32>,
@@ -38,8 +50,14 @@ pub struct SmartInfo {
     pub read_bytes: Option<u64>,
     pub power_on_hours: Option<u64>,
     pub power_cycles: Option<u64>,
-    /// nguồn đọc: "nvme" · "temp"
+    /// nguồn đọc: "nvme" · "sata" · "temp"
     pub source: String,
+    /// danh sách thuộc tính SMART (SATA; NVMe để rỗng — số liệu nằm ở các trường trên)
+    #[serde(default)]
+    pub attrs: Vec<SmartAttr>,
+    /// lý do không đọc được SMART (vd cần quyền admin)
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -301,7 +319,148 @@ fn parse_nvme_smart(log: &[u8]) -> SmartInfo {
         power_on_hours: Some(u128_at(log, 128).min(u64::MAX as u128) as u64),
         power_cycles: Some(u128_at(log, 112).min(u64::MAX as u128) as u64),
         source: "nvme".into(),
+        attrs: Vec::new(),
+        error: None,
     }
+}
+
+/* ------------------------------ SATA SMART (ATA pass-through) ------------------------------ */
+
+fn ata_attr_name(id: u8) -> String {
+    match id {
+        1 => "Raw Read Error Rate",
+        3 => "Spin-Up Time",
+        4 => "Start/Stop Count",
+        5 => "Reallocated Sectors",
+        7 => "Seek Error Rate",
+        9 => "Power-On Hours",
+        10 => "Spin Retry Count",
+        12 => "Power Cycle Count",
+        177 => "Wear Leveling Count",
+        184 => "End-to-End Error",
+        187 => "Reported Uncorrectable",
+        188 => "Command Timeout",
+        190 => "Airflow Temperature",
+        191 => "G-Sense Error Rate",
+        192 => "Power-Off Retract Count",
+        193 => "Load Cycle Count",
+        194 => "Temperature",
+        196 => "Reallocated Event Count",
+        197 => "Current Pending Sectors",
+        198 => "Offline Uncorrectable",
+        199 => "UDMA CRC Error",
+        200 => "Multi-Zone Error Rate",
+        202 => "Percent Lifetime Used",
+        231 => "SSD Life Left",
+        233 => "Media Wearout",
+        240 => "Head Flying Hours",
+        241 => "Total LBAs Written",
+        242 => "Total LBAs Read",
+        254 => "Free Fall Protection",
+        _ => "",
+    }
+    .to_string()
+}
+
+/// Phân tích 512 byte SMART READ DATA (ATA). Hàm thuần để test.
+pub fn parse_sata_smart(buf: &[u8]) -> (Vec<SmartAttr>, SmartInfo) {
+    let mut attrs = Vec::new();
+    for i in 0..30 {
+        let o = 2 + i * 12;
+        if o + 12 > buf.len() || buf.len() < 512 {
+            break;
+        }
+        let id = buf[o];
+        if id == 0 {
+            continue;
+        }
+        let value = buf[o + 3];
+        let worst = buf[o + 4];
+        let mut raw = 0u64;
+        for k in 0..6 {
+            raw |= (buf[o + 5 + k] as u64) << (8 * k);
+        }
+        let name = ata_attr_name(id);
+        if name.is_empty() {
+            continue;
+        }
+        attrs.push(SmartAttr { id, name, value, worst, raw });
+    }
+    let find = |id: u8| attrs.iter().find(|a| a.id == id).cloned();
+    let temp = [194u8, 190, 176].iter().find_map(|&id| {
+        find(id).and_then(|a| {
+            let t = (a.raw & 0xff) as i32;
+            (-40..=120).contains(&t).then(|| if t > 100 { t - 100 } else { t })
+        })
+    });
+    let wear = [231u8, 233, 177, 202].iter().find_map(|&id| {
+        find(id).and_then(|a| {
+            let used = match id {
+                202 => a.raw.min(100) as u8,
+                _ => 100u8.saturating_sub(a.value),
+            };
+            (used <= 100).then_some(used)
+        })
+    });
+    let hours = find(9).map(|a| a.raw & 0xFFFF_FFFF);
+    let cycles = find(12).map(|a| a.raw & 0xFFFF_FFFF);
+    let written = find(241).map(|a| a.raw.saturating_mul(512));
+    let read = find(242).map(|a| a.raw.saturating_mul(512));
+    let info = SmartInfo {
+        temp_c: temp,
+        wear_pct: wear,
+        written_bytes: written,
+        read_bytes: read,
+        power_on_hours: hours,
+        power_cycles: cycles,
+        source: "sata".into(),
+        attrs,
+        error: None,
+    };
+    (info.attrs.clone(), info)
+}
+
+/// Đọc SMART của ổ SATA qua `IOCTL_ATA_PASS_THROUGH_DIRECT` (thường cần quyền admin).
+pub fn read_sata_smart(disk_num: u32) -> Result<SmartInfo, String> {
+    use std::ffi::c_void;
+    use windows::Win32::Storage::IscsiDisc::{ATA_PASS_THROUGH_DIRECT, ATA_FLAGS_DATA_IN, ATA_FLAGS_DRDY_REQUIRED, IOCTL_ATA_PASS_THROUGH_DIRECT};
+    let path = format!(r"\\.\PhysicalDrive{disk_num}");
+    let h = open_path(&path, GENERIC_READ.0 | GENERIC_WRITE.0)
+        .map_err(|e| format!("không mở được ổ để đọc SMART SATA (cần quyền admin): {}", crate::util::err_text(&e)))?;
+    let mut data = [0u8; 512];
+    let mut apt = ATA_PASS_THROUGH_DIRECT {
+        Length: std::mem::size_of::<ATA_PASS_THROUGH_DIRECT>() as u16,
+        AtaFlags: ATA_FLAGS_DATA_IN as u16 | ATA_FLAGS_DRDY_REQUIRED as u16,
+        PathId: 0,
+        TargetId: 0,
+        Lun: 0,
+        ReservedAsUchar: 0,
+        DataTransferLength: 512,
+        TimeOutValue: 10,
+        ReservedAsUlong: 0,
+        DataBuffer: data.as_mut_ptr() as *mut c_void,
+        // Features=SMART READ DATA (0xD0), SectorCount=1, SectorNumber=1, CylLow=0x4F, CylHigh=0xC2,
+        // Device=0xA0, Command=SMART (0xB0)
+        PreviousTaskFile: [0; 8],
+        CurrentTaskFile: [0xD0, 0x01, 0x01, 0x4F, 0xC2, 0xA0, 0xB0, 0x00],
+    };
+    let size = std::mem::size_of::<ATA_PASS_THROUGH_DIRECT>();
+    let input = unsafe { std::slice::from_raw_parts(&apt as *const _ as *const u8, size) };
+    let mut out = vec![0u8; size];
+    ioctl(&h, IOCTL_ATA_PASS_THROUGH_DIRECT, input, &mut out).map_err(|e| {
+        let code = e.code().0 as u32 & 0xFFFF;
+        if code == 5 {
+            "Windows từ chối đọc SMART SATA — cần quyền admin".to_string()
+        } else {
+            format!("IOCTL ATA SMART lỗi: {}", crate::util::err_text(&e))
+        }
+    })?;
+    let _ = &mut apt;
+    if data.iter().all(|&b| b == 0) {
+        return Err("ổ không trả dữ liệu SMART (có thể không hỗ trợ hoặc cần quyền admin)".into());
+    }
+    let (_, info) = parse_sata_smart(&data);
+    Ok(info)
 }
 
 /// Đọc thông tin sức khoẻ của ổ `letter`. Có thể trả None nếu Windows không cho đọc (ổ qua cầu USB / thiếu quyền).
@@ -317,6 +476,8 @@ pub fn read_smart(letter: char) -> Option<SmartInfo> {
                 s.temp_c = temperature(h, StorageDeviceTemperatureProperty.0)
                     .or_else(|| temperature(h, StorageAdapterTemperatureProperty.0));
             }
+            s.attrs = Vec::new();
+            s.error = None;
             return Some(s);
         }
     }
@@ -384,6 +545,33 @@ mod tests {
         assert_eq!(s.power_on_hours, Some(1234));
         assert_eq!(s.power_cycles, Some(11));
         assert_eq!(s.source, "nvme");
+    }
+
+    #[test]
+    fn sata_smart_parse() {
+        let mut b = [0u8; 512];
+        // thuộc tính id 9 (giờ chạy), 194 (nhiệt độ), 241 (LBAs written), 231 (life left)
+        let put = |b: &mut [u8], i: usize, id: u8, val: u8, worst: u8, raw: u64| {
+            let o = 2 + i * 12;
+            b[o] = id;
+            b[o + 3] = val;
+            b[o + 4] = worst;
+            for k in 0..6 {
+                b[o + 5 + k] = (raw >> (8 * k)) as u8;
+            }
+        };
+        put(&mut b, 0, 9, 100, 100, 1234);
+        put(&mut b, 1, 194, 100, 100, 41);
+        put(&mut b, 2, 231, 92, 92, 0);
+        put(&mut b, 3, 241, 100, 100, 2048);
+        let (attrs, info) = parse_sata_smart(&b);
+        assert_eq!(attrs.len(), 4);
+        assert_eq!(info.source, "sata");
+        assert_eq!(info.temp_c, Some(41));
+        assert_eq!(info.wear_pct, Some(8));
+        assert_eq!(info.power_on_hours, Some(1234));
+        assert_eq!(info.written_bytes, Some(2048 * 512));
+        assert_eq!(attrs[0].name, "Power-On Hours");
     }
 
     #[test]

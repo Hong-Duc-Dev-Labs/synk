@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 use windows::Win32::System::SystemInformation::{
-    GetLogicalProcessorInformationEx, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    GetLogicalProcessorInformationEx, RelationCache, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 
 use crate::util::{u16_at, u32_at, u64_at};
@@ -13,6 +13,52 @@ pub struct Core {
     pub eff: u8,
     /// chỉ số luồng (logical processor) thuộc nhân này
     pub threads: Vec<usize>,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Caches {
+    pub l1_kb: u64,
+    pub l2_kb: u64,
+    pub l3_kb: u64,
+}
+
+/// Cộng dung lượng cache từ buffer `RelationCache` (mỗi mục: header 8 byte + CACHE_RELATIONSHIP).
+pub fn parse_caches(buf: &[u8]) -> Caches {
+    let mut c = Caches::default();
+    let mut off = 0usize;
+    while off + 20 <= buf.len() {
+        let size = u32_at(buf, off + 4) as usize;
+        if size < 20 || off + size > buf.len() {
+            break;
+        }
+        let level = buf[off + 8];
+        let bytes = u32_at(buf, off + 12) as u64;
+        match level {
+            1 => c.l1_kb += bytes / 1024,
+            2 => c.l2_kb += bytes / 1024,
+            3 => c.l3_kb += bytes / 1024,
+            _ => {}
+        }
+        off += size;
+    }
+    c
+}
+
+/// Dung lượng cache L1 / L2 / L3 (KB, tổng các mục Windows báo).
+pub fn caches() -> Caches {
+    unsafe {
+        let mut len = 0u32;
+        let _ = GetLogicalProcessorInformationEx(RelationCache, None, &mut len);
+        if len == 0 {
+            return Caches::default();
+        }
+        let mut buf = vec![0u8; len as usize];
+        if GetLogicalProcessorInformationEx(RelationCache, Some(buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX), &mut len).is_err() {
+            return Caches::default();
+        }
+        buf.truncate(len as usize);
+        parse_caches(&buf)
+    }
 }
 
 pub fn cores() -> Vec<Core> {
@@ -62,5 +108,33 @@ pub fn cores() -> Vec<Core> {
             off += size;
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(level: u8, bytes: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 48];
+        b[0..4].copy_from_slice(&2u32.to_le_bytes()); // RelationCache
+        b[4..8].copy_from_slice(&48u32.to_le_bytes());
+        b[8] = level;
+        b[12..16].copy_from_slice(&bytes.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn cache_parse() {
+        let mut buf = vec![];
+        buf.extend(entry(1, 48 * 1024));
+        buf.extend(entry(1, 32 * 1024));
+        buf.extend(entry(2, 1280 * 1024));
+        buf.extend(entry(3, 24 * 1024 * 1024));
+        let c = parse_caches(&buf);
+        assert_eq!(c.l1_kb, 80);
+        assert_eq!(c.l2_kb, 1280);
+        assert_eq!(c.l3_kb, 24 * 1024);
+        assert_eq!(parse_caches(&[]), Caches::default());
     }
 }
