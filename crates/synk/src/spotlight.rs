@@ -4,9 +4,11 @@
 //! Gõ để lọc tức thì (máy tính · hành động S.ynk · app Start Menu · đường dẫn/URL · tìm web dự phòng);
 //! ↑↓ chọn, Enter mở, Esc hoặc mất focus thì đóng. Lõi tìm kiếm nằm ở `synk_core::spotlight`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
+use synk_core::spotlight::widgets::{self as wcore, SpotWidgetsCfg, WidgetData};
 use synk_core::spotlight::{self as core, Hit, HitKind};
 use synk_ui::icons::{icon, lin};
 use synk_ui::theme::{theme, FONT_MONO, FONT_UI};
@@ -27,9 +29,12 @@ pub struct Spot {
 
 impl Global for Spot {}
 
-/// Quét sẵn danh sách ứng dụng ở luồng nền lúc khởi động.
+/// Quét sẵn danh sách ứng dụng + tiến trình ở luồng nền lúc khởi động (widget Spotlight mở là có số).
 pub fn warm() {
     core::warm_apps();
+    std::thread::spawn(|| {
+        let _ = synk_core::procs::snapshot();
+    });
 }
 
 pub fn is_open(cx: &App) -> bool {
@@ -194,8 +199,12 @@ struct SpotWin {
     focus: FocusHandle,
     shown_at: Instant,
     scroll: ScrollHandle,
-    apps: &'static [core::AppEntry],
+    apps: Arc<Vec<core::AppEntry>>,
+    wcfg: SpotWidgetsCfg,
+    wdata: WidgetData,
+    wscroll: ScrollHandle,
     _subs: Vec<Subscription>,
+    _tasks: Vec<Task<()>>,
 }
 
 impl SpotWin {
@@ -205,8 +214,42 @@ impl SpotWin {
         window.focus(&focus, cx);
         let apps = core::apps();
         let query = std::env::var("SYNK_SPOT_Q").unwrap_or_default();
-        let mut this = Self { query, hits: Vec::new(), selected: 0, focus: focus.clone(), shown_at: Instant::now(), scroll: ScrollHandle::new(), apps, _subs: Vec::new() };
+        let wcfg = SpotWidgetsCfg::load();
+        let wdata = wcore::collect_fast(&wcfg);
+        let mut this = Self {
+            query,
+            hits: Vec::new(),
+            selected: 0,
+            focus: focus.clone(),
+            shown_at: Instant::now(),
+            scroll: ScrollHandle::new(),
+            apps,
+            wcfg,
+            wdata,
+            wscroll: ScrollHandle::new(),
+            _subs: Vec::new(),
+            _tasks: Vec::new(),
+        };
         this.recompute();
+        // số liệu widget sống ~1 s/lần, chỉ chạy khi cửa sổ Spotlight còn mở (task bị huỷ khi đóng)
+        let cfg = this.wcfg.clone();
+        let tick = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let c = cfg.clone();
+                let data = cx.background_spawn(async move { wcore::collect(&c) }).await;
+                let alive = this
+                    .update(cx, |t, cx| {
+                        t.wdata = data;
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(1000)).await;
+            }
+        });
+        this._tasks.push(tick);
         // mất focus (bấm ra ngoài / Alt+Tab) → đóng; ân hạn ngay sau khi mở để tránh đóng oan
         let sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -228,7 +271,7 @@ impl SpotWin {
 
     fn recompute(&mut self) {
         let path = core::path_hit(&self.query);
-        self.hits = core::search_with(&self.query, self.apps, path);
+        self.hits = core::search_with(&self.query, &self.apps, path);
         self.selected = 0;
     }
 
@@ -518,7 +561,7 @@ impl Render for SpotWin {
             .child(format!("S.ynk Spotlight · {} kết quả", self.hits.len()));
 
         let focus = self.focus.clone();
-        div()
+        let mut root = div()
             .id("spot-root")
             .size_full()
             .font_family(FONT_UI)
@@ -535,12 +578,202 @@ impl Render for SpotWin {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.on_key(e, window, cx)))
             .on_click(move |_, window, cx| {
                 window.focus(&focus, cx);
-            })
-            .child(search)
-            .child(div().flex_none().h(px(1.)).bg(p.line))
-            .child(list)
-            .child(footer)
+            });
+        root = root.child(search).child(div().flex_none().h(px(1.)).bg(p.line));
+        if empty && WidgetData::any_enabled(&self.wcfg) {
+            root = root.child(self.widgets_bar(th));
+        }
+        root.child(list).child(footer)
     }
+}
+
+impl SpotWin {
+    /// Hàng widget hệ thống dưới ô tìm kiếm (chỉ hiện khi chưa gõ gì): cuộn gọn nhiều dòng khi bật nhiều widget.
+    fn widgets_bar(&self, th: &synk_ui::theme::Theme) -> impl IntoElement {
+        let p = &th.css;
+        let d = &self.wdata;
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for it in self.wcfg.items.iter().filter(|i| i.on) {
+            if it.is_custom() {
+                let out = d.custom.get(&it.id);
+                let (text, err, running) = match out {
+                    Some(o) => (if o.text.is_empty() { "—".to_string() } else { o.text.clone() }, o.err, o.running),
+                    None => ("Đang chạy…".to_string(), false, true),
+                };
+                let accent = if err { p.bad } else { p.acc };
+                let sub = if err { "Lỗi".to_string() } else if running && out.is_none() { String::new() } else { format!("mỗi {}", wcore::fmt_interval(it.secs)) };
+                cards.push(w_simple(th, &it.label(), text, sub, accent, 132.));
+                continue;
+            }
+            match it.id.as_str() {
+                "cpu" => {
+                    let v = if d.has_metrics { wcore::fmt_pct(d.cpu) } else { "—".into() };
+                    cards.push(w_simple(th, "CPU", v, "sử dụng".into(), th.cat.cpu, 80.));
+                }
+                "ram" => {
+                    if d.has_metrics {
+                        let pct = if d.ram_total > 0 { d.ram_used as f64 / d.ram_total as f64 * 100.0 } else { 0.0 };
+                        cards.push(w_simple(th, "Bộ nhớ", wcore::fmt_gb(d.ram_used), format!("đang dùng · {pct:.0}%"), th.cat.ram, 92.));
+                    } else {
+                        cards.push(w_simple(th, "Bộ nhớ", "—".into(), "đang dùng".into(), th.cat.ram, 92.));
+                    }
+                }
+                "disk" => {
+                    let letter = if d.disk_letter == '\0' { 'C' } else { d.disk_letter };
+                    cards.push(w_simple(th, "Ổ đĩa trống", wcore::fmt_gb(d.disk_free), format!("ổ {letter}:"), th.cat.ssd, 98.));
+                }
+                "top_cpu" => {
+                    let rows: Vec<(String, String, Option<String>)> =
+                        d.top_cpu.iter().take(3).map(|x| (x.name.clone(), wcore::fmt_pct(x.cpu), None)).collect();
+                    cards.push(w_rows(th, "Top CPU", rows, "Chưa có tiến trình", th.cat.cpu, 170., false));
+                }
+                "top_mem" => {
+                    let rows: Vec<(String, String, Option<String>)> =
+                        d.top_mem.iter().take(3).map(|x| (x.name.clone(), wcore::fmt_mb(x.ram), Some(initials(&x.name)))).collect();
+                    cards.push(w_rows(th, "Top bộ nhớ", rows, "Chưa có tiến trình", th.cat.ram, 170., true));
+                }
+                "clock" => cards.push(w_simple(th, "Giờ", if d.time.is_empty() { "—".into() } else { d.time.clone() }, d.date.clone(), p.t2, 96.)),
+                "battery" => match d.battery {
+                    Some((pct, charging)) => cards.push(w_simple(th, "Pin", format!("{pct}%"), if charging { "Đang sạc".into() } else { "Dùng pin".into() }, if charging { p.ok } else { p.warn }, 92.)),
+                    None => cards.push(w_simple(th, "Pin", "—".into(), "Không có pin".into(), p.t3, 98.)),
+                },
+                "net" => {
+                    let name = if d.net_name.is_empty() { "Mạng".into() } else { d.net_name.clone() };
+                    cards.push(w_simple(th, &name, format!("↓ {}", wcore::fmt_speed(d.net_down)), format!("↑ {}", wcore::fmt_speed(d.net_up)), th.cat.net, 126.));
+                }
+                "gpu" => cards.push(w_simple(th, "GPU", d.gpu.map(|g| format!("{g}%")).unwrap_or_else(|| "—".into()), "sử dụng".into(), th.cat.gpu, 86.)),
+                "temp" => {
+                    let (val, sub) = match (d.cpu_temp, d.ssd_temp) {
+                        (Some(c), Some(s)) => (format!("{c:.0}°C"), format!("SSD {s:.0}°C")),
+                        (Some(c), None) => (format!("{c:.0}°C"), "CPU".into()),
+                        (None, Some(s)) => (format!("{s:.0}°C"), "SSD".into()),
+                        (None, None) => ("—".into(), "Không đo được".into()),
+                    };
+                    cards.push(w_simple(th, "Nhiệt độ", val, sub, p.temp, 96.));
+                }
+                "uptime" => cards.push(w_simple(th, "Uptime", wcore::fmt_uptime(d.uptime_secs), "máy đã chạy".into(), p.t2, 112.)),
+                "bt" => {
+                    let rows: Vec<(String, String, Option<String>)> = d.bt.iter().take(2).map(|(n, b)| (n.clone(), b.map(|v| format!("{v}%")).unwrap_or_else(|| "—".into()), None)).collect();
+                    cards.push(w_rows(th, "Pin Bluetooth", rows, "Không có thiết bị", th.cat.net, 158., false));
+                }
+                "drives" => {
+                    let rows: Vec<(String, String, Option<String>)> =
+                        d.ext_drives.iter().take(2).map(|(l, free, _)| (format!("Ổ {l}:"), wcore::fmt_gb(*free), None)).collect();
+                    cards.push(w_rows(th, "Ổ ngoài", rows, "Chưa cắm ổ USB", th.cat.ssd, 148., false));
+                }
+                _ => {}
+            }
+        }
+        div()
+            .id("spot-wbar")
+            .flex_none()
+            .max_h(px(196.))
+            .overflow_y_scroll()
+            .track_scroll(&self.wscroll)
+            .px(px(10.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.line)
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .children(cards)
+    }
+}
+
+fn w_head(th: &synk_ui::theme::Theme, title: &str, accent: Rgba) -> Div {
+    let p = &th.css;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .flex_none()
+        .child(div().size(px(5.)).rounded(px(3.)).bg(accent))
+        .child(div().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.t3).whitespace_nowrap().overflow_hidden().child(title.to_string()))
+}
+
+fn w_simple(th: &synk_ui::theme::Theme, title: &str, value: String, sub: String, accent: Rgba, width: f32) -> AnyElement {
+    let p = &th.css;
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(88.))
+        .px(px(9.))
+        .py(px(7.))
+        .rounded(px(10.))
+        .bg(p.s2)
+        .border_1()
+        .border_color(p.line)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .overflow_hidden()
+        .child(w_head(th, title, accent))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(1.))
+                .child(div().font_family(FONT_MONO).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).whitespace_nowrap().overflow_hidden().child(value))
+                .child(div().text_size(px(9.)).text_color(p.t3).whitespace_nowrap().overflow_hidden().child(sub)),
+        )
+        .into_any_element()
+}
+
+fn w_rows(th: &synk_ui::theme::Theme, title: &str, rows: Vec<(String, String, Option<String>)>, empty: &str, accent: Rgba, width: f32, badge: bool) -> AnyElement {
+    let p = &th.css;
+    let mut body = div().flex_1().min_h_0().flex().flex_col().justify_center().gap(px(1.5)).overflow_hidden();
+    if rows.is_empty() {
+        body = body.child(div().text_size(px(9.5)).text_color(p.t3).whitespace_nowrap().overflow_hidden().child(empty.to_string()));
+    }
+    for (name, value, mono) in rows {
+        let mut row = div().flex().items_center().gap(px(4.)).min_w_0().h(px(15.));
+        if badge {
+            if let Some(c) = mono.as_deref().and_then(|s| s.chars().next()) {
+                let pal = [th.cat.cpu, th.cat.gpu, th.cat.ram, th.cat.ssd, th.cat.net];
+                let sum: usize = name.bytes().map(|b| b as usize).sum();
+                let bc = pal[sum % pal.len()];
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .size(px(13.))
+                        .rounded(px(4.))
+                        .bg(synk_ui::theme::alpha(bc, 0.22))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(7.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(bc)
+                        .child(c.to_uppercase().to_string()),
+                );
+            }
+        }
+        row = row
+            .child(div().flex_1().min_w_0().text_size(px(9.5)).text_color(p.t2).whitespace_nowrap().overflow_hidden().child(name))
+            .child(div().flex_none().font_family(FONT_MONO).text_size(px(9.5)).text_color(p.t1).child(value));
+        body = body.child(row);
+    }
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(88.))
+        .px(px(9.))
+        .py(px(7.))
+        .rounded(px(10.))
+        .bg(p.s2)
+        .border_1()
+        .border_color(p.line)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .overflow_hidden()
+        .child(w_head(th, title, accent))
+        .child(body)
+        .into_any_element()
 }
 
 fn initials(name: &str) -> String {

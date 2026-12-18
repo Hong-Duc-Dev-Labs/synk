@@ -7,10 +7,13 @@
 
 pub mod calc;
 pub mod matcher;
+pub mod widgets;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use crate::settings;
 
 const MAX_ACTIONS: usize = 8;
 const MAX_APPS: usize = 8;
@@ -50,7 +53,7 @@ pub struct Hit {
     pub score: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AppEntry {
     pub name: String,
     pub path: String,
@@ -317,6 +320,10 @@ pub fn path_hit(query: &str) -> Option<Hit> {
 
 /// Mở đường dẫn / tệp / lối tắt / URL bằng trình xử lý mặc định của Windows.
 pub fn shell_open(target: &str) -> Result<(), String> {
+    if target.len() >= 6 && target[..6].eq_ignore_ascii_case("shell:") {
+        use std::process::Command;
+        return Command::new("explorer.exe").arg(target).spawn().map(|_| ()).map_err(|e| format!("Windows không mở được: {target} ({e})"));
+    }
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -331,11 +338,47 @@ pub fn shell_open(target: &str) -> Result<(), String> {
 
 // ---------------------------------------------------------------- danh sách ứng dụng (quét 1 lần)
 
-static APPS: LazyLock<Vec<AppEntry>> = LazyLock::new(scan_apps);
+/// Cache danh sách app: nạp nhanh Start Menu + app hệ thống + App Paths (~vài chục ms) để Spotlight mở ngay;
+/// `shell:AppsFolder` (COM, có thể chậm vài giây trên máy nhiều app) quét tiếp ở luồng nền rồi gộp vào cache.
+fn apps_cache_path() -> PathBuf {
+    settings::settings_file().with_file_name("spot-apps-cache.json")
+}
 
-/// Danh sách ứng dụng đã cache (Start Menu + app hệ thống). Lần đầu quét vài chục ms.
-pub fn apps() -> &'static [AppEntry] {
-    &APPS
+fn load_cached_apps() -> Vec<AppEntry> {
+    std::fs::read_to_string(apps_cache_path()).ok().and_then(|s| serde_json::from_str::<Vec<AppEntry>>(&s).ok()).unwrap_or_default()
+}
+
+fn save_cached_apps(slow: &[AppEntry]) {
+    if let Ok(s) = serde_json::to_string(slow) {
+        let _ = std::fs::write(apps_cache_path(), s);
+    }
+}
+
+static APPS: LazyLock<Mutex<Arc<Vec<AppEntry>>>> = LazyLock::new(|| {
+    // nạp nhanh: Start Menu + app hệ thống + App Paths + cache AppsFolder lần trước
+    let fast = Arc::new(scan_apps_fast(true));
+    std::thread::spawn(|| {
+        let slow = scan_apps_folder_only();
+        if slow.is_empty() {
+            return;
+        }
+        save_cached_apps(&slow);
+        // dựng lại danh sách sạch từ nguồn tươi (bỏ cache cũ) rồi gộp AppsFolder mới
+        let mut merged = scan_apps_fast(false);
+        let mut seen: HashSet<String> = merged.iter().map(|a| a.name.trim().to_lowercase()).collect();
+        for e in slow {
+            push_app(&mut merged, &mut seen, e);
+        }
+        merged.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        *APPS.lock().unwrap() = Arc::new(merged);
+    });
+    Mutex::new(fast)
+});
+
+/// Danh sách ứng dụng đã cache (Start Menu + app hệ thống + App Paths, thêm MSIX/Store khi quét nền xong).
+/// Trả `Arc` rẻ để giữ ảnh chụp ổn định trong lúc Spotlight mở.
+pub fn apps() -> Arc<Vec<AppEntry>> {
+    APPS.lock().unwrap().clone()
 }
 
 /// Quét sẵn ở luồng nền lúc khởi động để lần mở Spotlight đầu tiên không chờ.
@@ -345,7 +388,7 @@ pub fn warm_apps() {
     });
 }
 
-fn scan_apps() -> Vec<AppEntry> {
+fn scan_apps_fast(with_cache: bool) -> Vec<AppEntry> {
     let mut out: Vec<AppEntry> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut roots: Vec<PathBuf> = Vec::new();
@@ -374,13 +417,154 @@ fn scan_apps() -> Vec<AppEntry> {
         ];
         for (name, exe, in_root) in SYS {
             let p = if in_root { win.join(exe) } else { sys.join(exe) };
-            if p.exists() && seen.insert(name.to_lowercase()) {
-                out.push(AppEntry { name: name.to_string(), path: p.display().to_string(), hint: "Windows".into() });
+            if p.exists() {
+                push_app(&mut out, &mut seen, AppEntry { name: name.to_string(), path: p.display().to_string(), hint: "Windows".into() });
             }
+        }
+    }
+    // registry App Paths (app cài đặt không có lối tắt Start Menu)
+    scan_app_paths(&mut out, &mut seen);
+    // cache kết quả shell:AppsFolder của lần chạy trước (refresh lại ở luồng nền)
+    if with_cache {
+        for e in load_cached_apps() {
+            push_app(&mut out, &mut seen, e);
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
+}
+
+/// Chỉ quét shell:AppsFolder (MSIX / Store + app đăng ký AUMID) — chạy nền, gộp sau.
+fn scan_apps_folder_only() -> Vec<AppEntry> {
+    let mut out: Vec<AppEntry> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    scan_apps_folder(&mut out, &mut seen);
+    out
+}
+
+/// Thêm app nếu tên chưa có (khử trùng theo tên không phân biệt hoa thường) và không phải mục rác.
+fn push_app(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>, e: AppEntry) -> bool {
+    let key = e.name.trim().to_lowercase();
+    if key.is_empty() || is_junk_shortcut(&key) || !seen.insert(key) {
+        return false;
+    }
+    out.push(e);
+    true
+}
+
+/// Một mục trong shell:AppsFolder → AppEntry (mở bằng `explorer shell:AppsFolder\<AUMID>`).
+fn apps_folder_app(name: &str, parsing: &str) -> Option<AppEntry> {
+    let name = name.trim();
+    let parsing = parsing.trim();
+    if name.is_empty() || parsing.is_empty() || is_junk_shortcut(name) {
+        return None;
+    }
+    let hint = if parsing.contains('!') { "Microsoft Store" } else { "Windows" };
+    Some(AppEntry { name: name.to_string(), path: format!(r"shell:AppsFolder\{parsing}"), hint: hint.into() })
+}
+
+/// Tên hiển thị từ tên khoá App Paths (`claude.exe` → `claude`), bỏ mục rác.
+fn app_path_name(key: &str) -> Option<String> {
+    let k = key.trim();
+    let stem = if k.len() >= 4 && k[k.len() - 4..].eq_ignore_ascii_case(".exe") { &k[..k.len() - 4] } else { k };
+    let stem = stem.trim();
+    if stem.is_empty() || is_junk_shortcut(stem) {
+        return None;
+    }
+    Some(stem.to_string())
+}
+
+/// Liệt kê shell:AppsFolder qua COM (IShellItem › IEnumShellItems), không spawn PowerShell.
+fn scan_apps_folder(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows::Win32::UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
+    unsafe {
+        let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let inited = co.is_ok();
+        let res = (|| -> windows::core::Result<()> {
+            let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, Default::default(), None)?;
+            let en: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+            let name_of = |it: &IShellItem, sig| -> Option<String> {
+                let p: PWSTR = it.GetDisplayName(sig).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            };
+            let mut n = 0;
+            while n < 600 {
+                let mut items: [Option<IShellItem>; 1] = [None];
+                let mut got = 0u32;
+                if en.Next(&mut items, Some(&mut got)).is_err() || got == 0 {
+                    break;
+                }
+                let Some(it) = items[0].take() else { continue };
+                let name = name_of(&it, SIGDN_NORMALDISPLAY).unwrap_or_default();
+                let parsing = name_of(&it, SIGDN_PARENTRELATIVEPARSING).unwrap_or_default();
+                if let Some(e) = apps_folder_app(&name, &parsing) {
+                    if push_app(out, seen, e) {
+                        n += 1;
+                    }
+                }
+                n += 1;
+            }
+            Ok(())
+        })();
+        let _ = res;
+        if inited {
+            CoUninitialize();
+        }
+    }
+}
+
+/// App Paths trong registry (HKLM + HKCU): app cài đặt không tạo lối tắt Start Menu.
+fn scan_app_paths(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+    const BASE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+    let wbase = crate::util::wide(BASE);
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut key = HKEY::default();
+        if unsafe { RegOpenKeyExW(root, PCWSTR(wbase.as_ptr()), Some(0), KEY_READ | KEY_WOW64_64KEY, &mut key) } != ERROR_SUCCESS {
+            continue;
+        }
+        for i in 0..512u32 {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let r = unsafe { RegEnumKeyExW(key, i, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None) };
+            if r != ERROR_SUCCESS {
+                break;
+            }
+            let sub = String::from_utf16_lossy(&buf[..len as usize]);
+            let Some(name) = app_path_name(&sub) else { continue };
+            let full = crate::util::wide(&format!(r"{BASE}\{sub}"));
+            let mut ty = windows::Win32::System::Registry::REG_VALUE_TYPE(0);
+            let mut n = 0u32;
+            let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+            if unsafe { RegGetValueW(root, PCWSTR(full.as_ptr()), PCWSTR::null(), flags, Some(&mut ty), None, Some(&mut n)) } != ERROR_SUCCESS || n < 2 {
+                continue;
+            }
+            let mut data = vec![0u8; n as usize];
+            if unsafe { RegGetValueW(root, PCWSTR(full.as_ptr()), PCWSTR::null(), flags, Some(&mut ty), Some(data.as_mut_ptr() as _), Some(&mut n)) } != ERROR_SUCCESS {
+                continue;
+            }
+            data.truncate(n as usize);
+            let u: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let path: String = crate::util::from_wide(&u);
+            let mut path = path.trim().trim_matches('"').trim().to_string();
+            if ty == REG_EXPAND_SZ {
+                path = crate::startup::expand(&path);
+            }
+            if path.is_empty() || !Path::new(&path).is_file() {
+                continue;
+            }
+            push_app(out, seen, AppEntry { name, path, hint: "App Paths".into() });
+        }
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+    }
 }
 
 fn walk_dir(root: &Path, dir: &Path, depth: usize, seen: &mut HashSet<String>, out: &mut Vec<AppEntry>) {
@@ -403,17 +587,13 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, seen: &mut HashSet<String>, o
         if stem.is_empty() || is_junk_shortcut(&stem) {
             continue;
         }
-        let key = stem.to_lowercase();
-        if !seen.insert(key) {
-            continue;
-        }
         let hint = p
             .parent()
             .filter(|par| *par != root)
             .and_then(|par| par.file_name())
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Start Menu".into());
-        out.push(AppEntry { name: stem, path: p.display().to_string(), hint });
+        push_app(out, seen, AppEntry { name: stem, path: p.display().to_string(), hint });
     }
 }
 
@@ -571,5 +751,51 @@ mod tests {
         let hits = search("rust gpui tutorial", &sample_apps());
         assert_eq!(hits.last().unwrap().kind, HitKind::Web);
         assert!(hits.last().unwrap().payload.starts_with("https://www.google.com/search?q=rust%20gpui"));
+    }
+
+    #[test]
+    fn apps_folder_entries_build_shell_targets_and_skip_junk() {
+        let e = apps_folder_app("Claude", "Claude_pzs8sxrjxfjjc!Claude").expect("app Store phải nhận");
+        assert_eq!(e.name, "Claude");
+        assert_eq!(e.path, r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude");
+        assert_eq!(e.hint, "Microsoft Store");
+
+        let e = apps_folder_app("Google Chrome", "Chrome").unwrap();
+        assert_eq!(e.path, r"shell:AppsFolder\Chrome");
+        assert_eq!(e.hint, "Windows");
+
+        assert!(apps_folder_app("", "X").is_none());
+        assert!(apps_folder_app("Claude", "").is_none());
+        assert!(apps_folder_app("Uninstall Claude", "X").is_none());
+    }
+
+    #[test]
+    fn app_paths_names_strip_exe_and_reject_junk() {
+        assert_eq!(app_path_name("claude.exe").as_deref(), Some("claude"));
+        assert_eq!(app_path_name("Code.exe").as_deref(), Some("Code"));
+        assert_eq!(app_path_name("7-Zip").as_deref(), Some("7-Zip"));
+        assert_eq!(app_path_name("notepad.EXE").as_deref(), Some("notepad"));
+        assert!(app_path_name(".exe").is_none());
+        assert!(app_path_name("readme.exe").is_none());
+    }
+
+    #[test]
+    fn merge_dedups_apps_by_case_insensitive_name_keeping_first_source() {
+        let mut out = vec![app("Google Chrome", r"C:\Start\Google Chrome.lnk", "Google Chrome")];
+        let mut seen: HashSet<String> = out.iter().map(|a| a.name.to_lowercase()).collect();
+        // AppsFolder trả lại cùng tên → giữ lối tắt Start Menu
+        assert!(!push_app(&mut out, &mut seen, app("google chrome", r"shell:AppsFolder\Chrome", "Windows")));
+        // app mới không có lối tắt Start Menu (MSIX/Store) → thêm vào
+        assert!(push_app(&mut out, &mut seen, apps_folder_app("Claude", "Claude_pzs8sxrjxfjjc!Claude").unwrap()));
+        // App Paths trùng tên Claude → bỏ
+        assert!(!push_app(&mut out, &mut seen, app("Claude", r"C:\Apps\Claude.exe", "App Paths")));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].path, r"C:\Start\Google Chrome.lnk");
+        assert_eq!(out[1].path, r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude");
+
+        let hits = search("claude", &out);
+        assert_eq!(hits[0].kind, HitKind::App);
+        assert_eq!(hits[0].title, "Claude");
+        assert_eq!(hits[0].payload, r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude");
     }
 }

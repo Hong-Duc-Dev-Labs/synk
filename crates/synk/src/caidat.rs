@@ -4,6 +4,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use synk_core::spotlight::widgets as sw;
 use synk_core::{backup, caidat as core, fonts};
 use synk_ui::icons::{icon, layered, lin};
 use synk_ui::theme::{alpha, theme, FONT_MONO};
@@ -25,6 +26,14 @@ pub struct Cd {
     picking: bool,
     fam_all: bool,
     news_all: bool,
+    // widget Spotlight: form thêm widget tùy biến
+    w_open: bool,
+    w_name: String,
+    w_cmd: String,
+    w_shell: usize,
+    w_secs: usize,
+    w_field: u8,
+    w_focus: Option<FocusHandle>,
 }
 impl Global for Cd {}
 
@@ -391,7 +400,7 @@ fn built_txt() -> String {
     format!("{d}/{mo}/{y} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
-pub fn pane(cx: &App) -> Div {
+pub fn pane(cx: &mut App) -> Div {
     let p = &theme(cx).css;
     let st = core::set_get();
     let drive = crate::model::model(cx).st.drive.clone();
@@ -1117,6 +1126,7 @@ pub fn pane(cx: &App) -> Div {
         .gap(px(10.))
         .child(top)
         .child(chung)
+        .child(widgets_card(cx))
         .child(hp)
         .child(wave)
         .child(media)
@@ -1126,6 +1136,312 @@ pub fn pane(cx: &App) -> Div {
         .child(rules_card)
         .child(about)
         .child(news(cx))
+}
+
+/// Thẻ "Widget Spotlight": bật/tắt cả hàng, bật/tắt + sắp xếp từng widget, thêm widget tùy biến (lệnh chạy theo chu kỳ).
+fn widgets_card(cx: &mut App) -> Div {
+    let p = &theme(cx).css;
+    let cfg = sw::SpotWidgetsCfg::load();
+    let fh = {
+        let new_fh = cx.focus_handle();
+        let c = cd_mut(cx);
+        c.w_focus.get_or_insert(new_fh).clone()
+    };
+    let (w_open, w_name, w_cmd, w_shell, w_secs, w_field) = {
+        let c = cd(cx);
+        (c.w_open, c.w_name.clone(), c.w_cmd.clone(), c.w_shell.min(1), c.w_secs.min(sw::INTERVALS.len() - 1), c.w_field)
+    };
+
+    let mut rows: Vec<AnyElement> = vec![row(
+        cx,
+        "Hiện hàng widget",
+        "Hàng thẻ số liệu dưới ô tìm kiếm khi Spotlight chưa gõ gì (CPU, RAM, ổ trống, top tiến trình…). Ẩn khi bạn gõ truy vấn.",
+        Toggle::new("sw-bar", cfg.bar).on_toggle(move |on, _, cx| {
+            let mut c = sw::SpotWidgetsCfg::load();
+            c.bar = on;
+            c.save();
+            crate::chinh::redraw(cx);
+        }),
+    )];
+
+    let n = cfg.items.len();
+    for (idx, it) in cfg.items.iter().enumerate() {
+        let id = it.id.clone();
+        let label = it.label();
+        let desc = it.desc();
+        let is_custom = it.is_custom();
+        let mut ctl = div().flex().items_center().gap(px(6.));
+        if idx > 0 {
+            let id_up = id.clone();
+            ctl = ctl.child(Btn::new(SharedString::from(format!("sw-up-{}", it.id)), "↑").ghost().on_click(move |_, _, cx| move_widget(cx, &id_up, -1)));
+        }
+        if idx + 1 < n {
+            let id_dn = id.clone();
+            ctl = ctl.child(Btn::new(SharedString::from(format!("sw-dn-{}", it.id)), "↓").ghost().on_click(move |_, _, cx| move_widget(cx, &id_dn, 1)));
+        }
+        if is_custom {
+            let id_del = id.clone();
+            ctl = ctl.child(
+                Btn::new(SharedString::from(format!("sw-del-{}", it.id)), "Xoá").ghost().fg(p.bad).on_click(move |_, _, cx| {
+                    let mut c = sw::SpotWidgetsCfg::load();
+                    c.items.retain(|x| x.id != id_del);
+                    c.save();
+                    crate::chinh::redraw(cx);
+                }),
+            );
+        }
+        let id_t = id.clone();
+        ctl = ctl.child(Toggle::new(SharedString::from(format!("sw-on-{}", it.id)), it.on).on_toggle(move |on, _, cx| {
+            let mut c = sw::SpotWidgetsCfg::load();
+            if let Some(x) = c.items.iter_mut().find(|x| x.id == id_t) {
+                x.on = on;
+            }
+            c.save();
+            crate::chinh::redraw(cx);
+        }));
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .py(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(label))
+                        .child(div().text_size(px(10.)).text_color(p.t3).whitespace_nowrap().overflow_hidden().child(desc)),
+                )
+                .child(ctl.flex_none())
+                .into_any_element(),
+        );
+    }
+
+    // nút mở form thêm widget tùy biến
+    let add_ctl = if w_open {
+        Btn::new("sw-add-close", "Đóng").ghost().on_click(|_, _, cx| {
+            cd_mut(cx).w_open = false;
+            crate::chinh::redraw(cx);
+        })
+    } else {
+        Btn::new("sw-add", "＋ Widget tùy biến").on_click(|_, _, cx| {
+            let c = cd_mut(cx);
+            c.w_open = true;
+            c.w_name.clear();
+            c.w_cmd.clear();
+            c.w_shell = 0;
+            c.w_secs = 2;
+            c.w_field = 0;
+            crate::chinh::redraw(cx);
+        })
+    };
+    rows.push(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .py(px(8.))
+            .child(div().flex_1().min_w_0().text_size(px(10.)).text_color(p.t3).child("Tự thêm thẻ từ PowerShell / cmd: chạy nền theo chu kỳ, tối đa 8 giây, hiện dòng đầu kết quả."))
+            .child(add_ctl)
+            .into_any_element(),
+    );
+
+    if w_open {
+        let name_focus = w_field == 0;
+        let cmd_focus = w_field == 1;
+        let can_save = !w_cmd.trim().is_empty();
+        let field_style = |active: bool| {
+            div()
+                .flex()
+                .items_center()
+                .h(px(30.))
+                .px(px(9.))
+                .rounded(px(8.))
+                .bg(p.s1)
+                .border_1()
+                .border_color(if active { alpha(p.ok, 0.6) } else { p.line })
+                .cursor_text()
+        };
+        let input_name = field_style(name_focus)
+            .id("sw-f-name")
+            .flex_1()
+            .min_w(px(120.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_size(px(11.))
+                    .text_color(if w_name.is_empty() { p.t3 } else { p.t1 })
+                    .child(if w_name.is_empty() { "Tên widget (vd. Thời tiết)".to_string() } else { w_name.clone() }),
+            )
+            .when(name_focus, |d| d.child(div().w(px(1.)).h(px(14.)).bg(p.ok)))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                let c = cd_mut(cx);
+                c.w_field = 0;
+                if let Some(fh) = c.w_focus.clone() {
+                    window.focus(&fh, cx);
+                }
+                crate::chinh::redraw(cx);
+            });
+        let input_cmd = field_style(cmd_focus)
+            .id("sw-f-cmd")
+            .flex_1()
+            .min_w(px(180.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.5))
+                    .text_color(if w_cmd.is_empty() { p.t3 } else { p.t1 })
+                    .child(if w_cmd.is_empty() { r"Lệnh, vd. (Get-Date).ToString('HH:mm')".to_string() } else { w_cmd.clone() }),
+            )
+            .when(cmd_focus, |d| d.child(div().w(px(1.)).h(px(14.)).bg(p.ok)))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                let c = cd_mut(cx);
+                c.w_field = 1;
+                if let Some(fh) = c.w_focus.clone() {
+                    window.focus(&fh, cx);
+                }
+                crate::chinh::redraw(cx);
+            });
+        let secs_items: Vec<String> = sw::INTERVALS.iter().map(|s| sw::fmt_interval(*s)).collect();
+        let form = div()
+            .id("sw-form")
+            .track_focus(&fh)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .mt(px(8.))
+            .p(px(10.))
+            .rounded(px(12.))
+            .bg(p.s3)
+            .border_1()
+            .border_color(p.line2)
+            .on_key_down(move |e, _, cx| {
+                let k = &e.keystroke;
+                if k.key == "escape" {
+                    cd_mut(cx).w_open = false;
+                    crate::chinh::redraw(cx);
+                    return;
+                }
+                let field = cd(cx).w_field;
+                let c = cd_mut(cx);
+                let buf = if field == 0 { &mut c.w_name } else { &mut c.w_cmd };
+                match k.key.as_str() {
+                    "backspace" => {
+                        if k.modifiers.control || k.modifiers.platform {
+                            buf.clear();
+                        } else {
+                            buf.pop();
+                        }
+                    }
+                    "space" => buf.push(' '),
+                    _ => {
+                        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+                            return;
+                        }
+                        if let Some(ch) = &k.key_char {
+                            if !ch.is_empty() && !ch.chars().any(char::is_control) {
+                                buf.push_str(ch);
+                            }
+                        }
+                    }
+                }
+                crate::chinh::redraw(cx);
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(input_name)
+                    .child(input_cmd),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().text_size(px(10.)).text_color(p.t3).child("Chạy bằng"))
+                    .child(
+                        Seg::new("sw-shell", ["PowerShell", "cmd"], w_shell).on_pick(|i, _, cx| {
+                            cd_mut(cx).w_shell = i.min(1);
+                            crate::chinh::redraw(cx);
+                        }),
+                    )
+                    .child(div().text_size(px(10.)).text_color(p.t3).child("Mỗi"))
+                    .child(
+                        Seg::new("sw-secs", secs_items, w_secs).on_pick(|i, _, cx| {
+                            cd_mut(cx).w_secs = i.min(sw::INTERVALS.len() - 1);
+                            crate::chinh::redraw(cx);
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(div().text_size(px(9.5)).text_color(p.t3).child("Hiện dòng đầu của stdout · lỗi / quá 8 giây báo gọn trên thẻ."))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(Btn::new("sw-cancel", "Huỷ").ghost().on_click(|_, _, cx| {
+                                cd_mut(cx).w_open = false;
+                                crate::chinh::redraw(cx);
+                            }))
+                            .child(Btn::new("sw-save", "Thêm").pri().disabled(!can_save).on_click(move |_, _, cx| {
+                                let (name, cmd, shell, secs) = {
+                                    let c = cd(cx);
+                                    (c.w_name.trim().to_string(), c.w_cmd.trim().to_string(), c.w_shell, sw::INTERVALS[c.w_secs.min(sw::INTERVALS.len() - 1)])
+                                };
+                                if cmd.is_empty() {
+                                    return;
+                                }
+                                let mut cfg = sw::SpotWidgetsCfg::load();
+                                let id = format!("custom-{}", now_ms());
+                                cfg.items.push(sw::WidgetItem { id, on: true, name: if name.is_empty() { "Widget".into() } else { name }, cmd, shell: if shell == 1 { "cmd".into() } else { "powershell".into() }, secs });
+                                cfg.save();
+                                let c = cd_mut(cx);
+                                c.w_open = false;
+                                c.w_name.clear();
+                                c.w_cmd.clear();
+                                crate::chinh::redraw(cx);
+                            })),
+                    ),
+            );
+        rows.push(form.into_any_element());
+    }
+
+    card_t(cx, "Widget Spotlight", None, rows)
+}
+
+fn move_widget(cx: &mut App, id: &str, delta: isize) {
+    let mut cfg = sw::SpotWidgetsCfg::load();
+    let Some(i) = cfg.items.iter().position(|x| x.id == id) else { return };
+    let j = i as isize + delta;
+    if j < 0 || j as usize >= cfg.items.len() {
+        return;
+    }
+    cfg.items.swap(i, j as usize);
+    cfg.save();
+    crate::chinh::redraw(cx);
 }
 
 trait DirName {

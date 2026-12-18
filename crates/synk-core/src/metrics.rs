@@ -203,6 +203,21 @@ pub fn metrics_history() -> Vec<Metrics> {
     HIST.lock().unwrap().iter().cloned().collect()
 }
 
+/// Nhịp số liệu mới nhất (cho widget Spotlight — không sao toàn bộ lịch sử).
+pub fn latest() -> Option<Metrics> {
+    HIST.lock().unwrap().back().cloned()
+}
+
+/// Tổng RAM (byte) — đọc 1 lần, rẻ hơn `static_info()`.
+pub fn ram_total() -> u64 {
+    static RAM_TOTAL: LazyLock<u64> = LazyLock::new(|| {
+        let mut s = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+        s.refresh_memory();
+        s.total_memory()
+    });
+    *RAM_TOTAL
+}
+
 /// Bản rút gọn của nhịp mới nhất (không cấp phát) cho luồng lịch sử tài nguyên.
 #[derive(Clone, Copy, Default)]
 pub struct Live {
