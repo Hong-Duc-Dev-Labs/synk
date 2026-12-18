@@ -34,6 +34,9 @@ mod fontmay;
 mod chuyenpr;
 mod mediachk;
 mod spotlight;
+mod hethong;
+mod monitor;
+mod trayicon;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,7 +65,7 @@ struct HpTx(async_channel::Sender<hienphim::In>);
 impl Global for HpTx {}
 
 /// Giữ icon khay sống suốt đời app.
-struct TrayHold(#[allow(dead_code)] tray_icon::TrayIcon);
+struct TrayHold(#[allow(dead_code)] pub(crate) tray_icon::TrayIcon);
 impl Global for TrayHold {}
 
 fn handle(m: Msg, cx: &mut App) {
@@ -70,6 +73,7 @@ fn handle(m: Msg, cx: &mut App) {
         Msg::Core(sink::Event::Metrics(m)) => {
             cx.global_mut::<model::Model>().ingest(&m);
             thietbi::on_drives(cx, &m.drives);
+            trayicon::on_metrics(cx);
         }
         Msg::Core(sink::Event::Eject(s)) => cx.global_mut::<model::Model>().apply_eject(&s),
         Msg::Core(sink::Event::FontMay) => fontmay::on_event(cx),
@@ -106,6 +110,7 @@ fn handle(m: Msg, cx: &mut App) {
 fn quit(cx: &mut App) {
     khay::close(cx, "thoat");
     let n = synk_core::fonts::unload_all(); // font đi theo ổ đã nạp → gỡ (như RunEvent::Exit của 0.9.0)
+    synk_core::history::flush();
     log(format!("thoat (go {n} font)"));
     cx.quit();
 }
@@ -204,6 +209,7 @@ fn main() {
         thietbi::init(cx);
         chup::init(cx);
         dondep::init(cx);
+        hethong::init(cx);
         let c = cfg::Cfg::load();
         synk_ui::theme::set_theme(c.theme(), cx);
         let mut m = model::Model::new(View::parse(&c.tray_view()), c.wave());
@@ -217,6 +223,8 @@ fn main() {
             let _ = txi.send_blocking(Msg::Info(metrics::static_info()));
         });
         metrics::spawn();
+        synk_core::history::spawn();
+        synk_core::procrules::spawn_watch();
         synk_core::bluetooth::spawn_watch(20);
         synk_core::devwatch::spawn();
         {
@@ -241,7 +249,9 @@ fn main() {
         cx.set_global(HpTx(htx.clone()));
         if let Some(t) = build_tray(tx.clone(), &cx.global::<hienphim::Hp>().st.cfg) {
             cx.set_global(TrayHold(t));
+            crate::trayicon::apply(cx);
         }
+        crate::monitor::ensure(cx);
         cx.spawn(async move |cx| {
             while let Ok(m) = hrx.recv().await {
                 cx.update(|cx| hienphim::on_input(cx, m));

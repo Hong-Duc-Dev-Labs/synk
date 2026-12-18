@@ -204,6 +204,7 @@ pub fn go_tab(cx: &mut App, name: &str) {
         "pr" => Pane::Pr,
         "set" => Pane::Set,
         "fm" => Pane::Fm,
+        "sys" => Pane::Sys,
         _ => Pane::Home,
     };
     // 1.0.17: hoãn 1 nhịp — gọi từ sự kiện của chính cửa sổ chính (nút ✕ Cài đặt, ô tiện ích trang chủ) thì cửa sổ
@@ -346,6 +347,8 @@ enum Pane {
     Set,
     /// 1.0.25: font đã cài trong Windows (mở từ ô tiện ích / Cài đặt)
     Fm,
+    /// Thông số phần cứng, lịch sử tài nguyên, kết nối/cổng, tiến trình & quy tắc, khởi động & dịch vụ.
+    Sys,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -383,6 +386,9 @@ impl MainWin {
                     if active && std::env::var_os("SYNK_NOANIM").is_none() {
                         cx.global_mut::<Model>().tick_blocked();
                         cx.notify();
+                    }
+                    if matches!(t.pane, Pane::Sys) {
+                        crate::hethong::tick(cx);
                     }
                     (t.pane, matches!(t.pane, Pane::Dev) && crate::thietbi::wants_anim(cx))
                 });
@@ -435,6 +441,7 @@ impl MainWin {
                 "cap" => Pane::Cap,
                 "pr" => Pane::Pr,
                 "fm" => Pane::Fm,
+                "sys" => Pane::Sys,
                 _ => Pane::Home,
             };
         }
@@ -960,6 +967,7 @@ impl Render for MainWin {
             Pane::Dev => 3,
             Pane::Keys => 4,
             Pane::Pr => 5,
+            Pane::Sys => 6,
             Pane::Set | Pane::Fm => usize::MAX,
         };
         let btn_on = match self.menu {
@@ -974,7 +982,10 @@ impl Render for MainWin {
             .sub(host)
             .btn_on(btn_on)
             .on_tab(move |i, _, cx| {
-                let p = [Pane::Home, Pane::Cap, Pane::Clean, Pane::Dev, Pane::Keys, Pane::Pr][i.min(5)];
+                let p = [Pane::Home, Pane::Cap, Pane::Clean, Pane::Dev, Pane::Keys, Pane::Pr, Pane::Sys][i.min(6)];
+                if p == Pane::Sys {
+                    crate::hethong::ensure(cx);
+                }
                 if p == Pane::Dev {
                     crate::thietbi::ensure_read(cx);
                 }
@@ -1521,6 +1532,7 @@ impl Render for MainWin {
                     Pane::Cap => crate::chup::pane(window, cx).into_any_element(),
                     Pane::Pr => crate::chuyenpr::pane(window, cx).into_any_element(),
                     Pane::Fm => crate::fontmay::pane(window, cx).into_any_element(),
+                    Pane::Sys => crate::hethong::pane(cx).into_any_element(),
                     _ => placeholder(cx, if other == Pane::Cap { "Chụp & quay màn hình" } else { "Dọn dẹp sâu · tăng tốc" }).into_any_element(),
                 };
                 // Home tự dựng thanh tiêu đề; tab khác: thanh tiêu đề + thân cuộn
@@ -1699,7 +1711,7 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
     cx.spawn(async move |cx| {
         let wait = |ms: u64| cx.background_executor().timer(Duration::from_millis(ms));
         wait(4000).await;
-        let steps: [(&str, u64); 12] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-menu-chu-de", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700)];
+        let steps: [(&str, u64); 17] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-menu-chu-de", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700), ("13-he-thong-phan-cung", 2500), ("14-he-thong-lich-su", 1500), ("15-he-thong-ket-noi", 1500), ("16-he-thong-tien-trinh", 1500), ("17-he-thong-khoi-dong", 3500)];
         let saved = cx.update(|cx| bento_now(cx));
         for (name, ms) in steps {
             cx.update(|cx| {
@@ -1728,6 +1740,17 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
                         "12-font-tim" => {
                             t.pane = Pane::Fm;
                             crate::fontmay::dev_open(cx, "cambria", Some("Cambria"));
+                        }
+                        "13-he-thong-phan-cung" | "14-he-thong-lich-su" | "15-he-thong-ket-noi" | "16-he-thong-tien-trinh" | "17-he-thong-khoi-dong" => {
+                            t.pane = Pane::Sys;
+                            let tab = match name {
+                                "14-he-thong-lich-su" => crate::hethong::Tab::Hist,
+                                "15-he-thong-ket-noi" => crate::hethong::Tab::Conn,
+                                "16-he-thong-tien-trinh" => crate::hethong::Tab::Proc,
+                                "17-he-thong-khoi-dong" => crate::hethong::Tab::Boot,
+                                _ => crate::hethong::Tab::Hw,
+                            };
+                            cx.global_mut::<crate::hethong::SysUi>().tab = tab;
                         }
                         _ => {}
                     }

@@ -128,6 +128,51 @@ impl Cfg {
         self.raw.insert("update_auto".into(), json!(on));
         self.save();
     }
+    /// Icon khay hiện % gì: "off" (logo) · "cpu" · "ram"
+    pub fn tray_monitor(&self) -> String {
+        match self.raw.get("tray_monitor").and_then(|v| v.as_str()) {
+            Some("cpu") => "cpu".into(),
+            Some("ram") => "ram".into(),
+            _ => "off".into(),
+        }
+    }
+    pub fn set_tray_monitor(&mut self, mode: &str) {
+        let m = match mode {
+            "cpu" => "cpu",
+            "ram" => "ram",
+            _ => "off",
+        };
+        self.raw.insert("tray_monitor".into(), json!(m));
+        self.save();
+    }
+    /// Tooltip icon khay hiện CPU / RAM / mạng (mặc định bật)
+    pub fn tray_tip(&self) -> bool {
+        self.raw.get("tray_tip").and_then(|v| v.as_bool()).unwrap_or(true)
+    }
+    pub fn set_tray_tip(&mut self, on: bool) {
+        self.raw.insert("tray_tip".into(), json!(on));
+        self.save();
+    }
+    /// Ô monitor nhỏ nổi luôn trên cùng
+    pub fn mini_mon(&self) -> bool {
+        self.raw.get("mini_mon").and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+    pub fn set_mini_mon(&mut self, on: bool) {
+        self.raw.insert("mini_mon".into(), json!(on));
+        self.save();
+    }
+    /// Vị trí ô monitor nổi (px logic)
+    pub fn mini_pos(&self) -> Option<(f32, f32)> {
+        let a = self.raw.get("mini_pos")?.as_array()?;
+        Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
+    }
+    pub fn set_mini_pos(&mut self, x: f32, y: f32) {
+        if self.mini_pos().is_some_and(|(a, b)| (a - x).abs() < 0.5 && (b - y).abs() < 0.5) {
+            return;
+        }
+        self.raw.insert("mini_pos".into(), json!([x.round(), y.round()]));
+        self.save();
+    }
 }
 
 /// Cùng dạng bento-state.svelte.ts lưu localStorage: {cols:[a,b], rows:[[{t:[…],h,w?}…],[…]]}

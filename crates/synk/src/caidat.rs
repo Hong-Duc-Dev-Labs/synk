@@ -153,6 +153,8 @@ fn ico_for(k: &str) -> Option<&'static str> {
         "Tự kiểm tra khi mở S.ynk" => "cloud",
         "Nhật ký (log)" => "log",
         "Có gì mới" => "sparkle",
+        "Khay & monitor" => "gauge",
+        "Quy tắc tiến trình" => "chip",
         k if k.starts_with("Thư mục trên ổ") => "folder",
         _ => return None,
     })
@@ -1015,6 +1017,95 @@ pub fn pane(cx: &App) -> Div {
     for (i, r) in rows_ab.into_iter().enumerate() {
         list = list.child(div().when(i > 0, |d| d.border_t_1().border_color(p.line)).child(r));
     }
+    // ---------------- Khay & monitor
+    let cfg = &cx.global::<crate::khay::CfgG>().0;
+    let tmode = cfg.tray_monitor();
+    let tmode_i = match tmode.as_str() {
+        "cpu" => 1,
+        "ram" => 2,
+        _ => 0,
+    };
+    let ttip = cfg.tray_tip();
+    let mmon = cfg.mini_mon();
+    let khay_card = card_t(
+        cx,
+        "Khay & monitor",
+        None,
+        vec![
+            row(
+                cx,
+                "Icon khay hiển thị",
+                "Chọn số hiển thị ngay trên icon khay thay vì logo: % CPU hoặc % RAM cập nhật thời gian thực (xanh ≤60 %, vàng ≤85 %, đỏ >85 %).",
+                Seg::new("set-tmon", ["Logo", "CPU", "RAM"], tmode_i).on_pick(|i, _, cx| {
+                    crate::trayicon::set_mode(cx, ["off", "cpu", "ram"][i.min(2)]);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+            row(
+                cx,
+                "Tooltip khay",
+                "Rê chuột vào icon khay: CPU %, RAM %, tốc độ mạng xuống / lên.",
+                Toggle::new("set-ttip", ttip).on_toggle(|on, _, cx| {
+                    crate::trayicon::set_tip(cx, on);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+            row(
+                cx,
+                "Ô monitor nổi",
+                "Ô nhỏ luôn nằm trên cùng hiện CPU / RAM / mạng (cập nhật 2 lần/giây). Kéo dải trên để di chuyển — vị trí nhớ trong ui.json; nút × trên ô cũng tắt mục này.",
+                Toggle::new("set-mmon", mmon).on_toggle(|on, _, cx| {
+                    crate::monitor::set_enabled(cx, on);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+        ],
+    );
+
+    // ---------------- Quy tắc tiến trình
+    let rules = synk_core::procrules::list_rules();
+    let mut rrows: Vec<AnyElement> = Vec::new();
+    if rules.is_empty() {
+        rrows.push(div().py(px(10.)).text_size(px(10.5)).text_color(p.t3).child("Chưa có quy tắc — mở tab Hệ thống › Tiến trình, bấm Đặt… và bật “Lưu thành quy tắc theo tên exe”.").into_any_element());
+    } else {
+        for (i, r) in rules.iter().enumerate() {
+            let exe = r.exe.clone();
+            let desc = format!(
+                "Ưu tiên: {}{}",
+                synk_core::procrules::prio_label(&r.priority),
+                match r.eco {
+                    Some(true) => " · EcoQoS bật",
+                    Some(false) => " · EcoQoS tắt",
+                    None => "",
+                }
+            );
+            rrows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(7.))
+                    .child(lin("chip", 13., p.t3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().font_family(FONT_MONO).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(r.exe.clone()))
+                            .child(div().text_size(px(10.)).text_color(p.t3).child(desc)),
+                    )
+                    .child(Btn::new(("rule-x", i), "Xoá").danger().on_click(move |_, _, cx| {
+                        synk_core::procrules::remove_rule(&exe);
+                        crate::chinh::redraw(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+    }
+    rrows.push(div().pt(px(8.)).text_size(px(10.)).text_color(p.t3).child("Quy tắc tự áp dụng khi tiến trình khởi động (theo dõi nền 3 giây/lần, chỉ khi có quy tắc).").into_any_element());
+    let rules_card = card_t(cx, "Quy tắc tiến trình", Some((&format!("{} quy tắc", rules.len()), false)), rrows);
+
     let about = div().flex().flex_col().px(px(16.)).py(px(14.)).rounded(px(18.)).bg(p.s2).border_1().border_color(p.line).child(ab_head).child(list);
 
     div()
@@ -1031,6 +1122,8 @@ pub fn pane(cx: &App) -> Div {
         .child(media)
         .child(fonts_card)
         .child(bk_card)
+        .child(khay_card)
+        .child(rules_card)
         .child(about)
         .child(news(cx))
 }
