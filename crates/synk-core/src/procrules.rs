@@ -224,12 +224,17 @@ pub fn apply(pid: u32, priority: &str, eco: Option<bool>) -> Result<(), String> 
 }
 
 static SYS: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new()));
+static FIRST_SNAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Ảnh chụp danh sách tiến trình cho giao diện (CPU cần 2 lần gọi liền nhau mới có số).
+/// Ảnh chụp danh sách tiến trình cho giao diện (lần đầu đo 2 lượt cách 200 ms để có % CPU).
 pub fn snapshot() -> Vec<ProcRow> {
     let mut sys = SYS.lock().unwrap();
     let kind = ProcessRefreshKind::nothing().with_cpu().with_memory().with_exe(UpdateKind::OnlyIfNotSet);
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    if FIRST_SNAP.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(220));
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    }
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).max(1) as f32;
     let mut out: Vec<ProcRow> = sys
         .processes()

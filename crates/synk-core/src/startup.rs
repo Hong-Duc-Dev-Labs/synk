@@ -380,6 +380,8 @@ pub fn list_tasks() -> Result<Vec<TaskItem>, String> {
             let mut out = Vec::new();
             walk(&root, 0, &mut out)?;
             out.sort_by(|a, b| a.folder.to_lowercase().cmp(&b.folder.to_lowercase()).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+            drop(root);
+            drop(svc);
             CoUninitialize();
             Ok(out)
         }
@@ -406,6 +408,9 @@ pub fn set_task(path: &str, on: bool) -> Result<(), String> {
             let root = svc.GetFolder(&BSTR::from("\\"))?;
             let t = root.GetTask(&BSTR::from(path))?;
             t.SetEnabled(VARIANT_BOOL(if on { -1 } else { 0 }))?;
+            drop(t);
+            drop(root);
+            drop(svc);
             CoUninitialize();
             Ok(())
         }
@@ -436,13 +441,6 @@ pub struct ServiceItem {
     pub driver: bool,
 }
 
-fn reg_dword(sub: &str, name: &str) -> Option<u32> {
-    let (s, n) = (wide(sub), wide(name));
-    let mut v = 0u32;
-    let mut len = 4u32;
-    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(s.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut core::ffi::c_void), Some(&mut len)) };
-    (r == ERROR_SUCCESS).then_some(v)
-}
 
 fn svc_state_text(s: u32) -> &'static str {
     match s {
@@ -473,7 +471,14 @@ pub fn is_ms_binary(binary: &str, cache: &mut std::collections::HashMap<String, 
     if binary.trim().is_empty() {
         return true;
     }
-    let exe = exe_of(binary);
+    let b = binary.trim();
+    // đường dẫn driver hay dùng \SystemRoot\... → đổi về %SystemRoot%\... để đọc được CompanyName
+    let fixed = if b.to_ascii_lowercase().starts_with(r"\systemroot\") {
+        format!(r"%SystemRoot%\{}", &b[12..])
+    } else {
+        b.to_string()
+    };
+    let exe = exe_of(&fixed);
     let key = exe.to_string_lossy().to_ascii_lowercase();
     if let Some(v) = cache.get(&key) {
         return *v;
@@ -489,103 +494,66 @@ pub fn is_ms_binary(binary: &str, cache: &mut std::collections::HashMap<String, 
 }
 
 /// Danh sách dịch vụ không thuộc Windows (kèm trạng thái, kiểu khởi động, tiến trình).
-pub fn list_services() -> Result<Vec<ServiceItem>, String> {
+fn service_status(name: &str) -> Option<(String, u32)> {
     use windows::Win32::System::Services::*;
-    let r = (|| -> windows::core::Result<Vec<ServiceItem>> {
-        unsafe {
-            let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
-            let svc_type = ENUM_SERVICE_TYPE(SERVICE_WIN32.0 | SERVICE_DRIVER.0);
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).ok()?;
+        let w = wide(name);
+        let mut out = None;
+        if let Ok(h) = OpenServiceW(scm, PCWSTR(w.as_ptr()), SERVICE_QUERY_STATUS) {
+            let mut raw = [0u64; 12];
+            let bytes = std::slice::from_raw_parts_mut(raw.as_mut_ptr() as *mut u8, raw.len() * 8);
             let mut needed = 0u32;
-            let mut returned = 0u32;
-            let mut resume = 0u32;
-            let mut raw: Vec<u64> = Vec::new();
-            let mut ok = false;
-            for _ in 0..5 {
-                let words = ((needed as usize).max(256 * 1024) / 8) + 16;
-                let mut buf = vec![0u64; words];
-                let bytes = std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 8);
-                match EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, svc_type, SERVICE_STATE_ALL, Some(bytes), &mut needed, &mut returned, Some(&mut resume), PCWSTR::null()) {
-                    Ok(()) => {
-                        raw = buf;
-                        ok = true;
-                        break;
-                    }
-                    Err(e) => {
-                        if (e.code().0 as u32 & 0xFFFF) != 122 {
-                            let _ = CloseServiceHandle(scm);
-                            return Err(e);
-                        }
-                    }
-                }
+            if QueryServiceStatusEx(h, SC_STATUS_PROCESS_INFO, Some(bytes), &mut needed).is_ok() {
+                let st = &*(raw.as_ptr() as *const SERVICE_STATUS_PROCESS);
+                out = Some((svc_state_text(st.dwCurrentState.0).to_string(), st.dwProcessId));
             }
-            if !ok {
-                let _ = CloseServiceHandle(scm);
-                return Ok(Vec::new());
-            }
-            let n = returned as usize;
-            let items = std::slice::from_raw_parts(raw.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW, n);
-            let mut out = Vec::new();
-            let mut cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
-            for it in items {
-                let name = it.lpServiceName.to_string().unwrap_or_default();
-                let display = it.lpDisplayName.to_string().unwrap_or_default();
-                let st = it.ServiceStatusProcess;
-                // đọc cấu hình: đường dẫn binary + kiểu khởi động
-                let wn = wide(&name);
-                let (start, binary) = match OpenServiceW(scm, PCWSTR(wn.as_ptr()), SERVICE_QUERY_CONFIG) {
-                    Ok(h) => {
-                        let mut need = 0u32;
-                        let _ = QueryServiceConfigW(h, None, 0, &mut need);
-                        let mut words = vec![0u64; (need as usize / 8) + 16];
-                        let mut q = (0u32, String::new());
-                        if need > 0 {
-                            let ptr = words.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
-                            if QueryServiceConfigW(h, Some(ptr), (words.len() * 8) as u32, &mut need).is_ok() {
-                                q = ((*ptr).dwStartType.0, (*ptr).lpBinaryPathName.to_string().unwrap_or_default());
-                            }
-                        }
-                        let _ = CloseServiceHandle(h);
-                        q
-                    }
-                    Err(_) => (0, String::new()),
-                };
-                if is_ms_binary(&binary, &mut cache) {
-                    continue;
-                }
-                let src = (st.dwServiceType.0 & SERVICE_DRIVER.0) != 0;
-                let delayed = reg_dword(&format!(r"SYSTEM\CurrentControlSet\Services\{name}"), "DelayedAutoStart").unwrap_or(0) != 0;
-                if start == 0 {
-                    // không mở được cấu hình → tra registry
-                    let start = reg_dword(&format!(r"SYSTEM\CurrentControlSet\Services\{name}"), "Start").unwrap_or(3);
-                    out.push(ServiceItem {
-                        name: name.clone(),
-                        display: if display.is_empty() { name.clone() } else { display },
-                        state: svc_state_text(st.dwCurrentState.0).into(),
-                        start: svc_start_key(start).into(),
-                        delayed,
-                        pid: st.dwProcessId,
-                        binary: binary.clone(),
-                        driver: src,
-                    });
-                } else {
-                    out.push(ServiceItem {
-                        name: name.clone(),
-                        display: if display.is_empty() { name.clone() } else { display },
-                        state: svc_state_text(st.dwCurrentState.0).into(),
-                        start: svc_start_key(start).into(),
-                        delayed,
-                        pid: st.dwProcessId,
-                        binary,
-                        driver: src,
-                    });
-                }
-            }
-            let _ = CloseServiceHandle(scm);
-            out.sort_by(|a, b| a.display.to_lowercase().cmp(&b.display.to_lowercase()));
-            Ok(out)
+            let _ = CloseServiceHandle(h);
         }
-    })();
-    r.map_err(|e| format!("không đọc được danh sách dịch vụ: {}", e.message()))
+        let _ = CloseServiceHandle(scm);
+        out
+    }
+}
+
+/// Danh sách dịch vụ không thuộc Windows (đọc bảng Services trong registry + trạng thái SCM).
+pub fn list_services() -> Result<Vec<ServiceItem>, String> {
+    let root = open(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services", false).ok_or_else(|| "không mở được khoá Services (cần quyền admin?)".to_string())?;
+    let mut out = Vec::new();
+    let mut cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for idx in 0..4096u32 {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        let r = unsafe { RegEnumKeyExW(root.0, idx, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None) };
+        if r != ERROR_SUCCESS {
+            break;
+        }
+        let sname = String::from_utf16_lossy(&name[..len as usize]);
+        let Some(k) = open(HKEY_LOCAL_MACHINE, &format!(r"SYSTEM\CurrentControlSet\Services\{sname}"), false) else { continue };
+        let vals = values(&k);
+        let get = |n: &str| vals.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, d)| d.clone());
+        let dw = |n: &str| get(n).and_then(|d| if d.len() >= 4 { Some(u32::from_le_bytes([d[0], d[1], d[2], d[3]])) } else { None });
+        let image = get("ImagePath").map(|d| reg_str(&d)).unwrap_or_default();
+        if is_ms_binary(&image, &mut cache) {
+            continue;
+        }
+        let start = dw("Start").unwrap_or(3);
+        let stype = dw("Type").unwrap_or(0x10);
+        let delayed = dw("DelayedAutoStart").unwrap_or(0) != 0;
+        let display = get("DisplayName").map(|d| reg_str(&d)).filter(|s| !s.trim().is_empty() && !s.trim().starts_with('@')).unwrap_or_else(|| sname.clone());
+        let (state, pid) = service_status(&sname).unwrap_or_else(|| ("unknown".into(), 0));
+        out.push(ServiceItem {
+            name: sname.clone(),
+            display,
+            state,
+            start: svc_start_key(start).into(),
+            delayed,
+            pid,
+            binary: image,
+            driver: (stype & 0x0B) != 0,
+        });
+    }
+    out.sort_by(|a, b| a.display.to_lowercase().cmp(&b.display.to_lowercase()));
+    Ok(out)
 }
 
 fn open_service(name: &str, access: u32) -> Result<(windows::Win32::System::Services::SC_HANDLE, windows::Win32::System::Services::SC_HANDLE), String> {
