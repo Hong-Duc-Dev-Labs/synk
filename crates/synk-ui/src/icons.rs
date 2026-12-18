@@ -29,6 +29,8 @@ static EXTRA: &[(&str, &[u8])] = &[
     ("synk/cp-play.svg", include_bytes!("../assets/icons/cp-play.svg")),
     // 1.0.7: tab Premiere (chuyển .prproj — lõi PrDown)
     ("synk/tab-pr.svg", include_bytes!("../assets/icons/tab-pr.svg")),
+    // tab Hệ thống (phần cứng, lịch sử, kết nối, tiến trình, khởi động)
+    ("synk/tab-sys.svg", include_bytes!("../assets/icons/lin/gauge.svg")),
     ("synk/cp-folder.svg", include_bytes!("../assets/icons/cp-folder.svg")),
     // 1.0.25: caret mở rộng dòng trong danh sách font
     ("synk/cb-caret.svg", include_bytes!("../assets/icons/cb-caret.svg")),

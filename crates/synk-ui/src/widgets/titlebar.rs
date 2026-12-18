@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 /// 09/12: thêm tab Thiết bị (chuột, DAC, âm lượng) — chỉ có ở bản Rust
 /// 1.0.7: thêm tab Premiere (chuyển .prproj giữa Pr 2022 và Pr 2026 — lõi PrDown)
-pub const TABS: [(&str, &str); 6] =
-    [("tab-home", "Trang chủ"), ("tab-cap", "Chụp"), ("tab-clean", "Dọn dẹp"), ("tab-dev", "Thiết bị"), ("tab-keys", "Hiện phím"), ("tab-pr", "Premiere")];
+/// Hệ thống: thông số phần cứng, lịch sử tài nguyên, kết nối/cổng, tiến trình & quy tắc, khởi động & dịch vụ.
+pub const TABS: [(&str, &str); 7] =
+    [("tab-home", "Trang chủ"), ("tab-cap", "Chụp"), ("tab-clean", "Dọn dẹp"), ("tab-dev", "Thiết bị"), ("tab-keys", "Hiện phím"), ("tab-pr", "Premiere"), ("tab-sys", "Hệ thống")];
 
 #[derive(IntoElement, Clone)]
 pub struct TitleBar {
@@ -76,7 +77,7 @@ impl RenderOnce for TitleBar {
         let ww = f32::from(window.viewport_size().width) - 2.;
         // 09/12: 5 tab (thêm Thiết bị, Hiện phím) rộng hơn bản 3 tab → ngưỡng nâng: chữ tab ≥ 900 · chip phiên bản ≥ 960 · tên máy ≥ 1080
         // 1.0.7: 6 tab (thêm Premiere, ~105 px) → chữ tab ≥ 1000 · chip phiên bản ≥ 1060 · tên máy ≥ 1200
-        let (show_sub, show_lbl, show_ver) = (ww > 1200., ww > 1000., ww > 1060.);
+        let (show_sub, show_lbl, show_ver) = (ww > 1260., ww > 1040., ww > 1140.);
         let on_tab = self.on_tab.clone();
         let on_btn = self.on_btn.clone();
         let btn_on = self.btn_on;
