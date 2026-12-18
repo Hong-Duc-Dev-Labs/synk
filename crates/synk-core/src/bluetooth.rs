@@ -217,16 +217,19 @@ fn save_file(path: &Path, h: &History) {
 }
 
 /// Ghi snapshot pin vào lịch sử (thêm mẫu khi giá trị đổi hoặc đã quá 10 phút), giữ 7 ngày.
-fn record_into(h: &mut History, devs: &[BtDevice], now: u64, path: Option<&Path>) {
+/// Trả về true nếu lịch sử có thay đổi (chỉ ghi file khi cần).
+fn record_into(h: &mut History, devs: &[BtDevice], now: u64, path: Option<&Path>) -> bool {
     let cutoff = now.saturating_sub(RETAIN_MS);
+    let mut dirty = false;
     for d in devs {
         let Some(pct) = d.battery.filter(|b| *b <= 100) else { continue };
         if d.addr.is_empty() {
             continue;
         }
-        let r = h.devices.entry(d.addr.clone()).or_default();
-        if !d.name.is_empty() {
+        let r = h.devices.entry(d.addr.to_ascii_lowercase()).or_default();
+        if !d.name.is_empty() && r.name != d.name {
             r.name = d.name.clone();
+            dirty = true;
         }
         let last = r.samples.last();
         let need = match last {
@@ -235,18 +238,41 @@ fn record_into(h: &mut History, devs: &[BtDevice], now: u64, path: Option<&Path>
         };
         if need {
             r.samples.push(Sample { t: now, pct });
+            dirty = true;
         }
+        let before = r.samples.len();
         r.samples.retain(|s| s.t >= cutoff);
         if r.samples.len() > MAX_SAMPLES {
             let cut = r.samples.len() - MAX_SAMPLES;
             r.samples.drain(..cut);
         }
+        if r.samples.len() != before {
+            dirty = true;
+        }
     }
-    // dọn thiết bị không còn mẫu nào trong 7 ngày
-    h.devices.retain(|_, r| r.samples.iter().any(|s| s.t >= cutoff) || !r.samples.is_empty());
-    if let Some(p) = path {
-        save_file(p, h);
+    // cắt mẫu quá 7 ngày của mọi thiết bị (kể cả thiết bị không cắm lúc này) rồi bỏ thiết bị rỗng
+    for r in h.devices.values_mut() {
+        let before = r.samples.len();
+        r.samples.retain(|s| s.t >= cutoff);
+        if r.samples.len() > MAX_SAMPLES {
+            let cut = r.samples.len() - MAX_SAMPLES;
+            r.samples.drain(..cut);
+        }
+        if r.samples.len() != before {
+            dirty = true;
+        }
     }
+    let devices_before = h.devices.len();
+    h.devices.retain(|_, r| !r.samples.is_empty());
+    if h.devices.len() != devices_before {
+        dirty = true;
+    }
+    if dirty {
+        if let Some(p) = path {
+            save_file(p, h);
+        }
+    }
+    dirty
 }
 
 /// Đọc lại các thiết bị Bluetooth, ghi snapshot pin vào lịch sử và trả danh sách hiện tại.

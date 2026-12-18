@@ -26,6 +26,22 @@ pub struct Drive {
     pub policy: Option<u32>,
 }
 
+impl Drive {
+    /// ổ lưu trữ ngoài / rời được (USB, thẻ SD/MMC…) — đối tượng cắm/rút trong tab Thiết bị
+    pub fn removable(&self) -> bool {
+        !self.system
+            && (self.usb
+                || self.bus.eq_ignore_ascii_case("USB")
+                || self.bus.eq_ignore_ascii_case("SD")
+                || self.bus.eq_ignore_ascii_case("MMC"))
+    }
+}
+
+/// Các ổ lưu trữ ngoài đang cắm (USB / thẻ nhớ), giữ nguyên thứ tự chữ cái ổ.
+pub fn storage(list: &[Drive]) -> Vec<Drive> {
+    list.iter().filter(|d| d.removable()).cloned().collect()
+}
+
 fn bus_text(b: u32) -> &'static str {
     match b {
         1 => "SCSI",

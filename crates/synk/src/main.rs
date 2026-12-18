@@ -67,10 +67,14 @@ impl Global for TrayHold {}
 
 fn handle(m: Msg, cx: &mut App) {
     match m {
-        Msg::Core(sink::Event::Metrics(m)) => cx.global_mut::<model::Model>().ingest(&m),
+        Msg::Core(sink::Event::Metrics(m)) => {
+            cx.global_mut::<model::Model>().ingest(&m);
+            thietbi::on_drives(cx, &m.drives);
+        }
         Msg::Core(sink::Event::Eject(s)) => cx.global_mut::<model::Model>().apply_eject(&s),
         Msg::Core(sink::Event::FontMay) => fontmay::on_event(cx),
         Msg::Core(sink::Event::Bluetooth(devs)) => thietbi::on_bluetooth(cx, devs),
+        Msg::Core(sink::Event::DeviceChange) => thietbi::on_device_change(cx),
         Msg::Core(e) => caidat::on_core(cx, &e),
         Msg::Info(i) => cx.global_mut::<model::Model>().set_info(&i),
         Msg::Click { pt, t } => khay::toggle(cx, Some(pt), t),
@@ -214,6 +218,7 @@ fn main() {
         });
         metrics::spawn();
         synk_core::bluetooth::spawn_watch(20);
+        synk_core::devwatch::spawn();
         {
             let txr = tx.clone();
             std::thread::spawn(move || {

@@ -10,6 +10,7 @@ pub mod blockers;
 pub mod closeapp;
 pub mod cpuinfo;
 pub mod devices;
+pub mod devwatch;
 pub mod drive_stats;
 pub mod drives;
 

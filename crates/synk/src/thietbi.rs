@@ -52,14 +52,190 @@ pub struct Tb {
     bt: Vec<synk_core::bluetooth::BtDevice>,
     /// 1.0.27: địa chỉ thiết bị Bluetooth đang xem (None = xem thiết bị USB)
     bt_sel: Option<String>,
+    /// 1.0.32: ổ lưu trữ ngoài đang cắm (đọc lại khi có sự kiện cắm/rút)
+    drives: Vec<synk_core::drives::Drive>,
+    /// ổ lưu trữ đang xem (None = xem thiết bị USB / Bluetooth)
+    drv_sel: Option<char>,
+    /// đang gom thông báo cắm/rút dồn dập rồi mới đọc lại
+    dev_debounce: bool,
+    /// đã đọc thiết bị lần đầu (để không báo "đã nhận" cho danh sách sẵn có lúc mở app)
+    loaded: bool,
 }
 impl Global for Tb {}
 
 /// Tạo sẵn trạng thái rỗng lúc khởi động — khay / Trang chủ đọc `Tb` trước khi tab Thiết bị từng mở (từng sập vì panic "no state of type Tb").
 pub fn on_bluetooth(cx: &mut App, devs: Vec<synk_core::bluetooth::BtDevice>) {
-    if cx.try_global::<Tb>().is_some() {
-        cx.global_mut::<Tb>().bt = devs;
+    if cx.try_global::<Tb>().is_none() {
+        return;
+    }
+    let tb = cx.global_mut::<Tb>();
+    let old: Vec<(String, String)> = tb.bt.iter().map(|d| (d.addr.clone(), d.name.clone())).collect();
+    tb.bt = devs;
+    if tb.loaded {
+        reconcile_sel(tb);
+        if let Some(m) = bt_change_msg(&old, &tb.bt) {
+            tb.msg = m;
+        }
+    }
+    redraw(cx);
+}
+
+/// Sổ lưu trữ từ `metrics` (0,5 s/lần): cập nhật ngay danh sách ổ khi cắm/rút, kể cả khi
+/// thông báo thiết bị của Windows đến chậm hoặc không có.
+pub fn on_drives(cx: &mut App, drives: &[synk_core::drives::Drive]) {
+    if cx.try_global::<Tb>().is_none() {
+        return;
+    }
+    let changed = {
+        let tb = cx.global_mut::<Tb>();
+        let before = drive_sig(&tb.drives);
+        let msg = set_drives(tb, drives.to_vec());
+        let changed = drive_sig(&tb.drives) != before || msg.is_some();
+        if let Some(m) = msg {
+            tb.msg = m;
+        }
+        changed
+    };
+    if changed {
         redraw(cx);
+    }
+}
+
+/// Windows báo thiết bị/ổ vừa cắm hoặc rút (từ `devwatch`, tương đương WM_DEVICECHANGE):
+/// gom các thông báo dồn dập trong ~250 ms rồi đọc lại toàn bộ danh sách.
+pub fn on_device_change(cx: &mut App) {
+    if cx.try_global::<Tb>().is_none() {
+        return;
+    }
+    {
+        let tb = cx.global_mut::<Tb>();
+        if tb.dev_debounce {
+            return;
+        }
+        tb.dev_debounce = true;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+        cx.update(|cx| {
+            if cx.try_global::<Tb>().is_some() {
+                cx.global_mut::<Tb>().dev_debounce = false;
+                refresh(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn bt_change_msg(old: &[(String, String)], new: &[synk_core::bluetooth::BtDevice]) -> Option<String> {
+    let new_v: Vec<(String, String)> = new.iter().map(|d| (d.addr.clone(), d.name.clone())).collect();
+    if let Some((_, name)) = new_v.iter().find(|(a, _)| !old.iter().any(|(oa, _)| oa == a)) {
+        return Some(format!("Đã kết nối Bluetooth: {name}"));
+    }
+    old.iter().find(|(a, _)| !new_v.iter().any(|(na, _)| na == a)).map(|(_, name)| format!("Đã ngắt Bluetooth: {name}"))
+}
+
+fn drive_name(d: &synk_core::drives::Drive) -> String {
+    let label = d.label.trim();
+    if !label.is_empty() {
+        return label.to_string();
+    }
+    let product = d.product.trim();
+    if !product.is_empty() {
+        return product.to_string();
+    }
+    "Ổ USB".into()
+}
+
+fn drive_sig(list: &[synk_core::drives::Drive]) -> Vec<(char, String, u64, Option<u32>)> {
+    synk_core::drives::storage(list).into_iter().map(|d| (d.letter, drive_name(&d), d.total, d.policy)).collect()
+}
+
+fn gb_text(b: u64) -> String {
+    let gb = b as f64 / (1024. * 1024. * 1024.);
+    if b >= 1_000_000_000 {
+        if gb >= 100. {
+            format!("{gb:.0} GB")
+        } else {
+            format!("{gb:.1} GB").replace('.', ",")
+        }
+    } else if b >= 1_000_000 {
+        format!("{:.0} MB", b as f64 / (1024. * 1024.))
+    } else {
+        format!("{} KB", b / 1024)
+    }
+}
+
+fn drive_status(d: &synk_core::drives::Drive) -> String {
+    if d.total > 0 {
+        format!("còn {}", gb_text(d.free))
+    } else {
+        "đã kết nối".into()
+    }
+}
+
+/// Đổi danh sách ổ lưu trữ; trả thông báo cắm/rút nếu danh sách chữ cái ổ đổi.
+fn set_drives(tb: &mut Tb, drives: Vec<synk_core::drives::Drive>) -> Option<String> {
+    let old = synk_core::drives::storage(&tb.drives);
+    let new = synk_core::drives::storage(&drives);
+    let old_l: Vec<char> = old.iter().map(|d| d.letter).collect();
+    let new_l: Vec<char> = new.iter().map(|d| d.letter).collect();
+    tb.drives = drives;
+    if old_l == new_l {
+        return None;
+    }
+    if !tb.loaded {
+        return None;
+    }
+    reconcile_sel(tb);
+    if let Some(d) = new.iter().find(|d| !old_l.contains(&d.letter)) {
+        Some(format!("Đã nhận ổ {}: {} · đã kết nối", d.letter, drive_name(d)))
+    } else {
+        old_l.iter().find(|l| !new_l.contains(l)).map(|l| format!("Đã rút ổ {l}:"))
+    }
+}
+
+fn device_change_msg(old_rows: &[(String, String)], new_rows: &[(String, String)], old_bt: &[(String, String)], new_bt: &[synk_core::bluetooth::BtDevice]) -> Option<String> {
+    if let Some((_, name)) = new_rows.iter().find(|(id, _)| !old_rows.iter().any(|(oid, _)| oid == id)) {
+        return Some(format!("Đã kết nối thiết bị: {name}"));
+    }
+    if let Some((_, name)) = old_rows.iter().find(|(id, _)| !new_rows.iter().any(|(nid, _)| nid == id)) {
+        return Some(format!("Đã ngắt thiết bị: {name}"));
+    }
+    bt_change_msg(old_bt, new_bt)
+}
+
+/// Giữ lựa chọn hợp lệ sau khi danh sách đổi: thiết bị đang xem còn cắm thì giữ nguyên;
+/// mất thì bỏ chọn rồi rơi về thiết bị còn cắm đầu tiên (USB → Bluetooth → ổ lưu trữ).
+fn reconcile_sel(tb: &mut Tb) {
+    let usb_ids: Vec<&'static str> = rows(tb).into_iter().map(|r| r.id).collect();
+    let storage = synk_core::drives::storage(&tb.drives);
+    if let Some(a) = &tb.bt_sel {
+        if !tb.bt.iter().any(|d| &d.addr == a) {
+            tb.bt_sel = None;
+        }
+    }
+    if let Some(l) = tb.drv_sel {
+        if !storage.iter().any(|d| d.letter == l) {
+            tb.drv_sel = None;
+        }
+    }
+    if !tb.sel.is_empty() && !usb_ids.contains(&tb.sel.as_str()) {
+        tb.sel.clear();
+    }
+    if tb.bt_sel.is_some() {
+        tb.sel.clear();
+        tb.drv_sel = None;
+    } else if tb.drv_sel.is_some() {
+        tb.sel.clear();
+    }
+    if tb.bt_sel.is_none() && tb.drv_sel.is_none() && tb.sel.is_empty() {
+        if let Some(r) = rows(tb).first() {
+            tb.sel = r.id.to_string();
+        } else if let Some(d) = tb.bt.first() {
+            tb.bt_sel = Some(d.addr.clone());
+        } else if let Some(d) = storage.first() {
+            tb.drv_sel = Some(d.letter);
+        }
     }
 }
 
@@ -169,6 +345,7 @@ struct Snapshot {
     tp35_plain: bool,
     audio: Vec<(String, Vec<audio::Endpoint>)>,
     bt: Vec<synk_core::bluetooth::BtDevice>,
+    drives: Vec<synk_core::drives::Drive>,
 }
 
 fn read_all() -> Snapshot {
@@ -185,10 +362,14 @@ fn read_all() -> Snapshot {
         tp35_plain,
         audio: devs.iter().filter(|d| !d.audio.is_empty()).map(|d| (d.name.clone(), d.audio.clone())).collect(),
         bt: synk_core::bluetooth::sample(),
+        drives: synk_core::drives::list(),
     }
 }
 
-fn apply(s: Snapshot, tb: &mut Tb) {
+fn apply(s: Snapshot, tb: &mut Tb) -> Option<String> {
+    let old_rows: Vec<(String, String)> = rows(tb).into_iter().map(|r| (r.id.to_string(), r.name)).collect();
+    let old_bt: Vec<(String, String)> = tb.bt.iter().map(|d| (d.addr.clone(), d.name.clone())).collect();
+    let was_loaded = tb.loaded;
     tb.logi = s.logi;
     tb.bt = s.bt;
     // cờ dev: SYNK_GIA_MX=1 → giả chuột MX (chụp trang MX trên máy không cắm chuột)
@@ -252,12 +433,19 @@ fn apply(s: Snapshot, tb: &mut Tb) {
             tb.mx_seeded = true;
         }
     }
+    let mut msg = set_drives(tb, s.drives);
+    if msg.is_none() && was_loaded {
+        msg = device_change_msg(&old_rows, &rows(tb).into_iter().map(|r| (r.id.to_string(), r.name)).collect::<Vec<_>>(), &old_bt, &tb.bt);
+    }
+    tb.loaded = true;
+    reconcile_sel(tb);
+    msg
 }
 
 pub fn refresh(cx: &mut App) {
     run(cx, "Đang đọc thiết bị", read_all, |s, tb| {
-        apply(s, tb);
-        tb.msg = "Đã đọc lại".into();
+        let msg = apply(s, tb);
+        tb.msg = msg.unwrap_or_else(|| "Đã đọc lại".into());
     });
 }
 
@@ -658,6 +846,13 @@ fn set_vol_pct(cx: &mut App, id: String, pct: i32, what: String) {
 /// Thiết bị đang mở có hình động (đèn Seiren, đèn nháy / đồng hồ mic TP35) → cửa sổ chính vẽ lại dày hơn.
 pub fn wants_anim(cx: &App) -> bool {
     let Some(tb) = cx.try_global::<Tb>() else { return false };
+    // đang xem Bluetooth / ổ lưu trữ thì không phải trang động của thiết bị USB
+    if tb.bt_sel.as_ref().is_some_and(|a| tb.bt.iter().any(|d| &d.addr == a)) {
+        return false;
+    }
+    if tb.drv_sel.is_some_and(|l| synk_core::drives::storage(&tb.drives).iter().any(|d| d.letter == l)) {
+        return false;
+    }
     let rows = rows(tb);
     let cur = rows.iter().find(|r| r.id == tb.sel).or(rows.first()).map(|r| r.id);
     matches!(cur, Some("seiren")) || (cur == Some("tp35") && tb.dac.is_some())
@@ -714,14 +909,18 @@ pub fn pick_dev(cx: &mut App, id: &str) {
         if let Some(addr) = id.strip_prefix("bt:") {
             tb.bt_sel = Some(addr.to_string());
             tb.sel.clear();
+            tb.drv_sel = None;
+            reconcile_sel(tb);
             return;
         }
         tb.bt_sel = None;
+        tb.drv_sel = None;
         tb.sel = id;
         tb.mau.ui.sec = 0;
         tb.mau.ui.mx_open = None;
         tb.mau.ui.mx_adding = false;
         tb.mau.ui.scroll.set_offset(point(px(0.), px(0.)));
+        reconcile_sel(tb);
     });
 }
 
@@ -730,13 +929,26 @@ pub fn pane(cx: &App) -> Div {
     let p = &theme(cx).css;
     let tb = cx.global::<Tb>();
     let rows = rows(tb);
-    let cur: Option<&'static str> = rows.iter().find(|r| r.id == tb.sel).or(rows.first()).map(|r| r.id);
-    let bt_cur: Option<synk_core::bluetooth::BtDevice> = tb
+    let storage = synk_core::drives::storage(&tb.drives);
+    let mut cur: Option<&'static str> = rows.iter().find(|r| r.id == tb.sel).map(|r| r.id);
+    let mut bt_cur: Option<synk_core::bluetooth::BtDevice> = tb
         .bt_sel
         .as_ref()
         .and_then(|a| tb.bt.iter().find(|d| &d.addr == a))
-        .cloned()
-        .or_else(|| if rows.is_empty() { tb.bt.first().cloned() } else { None });
+        .cloned();
+    let mut drv_cur: Option<synk_core::drives::Drive> = tb
+        .drv_sel
+        .and_then(|l| storage.iter().find(|d| d.letter == l).cloned());
+    // trạng thái chưa kịp đối chiếu (lần vẽ đầu): vẫn chọn đúng một thiết bị đang cắm
+    if cur.is_none() && bt_cur.is_none() && drv_cur.is_none() {
+        cur = rows.first().map(|r| r.id);
+        if cur.is_none() {
+            bt_cur = tb.bt.first().cloned();
+        }
+        if cur.is_none() && bt_cur.is_none() {
+            drv_cur = storage.first().cloned();
+        }
+    }
 
     // ===== cột thiết bị =====
     let err = tb.msg.starts_with('✗');
@@ -775,7 +987,7 @@ pub fn pane(cx: &App) -> Div {
                 ),
         );
     for (i, r) in rows.iter().enumerate() {
-        let on = Some(r.id) == cur && bt_cur.is_none();
+        let on = Some(r.id) == cur && bt_cur.is_none() && drv_cur.is_none();
         let id = r.id;
         col = col.child(
             div()
@@ -814,7 +1026,7 @@ pub fn pane(cx: &App) -> Div {
                 .on_click(move |_, _, cx| pick_dev(cx, id)),
         );
     }
-    if rows.is_empty() {
+    if rows.is_empty() && tb.bt.is_empty() && storage.is_empty() {
         col = col.child(
             div()
                 .flex()
@@ -889,6 +1101,74 @@ pub fn pane(cx: &App) -> Div {
                         upd(cx, |tb| {
                             tb.bt_sel = Some(a);
                             tb.sel.clear();
+                            tb.drv_sel = None;
+                        });
+                    }),
+            );
+        }
+    }
+    // 1.0.32: ổ lưu trữ ngoài đang cắm (USB / thẻ nhớ) — tự cập nhật khi cắm/rút
+    if !storage.is_empty() {
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .mt(px(6.))
+                .px(px(4.))
+                .pb(px(2.))
+                .child(synk_ui::icons::layered("drive", 13., 13., &[("c0", p.t3), ("c1", p.ok)]))
+                .child(bold(t("Ổ lưu trữ", 10.5, p.t3))),
+        );
+        for (i, d) in storage.iter().enumerate() {
+            let on = drv_cur.as_ref().is_some_and(|x| x.letter == d.letter);
+            let letter = d.letter;
+            col = col.child(
+                div()
+                    .id(("tb-drv", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .p(px(7.))
+                    .rounded(px(11.))
+                    .border_1()
+                    .border_color(if on { alpha(p.ok, 0.55) } else { gpui_kit::transparent_black().into() })
+                    .bg(if on { p.s1 } else { gpui_kit::transparent_black().into() })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.s1))
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex_none()
+                            .rounded(px(9.))
+                            .bg(p.s3)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(synk_ui::icons::layered("drive", 18., 18., &[("c0", p.t2), ("c1", p.ok)])),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(bold(t(drive_name(d), 11., p.t1)).overflow_hidden().whitespace_nowrap().text_ellipsis())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(mono(format!("{}:", d.letter), 10., p.t3))
+                                    .child(mono(drive_status(d), 10., p.t3)),
+                            ),
+                    )
+                    .on_click(move |_, _, cx| {
+                        upd(cx, |tb| {
+                            tb.drv_sel = Some(letter);
+                            tb.sel.clear();
+                            tb.bt_sel = None;
                         });
                     }),
             );
@@ -909,9 +1189,11 @@ pub fn pane(cx: &App) -> Div {
     // ===== nội dung =====
     let main = if let Some(bt) = &bt_cur {
         bt_page(cx, bt)
+    } else if let Some(d) = &drv_cur {
+        drive_page(cx, d)
     } else {
         match cur {
-            None => div().flex_1().min_w_0().flex().flex_col().items_center().gap(px(8.)).pt(px(70.)).child(lin("mouse", 26., p.t3)).child(bold(t(if tb.busy { "Đang quét thiết bị…" } else { "Chưa thấy thiết bị nào S.ynk hỗ trợ" }, 13., p.t1))).child(t("Đang hỗ trợ: Logitech MX Master 3 · Razer Viper V3 Pro · Razer Seiren V3 Chroma · EPZ TP35 Pro · thiết bị Bluetooth", 11., p.t3)),
+            None => div().flex_1().min_w_0().flex().flex_col().items_center().gap(px(8.)).pt(px(70.)).child(lin("mouse", 26., p.t3)).child(bold(t(if tb.busy { "Đang quét thiết bị…" } else { "Chưa thấy thiết bị nào S.ynk hỗ trợ" }, 13., p.t1))).child(t("Đang hỗ trợ: Logitech MX Master 3 · Razer Viper V3 Pro · Razer Seiren V3 Chroma · EPZ TP35 Pro · thiết bị Bluetooth · ổ lưu trữ USB", 11., p.t3)),
             Some(id) => dev_main(cx, id),
         }
     };
@@ -1012,10 +1294,81 @@ fn bt_page(cx: &App, d: &synk_core::bluetooth::BtDevice) -> Div {
                     .child(mono(format!("{} mẫu · {} mới nhất · {} → {}", hist.len(), ago(last.t), min, max), 10.5, p.t3)),
             )
             .child(inner(cx).px(px(10.)).py(px(8.)).child(hline))
-            .child(hint(cx, "info", format!("Cập nhật mỗi 20 giây khi thiết bị kết nối; lịch sử lưu 7 ngày trong bt-battery.json (mẫu mới mỗi 10 phút hoặc khi pin đổi). Lần đo cuối: {}.", ago(last.t)), false));
+            .child(hint(cx, "info", format!("Danh sách tự cập nhật khi thiết bị kết nối / ngắt; pin đọc lại mỗi 20 giây. Lịch sử lưu 7 ngày trong bt-battery.json (mẫu mới mỗi 10 phút hoặc khi pin đổi). Lần đo cuối: {}.", ago(last.t)), false));
     } else {
         c = c.child(hint(cx, "info", "Chưa có lịch sử pin — bật Bluetooth và kết nối thiết bị, S.ynk sẽ tự ghi mỗi 20 giây.", false));
     }
+    div().flex_1().min_w_0().flex().flex_col().gap(px(10.)).child(c)
+}
+
+/// 1.0.32: trang chi tiết một ổ lưu trữ ngoài (trạng thái kết nối, dung lượng, chính sách tháo).
+fn drive_page(cx: &App, d: &synk_core::drives::Drive) -> Div {
+    let p = &theme(cx).css;
+    let name = drive_name(d);
+    let mut c = card(cx);
+    c = c.child(dh(
+        cx,
+        "stack",
+        &name,
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(lab(cx, format!("Ổ lưu trữ · {}:", d.letter)))
+                .into_any_element(),
+        ),
+    ));
+    let used = d.total.saturating_sub(d.free);
+    let pct = if d.total > 0 { (used as f32 / d.total as f32).clamp(0., 1.) } else { 0. };
+    let mut b = inner(cx).flex().items_center().gap(px(14.)).px(px(14.)).py(px(12.)).mb(px(12.));
+    b = b.child(
+        div()
+            .flex_none()
+            .size(px(46.))
+            .rounded(px(12.))
+            .bg(p.s3)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(synk_ui::icons::layered("drive", 24., 24., &[("c0", p.t2), ("c1", p.ok)])),
+    );
+    b = b.child(
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(t("Đã kết nối", 12., p.ok).font_weight(FontWeight::MEDIUM))
+            .child(mono(format!("còn {} / {}", gb_text(d.free), gb_text(d.total)), 12., p.t1))
+            .child(
+                div()
+                    .h(px(5.))
+                    .w_full()
+                    .rounded(px(3.))
+                    .bg(p.line2)
+                    .child(div().h_full().w(relative(pct)).rounded(px(3.)).bg(if pct > 0.9 { p.warn } else { p.ok })),
+            ),
+    );
+    c = c.child(b);
+    let vendor_model = format!("{} {}", d.vendor.trim(), d.product.trim()).trim().to_string();
+    let info_rows = [
+        ("Ổ", format!("{}:", d.letter)),
+        ("Tên", name.clone()),
+        ("Nhãn", if d.label.trim().is_empty() { "—".into() } else { d.label.trim().to_string() }),
+        ("Model", if vendor_model.is_empty() { "—".into() } else { vendor_model }),
+        ("Hệ tệp", if d.fs.is_empty() { "—".into() } else { d.fs.clone() }),
+        ("Bus", if d.bus.is_empty() { "—".into() } else { d.bus.clone() }),
+        ("Serial", if d.serial.trim().is_empty() { "—".into() } else { d.serial.trim().to_string() }),
+        ("Chính sách tháo", d.policy.map(|x| synk_core::devices::policy_text(x).to_string()).unwrap_or_else(|| "—".into())),
+    ];
+    let mut info = inner(cx).px(px(14.)).py(px(10.)).flex().flex_col();
+    for (i, (k, v)) in info_rows.into_iter().enumerate() {
+        info = info.child(ui::kr(cx, i == 0).child(lab(cx, k)).child(mono(v, 11.5, p.t1)));
+    }
+    c = c.child(info);
+    c = c.child(hint(cx, "info", "Tự cập nhật khi cắm / rút ổ. Dùng thao tác tháo an toàn ở Trang chủ trước khi rút ổ.", false));
     div().flex_1().min_w_0().flex().flex_col().gap(px(10.)).child(c)
 }
 

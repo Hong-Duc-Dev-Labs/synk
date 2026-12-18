@@ -26,6 +26,8 @@ pub enum Event {
     CapHistory,
     /// pin thiết bị Bluetooth đang kết nối (đã ghi lịch sử)
     Bluetooth(Vec<bluetooth::BtDevice>),
+    /// có thiết bị / ổ lưu trữ vừa cắm hoặc rút → giao diện đọc lại danh sách
+    DeviceChange,
 }
 
 impl Event {
@@ -40,6 +42,7 @@ impl Event {
             Event::MediaProg(_) => "media-prog",
             Event::CapHistory => "cap-history",
             Event::Bluetooth(_) => "bluetooth",
+            Event::DeviceChange => "device-change",
         }
     }
 }
