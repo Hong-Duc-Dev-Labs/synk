@@ -203,6 +203,34 @@ pub fn metrics_history() -> Vec<Metrics> {
     HIST.lock().unwrap().iter().cloned().collect()
 }
 
+/// Bản rút gọn của nhịp mới nhất (không cấp phát) cho luồng lịch sử tài nguyên.
+#[derive(Clone, Copy, Default)]
+pub struct Live {
+    pub cpu: f32,
+    pub ram_used: u64,
+    pub disk_write: f64,
+    pub disk_read: f64,
+    pub disk_busy: Option<f32>,
+    pub net_down: f64,
+    pub net_up: f64,
+    pub gpu: Option<f32>,
+    pub gpu_temp: Option<f32>,
+    pub cpu_temp: Option<f32>,
+}
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+
+/// Nhịp gần nhất đã đo; `None` trước nhịp đầu tiên.
+pub fn live() -> Option<Live> {
+    *LIVE.lock().unwrap()
+}
+
+static THREADS: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+
+/// % từng luồng CPU ở nhịp gần nhất (cho trang Phần cứng).
+pub fn threads() -> Vec<f32> {
+    THREADS.lock().unwrap().clone()
+}
+
 pub fn spawn() {
     std::thread::Builder::new()
         .name("synk-metrics".into())
@@ -381,6 +409,19 @@ fn run() {
             }
             h.push_back(metrics.clone());
         }
+        *THREADS.lock().unwrap() = metrics.threads.clone();
+        *LIVE.lock().unwrap() = Some(Live {
+            cpu: metrics.cpu,
+            ram_used: metrics.ram_used,
+            disk_write: metrics.write,
+            disk_read: metrics.read,
+            disk_busy: metrics.busy.map(|b| b as f32),
+            net_down: metrics.net_down,
+            net_up: metrics.net_up,
+            gpu: metrics.gpu.as_ref().map(|g| g.util as f32),
+            gpu_temp: metrics.gpu.as_ref().and_then(|g| g.temp).map(|t| t as f32),
+            cpu_temp: metrics.cpu_temp,
+        });
         crate::sink::emit(crate::sink::Event::Metrics(metrics));
     }
 }
