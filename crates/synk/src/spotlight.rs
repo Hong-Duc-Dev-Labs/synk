@@ -4,12 +4,15 @@
 //! Gõ để lọc tức thì (máy tính · hành động S.ynk · app Start Menu · đường dẫn/URL · tìm web dự phòng);
 //! ↑↓ chọn, Enter mở, Esc hoặc mất focus thì đóng. Lõi tìm kiếm nằm ở `synk_core::spotlight`.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
+use synk_core::spotlight::icons as spot_icons;
+use synk_core::spotlight::prefs::{self as spot_prefs, UserPrefs};
 use synk_core::spotlight::widgets::{self as wcore, SpotWidgetsCfg, WidgetData};
-use synk_core::spotlight::{self as core, Hit, HitKind};
+use synk_core::spotlight::{self as core, Hit, HitKind, RowAction};
 use synk_ui::icons::{icon, lin};
 use synk_ui::theme::{theme, FONT_MONO, FONT_UI};
 
@@ -20,6 +23,8 @@ const H: f32 = 520.;
 const R: f32 = 18.;
 /// Ân hạn ngay sau khi mở: Windows hay báo mất focus giả 1 nhịp.
 const GRACE: Duration = Duration::from_millis(180);
+/// Giới hạn ảnh icon giữ trong bộ nhớ (48×48×4 ≈ 9 KB mỗi cái).
+const ICON_MEM_MAX: usize = 128;
 
 #[derive(Default)]
 pub struct Spot {
@@ -193,6 +198,52 @@ fn open_tab(cx: &mut App, tab: &'static str) {
 
 // ---------------------------------------------------------------- cửa sổ
 
+/// Menu hành động đang mở cho dòng đang chọn.
+struct MenuState {
+    /// khoá mục (loại:payload) mà menu gắn với
+    hit_key: String,
+    items: Vec<core::MenuItem>,
+    sel: usize,
+    alias_edit: bool,
+    alias_buf: String,
+}
+
+/// Tooltip nhỏ kiểu tối (giống lớp phủ chụp).
+struct Tip(SharedString);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(0x1c1c1e))
+            .border_1()
+            .border_color(rgba(0xffffff2e))
+            .text_size(px(11.))
+            .line_height(px(16.))
+            .text_color(rgb(0xf2f2f5))
+            .whitespace_nowrap()
+            .child(self.0.clone())
+    }
+}
+
+fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let t: SharedString = text.into();
+    move |_, cx| AnyView::from(cx.new(|_| Tip(t.clone())))
+}
+
+/// Giải mã PNG icon (RGBA) → `RenderImage` BGRA dựng sẵn (vẽ ngay, không nháy).
+fn decode_icon_png(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let rgba = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut bgra = rgba.into_raw();
+    for p in bgra.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    let buf = image::RgbaImage::from_raw(w, h, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
 struct SpotWin {
     /// chuỗi phím thô (dùng cho máy tính, đường dẫn, URL, tiền tố `=`/`?`, tìm web và chấm điểm app)
     raw: String,
@@ -205,6 +256,12 @@ struct SpotWin {
     shown_at: Instant,
     scroll: ScrollHandle,
     apps: Arc<Vec<core::AppEntry>>,
+    prefs: UserPrefs,
+    /// icon app thật theo khoá cache (chỉ giữ trong bộ nhớ có giới hạn)
+    icons: HashMap<String, Arc<RenderImage>>,
+    icon_pending: HashSet<String>,
+    icon_miss: HashSet<String>,
+    menu: Option<MenuState>,
     wcfg: SpotWidgetsCfg,
     wdata: WidgetData,
     /// yêu cầu thu thập widget ngay (vừa xoá hết truy vấn), gộp vào tick để không thu thập chồng nhau
@@ -224,6 +281,7 @@ impl SpotWin {
         let raw = std::env::var("SYNK_SPOT_Q").unwrap_or_default();
         let telex = core::telex_enabled();
         let query = if telex { synk_core::telex::typed_from_raw(&raw) } else { raw.clone() };
+        let prefs = spot_prefs::load_prefs();
         let wcfg = SpotWidgetsCfg::load();
         wcore::set_active(true);
         let wdata = if raw.is_empty() && WidgetData::any_enabled(&wcfg) { wcore::collect_fast(&wcfg) } else { WidgetData::default() };
@@ -237,6 +295,11 @@ impl SpotWin {
             shown_at: Instant::now(),
             scroll: ScrollHandle::new(),
             apps,
+            prefs,
+            icons: HashMap::new(),
+            icon_pending: HashSet::new(),
+            icon_miss: HashSet::new(),
+            menu: None,
             wcfg,
             wdata,
             pending_widgets: false,
@@ -244,7 +307,7 @@ impl SpotWin {
             _subs: Vec::new(),
             _tasks: Vec::new(),
         };
-        this.recompute();
+        this.recompute(cx);
         // số liệu widget sống ~1 s/lần, chỉ thu thập khi ô tìm kiếm trống + hàng widget bật; task bị huỷ khi đóng
         let tick = cx.spawn_in(window, async move |this, cx| {
             let mut last_collect: Option<Instant> = None;
@@ -257,7 +320,7 @@ impl SpotWin {
                         let fresh = core::apps();
                         if !Arc::ptr_eq(&t.apps, &fresh) {
                             t.apps = fresh;
-                            t.reload_apps_keep_selection();
+                            t.reload_apps_keep_selection(cx);
                             cx.notify();
                         }
                         if t.raw.is_empty() && WidgetData::any_enabled(&t.wcfg) {
@@ -315,21 +378,83 @@ impl SpotWin {
     fn fill_hits(&mut self, keep_selection: bool) {
         let prev = if keep_selection { self.hits.get(self.selected).map(|h| (h.kind, h.payload.clone())) } else { None };
         let path = core::path_hit(&self.raw);
-        self.hits = core::search_with_telex(&self.raw, &self.query, &self.apps, path);
+        let now = spot_prefs::now_secs();
+        self.hits = core::search_with_prefs(&self.raw, &self.query, &self.apps, path, &self.prefs, now);
         self.selected = prev.and_then(|(k, p)| self.hits.iter().position(|h| h.kind == k && h.payload == p)).unwrap_or(0);
+        // menu gắn với một dòng cụ thể — dòng biến mất/đổi thì đóng menu
+        if let Some(m) = &self.menu {
+            let still = self
+                .hits
+                .get(self.selected)
+                .is_some_and(|h| spot_prefs::entry_key(h.kind, &h.payload) == m.hit_key);
+            if !still {
+                self.menu = None;
+            }
+        }
     }
 
-    fn recompute(&mut self) {
+    /// Xếp hàng trích icon app thật ở luồng nền cho các kết quả đang hiện (không chặn UI).
+    fn request_icons(&mut self, cx: &mut Context<Self>) {
+        let mut req: Vec<(String, String)> = Vec::new();
+        for h in &self.hits {
+            if h.kind != HitKind::App {
+                continue;
+            }
+            let key = spot_icons::icon_key(&h.payload);
+            if self.icons.contains_key(&key) || self.icon_miss.contains(&key) || self.icon_pending.contains(&key) {
+                continue;
+            }
+            self.icon_pending.insert(key.clone());
+            req.push((h.payload.clone(), key));
+        }
+        for (target, key) in req {
+            cx.spawn(async move |this, cx| {
+                let bytes = cx.background_spawn(async move { spot_icons::load_or_extract_png(&target) }).await;
+                let _ = this.update(cx, |t, cx| {
+                    t.icon_pending.remove(&key);
+                    match bytes.as_deref().and_then(decode_icon_png) {
+                        Some(img) => {
+                            if t.icons.len() >= ICON_MEM_MAX {
+                                if let Some(old) = t.icons.keys().next().cloned() {
+                                    t.icons.remove(&old);
+                                }
+                            }
+                            t.icons.insert(key, img);
+                            cx.notify();
+                        }
+                        None => {
+                            t.icon_miss.insert(key);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn recompute(&mut self, cx: &mut Context<Self>) {
         // đọc lại ảnh chụp mới nhất (rẻ: chỉ clone Arc) để thấy kết quả quét nền AppsFolder
         let fresh = core::apps();
         if !Arc::ptr_eq(&self.apps, &fresh) {
             self.apps = fresh;
         }
         self.fill_hits(false);
+        self.request_icons(cx);
     }
 
-    fn reload_apps_keep_selection(&mut self) {
+    fn reload_apps_keep_selection(&mut self, cx: &mut Context<Self>) {
         self.fill_hits(true);
+        self.request_icons(cx);
+    }
+
+    fn clear_query(&mut self, cx: &mut Context<Self>) {
+        self.raw.clear();
+        self.query.clear();
+        self.menu = None;
+        self.pending_widgets = true;
+        self.recompute(cx);
+        self.scroll.scroll_to_item(0);
+        cx.notify();
     }
 
     fn move_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -342,8 +467,14 @@ impl SpotWin {
         cx.notify();
     }
 
-    fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hit) = self.hits.get(self.selected).cloned() else { return };
+    fn record_use(&mut self, hit: &Hit) {
+        let now = spot_prefs::now_secs();
+        if self.prefs.record_use(hit.kind, &hit.payload, now) {
+            spot_prefs::save_prefs(&self.prefs);
+        }
+    }
+
+    fn run_hit(hit: Hit, window: &mut Window, cx: &mut Context<Self>) {
         window.remove_window();
         after_close(cx, "chon");
         // hoãn 1 nhịp để cửa sổ ẩn hẳn rồi mới mở app / chụp / hiện cửa sổ chính
@@ -354,45 +485,292 @@ impl SpotWin {
         .detach();
     }
 
+    fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.hits.get(self.selected).cloned() else { return };
+        self.menu = None;
+        self.record_use(&hit);
+        Self::run_hit(hit, window, cx);
+    }
+
+    fn close_with(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut App) + 'static) {
+        self.menu = None;
+        window.remove_window();
+        after_close(cx, "chon");
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(40)).await;
+            cx.update(|cx| f(cx));
+        })
+        .detach();
+    }
+
+    fn open_menu(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.hits.get(idx).cloned() else { return };
+        let key = spot_prefs::entry_key(hit.kind, &hit.payload);
+        let has_alias = self.prefs.alias_for_key(&key).is_some();
+        let favorite = self.prefs.is_favorite_key(&key);
+        let items = core::menu::menu_items(hit.kind, &hit.payload, favorite, has_alias);
+        if items.is_empty() {
+            return;
+        }
+        self.selected = idx;
+        self.menu = Some(MenuState { hit_key: key, items, sel: 0, alias_edit: false, alias_buf: String::new() });
+        self.scroll.scroll_to_item(idx);
+        cx.notify();
+    }
+
+    fn menu_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(m) = self.menu.as_mut() {
+            let n = m.items.len();
+            if n > 0 {
+                m.sel = ((m.sel as isize + delta).rem_euclid(n as isize)) as usize;
+            }
+            cx.notify();
+        }
+    }
+
+    fn save_alias(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = self.menu.as_ref() else { return };
+        let key = m.hit_key.clone();
+        let buf = m.alias_buf.clone();
+        self.prefs.set_alias_key(&key, &buf);
+        spot_prefs::save_prefs(&self.prefs);
+        self.menu = None;
+        self.fill_hits(true);
+        self.request_icons(cx);
+        cx.notify();
+    }
+
+    fn do_row_action(&mut self, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.hits.get(self.selected).cloned() else { return };
+        let key = spot_prefs::entry_key(hit.kind, &hit.payload);
+        match action {
+            RowAction::Open => {
+                self.menu = None;
+                self.record_use(&hit);
+                Self::run_hit(hit, window, cx);
+            }
+            RowAction::Reveal => {
+                let payload = hit.payload.clone();
+                self.close_with(window, cx, move |_| {
+                    if let Err(e) = core::menu::shell_reveal(&payload) {
+                        log(format!("spotlight: mo thu muc loi: {e}"));
+                        sys::tell_user(&e);
+                    }
+                });
+            }
+            RowAction::CopyPath => {
+                let text = hit.payload.clone();
+                self.copy_and_close(text, window, cx);
+            }
+            RowAction::CopyName => {
+                let text = core::menu::target_file_name(&hit.payload);
+                self.copy_and_close(text, window, cx);
+            }
+            RowAction::CopyLink => {
+                let text = hit.payload.clone();
+                self.copy_and_close(text, window, cx);
+            }
+            RowAction::CopyResult => {
+                let text = hit.payload.clone();
+                self.copy_and_close(text, window, cx);
+            }
+            RowAction::RunAsAdmin => {
+                let payload = hit.payload.clone();
+                self.close_with(window, cx, move |_| {
+                    if let Err(e) = core::menu::shell_run_as_admin(&payload) {
+                        log(format!("spotlight: chay admin loi: {e}"));
+                        sys::tell_user(&e);
+                    }
+                });
+            }
+            RowAction::Pin | RowAction::Unpin => {
+                let on = self.prefs.toggle_favorite_key(&key);
+                let _ = on;
+                spot_prefs::save_prefs(&self.prefs);
+                self.menu = None;
+                self.fill_hits(true);
+                self.request_icons(cx);
+                cx.notify();
+            }
+            RowAction::Hide => {
+                self.prefs.hide_key(&key);
+                spot_prefs::save_prefs(&self.prefs);
+                self.menu = None;
+                self.fill_hits(false);
+                self.request_icons(cx);
+                cx.notify();
+            }
+            RowAction::SetAlias => {
+                if let Some(m) = self.menu.as_mut() {
+                    m.alias_edit = true;
+                    m.alias_buf = self.prefs.alias_for_key(&key).unwrap_or("").to_string();
+                }
+                cx.notify();
+            }
+            RowAction::ClearAlias => {
+                self.prefs.clear_alias_key(&key);
+                spot_prefs::save_prefs(&self.prefs);
+                self.menu = None;
+                self.fill_hits(true);
+                self.request_icons(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn copy_and_close(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with(window, cx, move |_| {
+            if let Err(e) = synk_core::capture::set_text(&text) {
+                log(format!("spotlight: chep loi: {e}"));
+            }
+        });
+    }
+
+    fn favorite_by_digit(&self, ch: char) -> Option<Hit> {
+        let idx = if ch == '0' { 9 } else { ch.to_digit(10)? as usize - 1 };
+        let key = self.prefs.favorites.get(idx)?;
+        core::favorite_hit(key, &self.apps, &self.prefs, spot_prefs::now_secs())
+    }
+
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        let ctrl = k.modifiers.control || k.modifiers.platform;
+        let alt = k.modifiers.alt;
+
+        // 1. đang nhập bí danh: nhận chữ, Enter lưu, Esc huỷ (đóng menu)
+        if self.menu.as_ref().is_some_and(|m| m.alias_edit) {
+            if k.key == "escape" {
+                self.menu = None;
+                cx.notify();
+                return;
+            }
+            if k.key == "enter" {
+                self.save_alias(cx);
+                return;
+            }
+            if k.key == "backspace" {
+                if let Some(m) = self.menu.as_mut() {
+                    if ctrl {
+                        m.alias_buf.clear();
+                    } else {
+                        m.alias_buf.pop();
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            if ctrl && !alt && k.key.eq_ignore_ascii_case("v") {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    if let Some(m) = self.menu.as_mut() {
+                        for cc in text.chars() {
+                            if !cc.is_control() && m.alias_buf.chars().count() < 48 {
+                                m.alias_buf.push(cc);
+                            }
+                        }
+                    }
+                    cx.notify();
+                }
+                return;
+            }
+            let altgr = k.modifiers.control && k.modifiers.alt && !k.modifiers.platform;
+            if !altgr && (k.modifiers.control || k.modifiers.alt || k.modifiers.platform) {
+                return;
+            }
+            if let Some(m) = self.menu.as_mut() {
+                if k.key == "space" {
+                    if m.alias_buf.chars().count() < 48 {
+                        m.alias_buf.push(' ');
+                    }
+                } else if let Some(c) = &k.key_char {
+                    for cc in c.chars() {
+                        if !cc.is_control() && m.alias_buf.chars().count() < 48 {
+                            m.alias_buf.push(cc);
+                        }
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        // 2. Ctrl+K: mở / đóng menu hành động cho dòng đang chọn
+        if ctrl && !alt && k.key.eq_ignore_ascii_case("k") {
+            if self.menu.is_some() {
+                self.menu = None;
+                cx.notify();
+            } else if !self.hits.is_empty() {
+                self.open_menu(self.selected, cx);
+            }
+            return;
+        }
+
+        // 3. menu đang mở: ↑↓ chọn mục, Enter chạy, Esc đóng menu (giữ nguyên truy vấn / kết quả)
+        if self.menu.is_some() {
+            match k.key.as_str() {
+                "escape" => {
+                    self.menu = None;
+                    cx.notify();
+                }
+                "up" => self.menu_sel(-1, cx),
+                "down" => self.menu_sel(1, cx),
+                "enter" => {
+                    if let Some(action) = self.menu.as_ref().and_then(|m| m.items.get(m.sel)).map(|i| i.action) {
+                        self.do_row_action(action, window, cx);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // 4. Ctrl+1…9 / Ctrl+0 mở mục yêu thích tương ứng
+        if ctrl && !alt && k.key.len() <= 1 {
+            if let Some(ch) = k.key.chars().next().filter(|c| c.is_ascii_digit()) {
+                if let Some(hit) = self.favorite_by_digit(ch) {
+                    self.record_use(&hit);
+                    Self::run_hit(hit, window, cx);
+                    return;
+                }
+            }
+        }
+
         match k.key.as_str() {
             "escape" => {
-                window.remove_window();
-                after_close(cx, "esc");
+                // Truy vấn còn chữ → xoá về trạng thái gốc; đã trống mới đóng cửa sổ.
+                if !self.raw.is_empty() {
+                    self.clear_query(cx);
+                } else {
+                    window.remove_window();
+                    after_close(cx, "esc");
+                }
             }
             "up" => self.move_sel(-1, cx),
             "down" => self.move_sel(1, cx),
             "tab" => self.move_sel(if k.modifiers.shift { -1 } else { 1 }, cx),
             "enter" => self.run_selected(window, cx),
-            "v" if (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt => {
+            "v" if ctrl && !alt => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let clean: String = text.chars().filter(|c| !c.is_control()).collect();
                     if !clean.is_empty() {
                         self.raw.push_str(&clean);
                         self.query.push_str(&clean);
-                        self.recompute();
+                        self.recompute(cx);
                         self.scroll.scroll_to_item(0);
                         cx.notify();
                     }
                 }
             }
             "backspace" => {
-                if k.modifiers.control || k.modifiers.platform {
+                if ctrl {
                     if !self.raw.is_empty() {
-                        self.raw.clear();
-                        self.query.clear();
-                        self.pending_widgets = true;
-                        self.recompute();
-                        self.scroll.scroll_to_item(0);
-                        cx.notify();
+                        self.clear_query(cx);
                     }
                 } else if self.raw.pop().is_some() {
                     self.query = if self.telex { synk_core::telex::typed_from_raw(&self.raw) } else { self.raw.clone() };
                     if self.raw.is_empty() {
                         self.pending_widgets = true;
                     }
-                    self.recompute();
+                    self.recompute(cx);
                     self.scroll.scroll_to_item(0);
                     cx.notify();
                 }
@@ -400,7 +778,7 @@ impl SpotWin {
             "space" => {
                 self.raw.push(' ');
                 self.query.push(' ');
-                self.recompute();
+                self.recompute(cx);
                 self.scroll.scroll_to_item(0);
                 cx.notify();
             }
@@ -421,7 +799,7 @@ impl SpotWin {
                                 self.query.push(cc);
                             }
                         }
-                        self.recompute();
+                        self.recompute(cx);
                         self.scroll.scroll_to_item(0);
                         cx.notify();
                     }
@@ -502,10 +880,11 @@ impl Render for SpotWin {
                     .child("Không có kết quả — gõ tên app, phép tính (vd 2+2), hoặc ? để tìm trên web"),
             );
         }
-        let mut prev_kind: Option<HitKind> = None;
+        let mut prev_section: Option<String> = None;
         for (i, hit) in self.hits.iter().enumerate() {
-            let first_of_kind = prev_kind != Some(hit.kind);
-            prev_kind = Some(hit.kind);
+            let section = if empty && hit.favorite { "Yêu thích".to_string() } else { hit.kind.label().to_string() };
+            let first_of_kind = prev_section.as_deref() != Some(section.as_str());
+            prev_section = Some(section.clone());
             let selected = i == self.selected;
             let mut item = div().flex().flex_col().flex_none();
             if first_of_kind {
@@ -518,17 +897,22 @@ impl Render for SpotWin {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.t3)
                         .whitespace_nowrap()
-                        .child(hit.kind.label().to_uppercase()),
+                        .child(section.to_uppercase()),
                 );
             }
             let fg = if selected { p.t1 } else { p.t2 };
             let glyph: AnyElement = match hit.kind {
                 HitKind::Calc => div().font_family(FONT_MONO).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ok).child("=").into_any_element(),
                 HitKind::App => {
-                    let pal = [th.cat.cpu, th.cat.gpu, th.cat.ram, th.cat.ssd, th.cat.net];
-                    let sum: usize = hit.title.bytes().map(|b| b as usize).sum();
-                    let c = pal[sum % pal.len()];
-                    div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c).child(initials(&hit.title)).into_any_element()
+                    let ikey = spot_icons::icon_key(&hit.payload);
+                    if let Some(im) = self.icons.get(&ikey) {
+                        img(im.clone()).w(px(20.)).h(px(20.)).object_fit(ObjectFit::Contain).into_any_element()
+                    } else {
+                        let pal = [th.cat.cpu, th.cat.gpu, th.cat.ram, th.cat.ssd, th.cat.net];
+                        let sum: usize = hit.title.bytes().map(|b| b as usize).sum();
+                        let c = pal[sum % pal.len()];
+                        div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c).child(initials(&hit.title)).into_any_element()
+                    }
                 }
                 _ => {
                     if hit.icon.starts_with("cb-") {
@@ -541,7 +925,77 @@ impl Render for SpotWin {
             let idx = i;
             let me_click = me.clone();
             let me_hover = me.clone();
+            let me_right = me.clone();
+            let me_more = me.clone();
             let title_font = if hit.kind == HitKind::Calc { FONT_MONO } else { FONT_UI };
+            // dòng tiêu đề: tên + thẻ bí danh + sao yêu thích
+            let mut title_row = div().flex().items_center().gap(px(6.)).min_w_0().child(
+                div()
+                    .min_w_0()
+                    .font_family(title_font)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(18.))
+                    .text_color(p.t1)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(hit.title.clone()),
+            );
+            if let Some(al) = &hit.alias {
+                title_row = title_row.child(
+                    div()
+                        .flex_none()
+                        .h(px(15.))
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(p.s3)
+                        .border_1()
+                        .border_color(p.line2)
+                        .flex()
+                        .items_center()
+                        .text_size(px(9.))
+                        .line_height(px(11.))
+                        .text_color(p.t2)
+                        .child(format!("↪ {al}")),
+                );
+            }
+            if hit.favorite {
+                title_row = title_row.child(div().flex_none().text_size(px(11.)).line_height(px(14.)).text_color(p.warn).child("★"));
+            }
+            let mut right = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.))
+                        .text_color(if selected { p.t2 } else { p.t3 })
+                        .whitespace_nowrap()
+                        .child(if selected { format!("{} · Enter", hit.kind.label()) } else { hit.kind.label().to_string() }),
+                );
+            if selected {
+                right = right.child(
+                    div()
+                        .id(SharedString::from(format!("spot-more-{i}")))
+                        .size(px(24.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .line_height(px(14.))
+                        .text_color(p.t2)
+                        .hover(|d| d.bg(p.s2))
+                        .tooltip(tip("Hành động khác (Ctrl+K)"))
+                        .child("…")
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            me_more.update(cx, |t, cx| t.open_menu(idx, cx));
+                        }),
+                );
+            }
             let row = div()
                 .id(SharedString::from(format!("spot-row-{i}")))
                 .h(px(48.))
@@ -572,17 +1026,7 @@ impl Render for SpotWin {
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(
-                            div()
-                                .font_family(title_font)
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(px(18.))
-                                .text_color(p.t1)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .child(hit.title.clone()),
-                        )
+                        .child(title_row)
                         .child(
                             div()
                                 .text_size(px(11.))
@@ -593,21 +1037,18 @@ impl Render for SpotWin {
                                 .child(hit.subtitle.clone()),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(10.))
-                        .text_color(if selected { p.t2 } else { p.t3 })
-                        .whitespace_nowrap()
-                        .child(if selected { format!("{} · Enter", hit.kind.label()) } else { hit.kind.label().to_string() }),
-                )
+                .child(right)
                 .on_mouse_move(move |_, _, cx| {
                     me_hover.update(cx, |t, cx| {
-                        if t.selected != idx {
+                        if t.menu.is_none() && t.selected != idx {
                             t.selected = idx;
                             cx.notify();
                         }
                     });
+                })
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    cx.stop_propagation();
+                    me_right.update(cx, |t, cx| t.open_menu(idx, cx));
                 })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -621,6 +1062,19 @@ impl Render for SpotWin {
         }
 
         // ---------------- chân: gợi ý phím + số kết quả
+        let hints = if self.menu.as_ref().is_some_and(|m| m.alias_edit) {
+            "Nhập bí danh · Enter lưu · Esc huỷ".to_string()
+        } else if self.menu.is_some() {
+            "↑↓ chọn · Enter chạy · Esc đóng menu".to_string()
+        } else if empty {
+            if self.prefs.favorites.is_empty() {
+                "↑↓ chọn · Enter mở · Ctrl+K hành động · Esc đóng".to_string()
+            } else {
+                "↑↓ chọn · Enter mở · Ctrl+K hành động · Ctrl+1–9 yêu thích · Esc đóng".to_string()
+            }
+        } else {
+            "↑↓ chọn · Enter mở · Ctrl+K hành động · Esc xoá".to_string()
+        };
         let footer = div()
             .flex_none()
             .h(px(30.))
@@ -632,12 +1086,13 @@ impl Render for SpotWin {
             .justify_between()
             .text_size(px(10.))
             .text_color(p.t3)
-            .child("↑↓ chọn · Enter mở · Esc đóng")
+            .child(hints)
             .child(format!("S.ynk Spotlight · {} kết quả", self.hits.len()));
 
         let focus = self.focus.clone();
         let mut root = div()
             .id("spot-root")
+            .relative()
             .size_full()
             .font_family(FONT_UI)
             .text_color(p.t1)
@@ -658,7 +1113,116 @@ impl Render for SpotWin {
         if empty && WidgetData::any_enabled(&self.wcfg) {
             root = root.child(self.widgets_bar(th));
         }
-        root.child(list).child(footer)
+        root = root.child(list).child(footer);
+        if let Some(menu) = self.render_menu(th, &me) {
+            root = root.child(menu);
+        }
+        root
+    }
+}
+
+impl SpotWin {
+    /// Menu hành động trong cửa sổ (nổi bên phải, dưới thanh tìm) cho dòng đang chọn.
+    fn render_menu(&self, th: &synk_ui::theme::Theme, me: &Entity<Self>) -> Option<AnyElement> {
+        let m = self.menu.as_ref()?;
+        let p = &th.css;
+        let clear = synk_ui::theme::alpha(p.s3, 0.);
+        let title = self.hits.get(self.selected).map(|h| h.title.clone()).unwrap_or_default();
+        let mut panel = div()
+            .id("spot-menu")
+            .absolute()
+            .top(px(66.))
+            .right(px(10.))
+            .w(px(252.))
+            .p(px(5.))
+            .rounded(px(12.))
+            .bg(p.s2)
+            .border_1()
+            .border_color(p.line2)
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(4.))
+                    .pb(px(3.))
+                    .text_size(px(9.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.t3)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(format!("HÀNH ĐỘNG · {}", title.to_uppercase())),
+            );
+        if m.alias_edit {
+            panel = panel.child(
+                div()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(div().text_size(px(10.)).text_color(p.t2).child("Bí danh (Enter lưu · Esc huỷ)"))
+                    .child(
+                        div()
+                            .id("spot-alias-input")
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(p.s1)
+                            .border_1()
+                            .border_color(p.ok)
+                            .flex()
+                            .items_center()
+                            .gap(px(1.))
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.))
+                            .text_color(p.t1)
+                            .child(if m.alias_buf.is_empty() { "nhập bí danh…".to_string() } else { m.alias_buf.clone() })
+                            .child(div().flex_none().w(px(1.)).h(px(14.)).bg(p.ok)),
+                    )
+                    .child(div().text_size(px(9.)).text_color(p.t3).child("Để trống rồi Enter để xoá. Bí danh chỉ khớp đúng hoặc phần đầu.")),
+            );
+        } else {
+            for (j, it) in m.items.iter().enumerate() {
+                let on = j == m.sel;
+                let action = it.action;
+                let me_hover = me.clone();
+                let me_click = me.clone();
+                panel = panel.child(
+                    div()
+                        .id(SharedString::from(format!("spot-mi-{j}")))
+                        .h(px(28.))
+                        .px(px(9.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .bg(if on { p.s3 } else { clear })
+                        .text_size(px(11.))
+                        .text_color(if on { p.t1 } else { p.t2 })
+                        .child(div().flex_none().size(px(4.)).rounded(px(2.)).bg(if on { p.ok } else { p.t3 }))
+                        .child(it.label.clone())
+                        .on_mouse_move(move |_, _, cx| {
+                            me_hover.update(cx, |t, cx| {
+                                if let Some(m) = t.menu.as_mut() {
+                                    if m.sel != j {
+                                        m.sel = j;
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                        })
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            me_click.update(cx, |t, cx| t.do_row_action(action, window, cx));
+                        }),
+                );
+            }
+        }
+        Some(panel.into_any_element())
     }
 }
 

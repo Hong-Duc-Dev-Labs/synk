@@ -5,8 +5,12 @@
 //! - `matcher`: so khớp mờ + xếp hạng; `calc`: máy tính nội tuyến.
 //! - `apps`: quét lối tắt Start Menu (một lần, cache) + vài app hệ thống; `shell_open`: mở bằng Windows.
 
+pub mod bangs;
 pub mod calc;
+pub mod icons;
 pub mod matcher;
+pub mod menu;
+pub mod prefs;
 pub mod widgets;
 
 use std::collections::HashSet;
@@ -16,6 +20,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::settings;
+pub use bangs::SearchEngine;
+pub use menu::{MenuItem, RowAction};
 
 const MAX_ACTIONS: usize = 8;
 const MAX_APPS: usize = 8;
@@ -59,11 +65,15 @@ pub struct Hit {
     pub kind: HitKind,
     pub title: String,
     pub subtitle: String,
-    /// khoá icon cho giao diện (rỗng = giao diện tự vẽ chữ/viết tắt)
+    /// khoá icon cho giao diện (rỗng = giao diện tự vẽ chữ/viết tắt / icon app thật)
     pub icon: String,
     /// giá trị thực thi: đường dẫn app / id hành động / URL / kết quả máy tính
     pub payload: String,
     pub score: i32,
+    /// mục đang được ghim yêu thích
+    pub favorite: bool,
+    /// bí danh người dùng đặt (hiện thẻ nhỏ trên dòng)
+    pub alias: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -163,15 +173,7 @@ pub fn url_like(s: &str) -> Option<String> {
 
 /// Mã hoá query cho Google (UTF-8 percent-encoding, không cần crate ngoài).
 pub fn web_search_url(q: &str) -> String {
-    let mut out = String::from("https://www.google.com/search?q=");
-    for b in q.trim().as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
-            b' ' => out.push_str("%20"),
-            x => out.push_str(&format!("%{x:02X}")),
-        }
-    }
-    out
+    bangs::web_search_url_for(SearchEngine::Google, q)
 }
 
 fn calc_hit(h: calc::EvalHit) -> Hit {
@@ -182,33 +184,85 @@ fn calc_hit(h: calc::EvalHit) -> Hit {
         icon: String::new(),
         payload: h.text,
         score: 10_000,
+        favorite: false,
+        alias: None,
     }
 }
 
-fn action_hit(a: &ActionDef, score: i32) -> Hit {
-    Hit { kind: HitKind::Action, title: a.title.to_string(), subtitle: a.subtitle.to_string(), icon: a.icon.to_string(), payload: a.id.to_string(), score }
+fn action_hit(a: &ActionDef, score: i32, favorite: bool, alias: Option<String>) -> Hit {
+    Hit {
+        kind: HitKind::Action,
+        title: a.title.to_string(),
+        subtitle: a.subtitle.to_string(),
+        icon: a.icon.to_string(),
+        payload: a.id.to_string(),
+        score,
+        favorite,
+        alias,
+    }
 }
 
-fn app_hit(a: &AppEntry, score: i32) -> Hit {
+fn app_hit(a: &AppEntry, score: i32, favorite: bool, alias: Option<String>) -> Hit {
     let sub = if a.hint.is_empty() { "Ứng dụng".to_string() } else { format!("Ứng dụng · {}", a.hint) };
-    Hit { kind: HitKind::App, title: a.name.clone(), subtitle: sub, icon: String::new(), payload: a.path.clone(), score }
+    Hit { kind: HitKind::App, title: a.name.clone(), subtitle: sub, icon: String::new(), payload: a.path.clone(), score, favorite, alias }
 }
 
-fn web_hit(q: &str) -> Hit {
+fn web_hit(q: &str, engine: SearchEngine) -> Hit {
     let q = q.trim();
     Hit {
         kind: HitKind::Web,
         title: format!("Tìm trên web: {q}"),
-        subtitle: "Google · Enter để mở trình duyệt".into(),
+        subtitle: format!("{} · Enter để mở trình duyệt", engine.label()),
         icon: "cb-search".into(),
-        payload: web_search_url(q),
+        payload: engine.search_url(q),
         score: 0,
+        favorite: false,
+        alias: None,
+    }
+}
+
+fn bang_web_hit(b: bangs::BangMatch) -> Hit {
+    Hit {
+        kind: HitKind::Web,
+        title: format!("Tìm trên {}: {}", b.label, b.query),
+        subtitle: format!("{} · Enter để mở trình duyệt", b.label),
+        icon: "cb-search".into(),
+        payload: b.url,
+        score: 0,
+        favorite: false,
+        alias: None,
     }
 }
 
 fn url_hit(url: String) -> Hit {
-    Hit { kind: HitKind::Url, title: format!("Mở {url}"), subtitle: "Liên kết · Enter để mở trình duyệt".into(), icon: "cloud".into(), payload: url, score: 100 }
+    Hit {
+        kind: HitKind::Url,
+        title: format!("Mở {url}"),
+        subtitle: "Liên kết · Enter để mở trình duyệt".into(),
+        icon: "cloud".into(),
+        payload: url,
+        score: 100,
+        favorite: false,
+        alias: None,
+    }
 }
+
+fn path_title(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// Bối cảnh tìm kiếm: tuỳ chọn người dùng + mốc thời gian cho frecency (rỗng = hành vi cũ).
+#[derive(Clone, Copy, Default)]
+pub struct SearchCtx<'a> {
+    pub prefs: Option<&'a prefs::UserPrefs>,
+    pub now: u64,
+}
+
+static EMPTY_PREFS: LazyLock<prefs::UserPrefs> = LazyLock::new(prefs::UserPrefs::default);
 
 /// Tìm kiếm thuần (không đụng đĩa) — dùng cho giao diện và unit test.
 pub fn search(query: &str, apps: &[AppEntry]) -> Vec<Hit> {
@@ -220,28 +274,129 @@ pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit
     search_with_telex(query, query, apps, path)
 }
 
-/// Như [`search_with`] cho ô tìm kiếm có bộ gõ Telex: `raw` là chuỗi phím thô, `typed` là chuỗi đã biến đổi.
+/// Như [`search_with`] cho ô tìm kiếm có bộ gõ Telex. `raw` là chuỗi phím thô, `typed` là chuỗi đã biến đổi.
 /// Máy tính, đường dẫn, URL, tiền tố `=`/`?` và tìm web luôn dùng `raw`; app/hành động chấm cả hai lấy điểm cao hơn.
 pub fn search_with_telex(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit> {
+    search_ctx(raw, typed, apps, path, SearchCtx::default())
+}
+
+/// Tìm kiếm kèm tuỳ chọn người dùng (bí danh, yêu thích, ẩn, frecency, bangs, công cụ tìm web).
+pub fn search_with_prefs(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, prefs: &prefs::UserPrefs, now: u64) -> Vec<Hit> {
+    search_ctx(raw, typed, apps, path, SearchCtx { prefs: Some(prefs), now })
+}
+
+/// Tra mục yêu thích theo khoá (dùng cho phím tắt Ctrl+1…9/0).
+pub fn favorite_hit(key: &str, apps: &[AppEntry], prefs: &prefs::UserPrefs, now: u64) -> Option<Hit> {
+    resolve_favorite_hit(key, apps, prefs, now)
+}
+
+fn resolve_favorite_hit(key: &str, apps: &[AppEntry], prefs: &prefs::UserPrefs, now: u64) -> Option<Hit> {
+    let (kind, payload) = prefs::split_key(key)?;
+    let alias = prefs.alias_for_key(key).map(String::from);
+    let mut hit = match kind {
+        "app" => {
+            let a = apps.iter().find(|a| prefs::entry_key(HitKind::App, &a.path) == key)?;
+            app_hit(a, 0, true, alias)
+        }
+        "action" => {
+            let a = ACTIONS.iter().find(|a| prefs::entry_key(HitKind::Action, a.id) == key)?;
+            action_hit(a, 0, true, alias)
+        }
+        "path" => Hit {
+            kind: HitKind::Path,
+            title: path_title(payload),
+            subtitle: format!("Mở đường dẫn · {payload}"),
+            icon: "folder".into(),
+            payload: payload.to_string(),
+            score: 0,
+            favorite: true,
+            alias,
+        },
+        "url" => {
+            let mut h = url_hit(payload.to_string());
+            h.favorite = true;
+            h.alias = alias;
+            h
+        }
+        _ => return None,
+    };
+    if prefs.is_hidden_key(key) {
+        return None;
+    }
+    hit.favorite = true;
+    hit.score = hit.score.saturating_add(prefs.frecency_boost_key(key, now));
+    Some(hit)
+}
+
+/// Áp dụng yêu thích / ẩn / frecency cho kết quả dựng sẵn (đường dẫn, URL, web).
+fn decorate_hit(mut hit: Hit, prefs: &prefs::UserPrefs, now: u64) -> Option<Hit> {
+    let key = prefs::entry_key(hit.kind, &hit.payload);
+    if prefs.is_hidden_key(&key) {
+        return None;
+    }
+    if prefs.is_favorite_key(&key) {
+        hit.favorite = true;
+        hit.score = hit.score.saturating_add(prefs::FAVORITE_BOOST);
+    }
+    if hit.alias.is_none() {
+        hit.alias = prefs.alias_for_key(&key).map(String::from);
+    }
+    hit.score = hit.score.saturating_add(prefs.frecency_boost_key(&key, now));
+    Some(hit)
+}
+
+/// Kết quả khi ô tìm kiếm trống: phần "Yêu thích" (ghim) trước, rồi tới hành động S.ynk chưa ghim.
+fn empty_query_hits(apps: &[AppEntry], prefs: &prefs::UserPrefs, now: u64) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::new();
+    for key in &prefs.favorites {
+        if prefs.is_hidden_key(key) {
+            continue;
+        }
+        if let Some(h) = resolve_favorite_hit(key, apps, prefs, now) {
+            out.push(h);
+        }
+    }
+    let mut regular = 0usize;
+    for a in ACTIONS {
+        let key = prefs::entry_key(HitKind::Action, a.id);
+        if prefs.is_hidden_key(&key) || prefs.is_favorite_key(&key) {
+            continue;
+        }
+        out.push(action_hit(a, 0, false, prefs.alias_for_key(&key).map(String::from)));
+        regular += 1;
+        if regular >= MAX_ACTIONS {
+            break;
+        }
+    }
+    out
+}
+
+fn search_ctx(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, ctx: SearchCtx<'_>) -> Vec<Hit> {
     let parsed = parse_query(raw);
+    let prefs = ctx.prefs.unwrap_or(&EMPTY_PREFS);
+    let engine = prefs.engine;
     match parsed.mode {
         Mode::Web => {
             if parsed.body.is_empty() {
                 return Vec::new();
             }
-            return vec![web_hit(&parsed.body)];
+            return vec![web_hit(&parsed.body, engine)];
         }
         Mode::Calc => {
             if let Some(h) = calc::query(&format!("={}", parsed.body)) {
                 return vec![calc_hit(h)];
             }
-            return if parsed.body.is_empty() { Vec::new() } else { vec![web_hit(&parsed.body)] };
+            return if parsed.body.is_empty() { Vec::new() } else { vec![web_hit(&parsed.body, engine)] };
         }
         Mode::Auto => {}
     }
     let q = parsed.body.as_str();
     if q.is_empty() {
-        return ACTIONS.iter().take(MAX_ACTIONS).map(|a| action_hit(a, 0)).collect();
+        return empty_query_hits(apps, prefs, ctx.now);
+    }
+    // Bang / quicklink ở đầu truy vấn: một kết quả Web rõ ràng, Enter mở thẳng URL tìm kiếm.
+    if let Some(b) = bangs::parse_bang(q, &prefs.quicklinks) {
+        return vec![bang_web_hit(b)];
     }
     let qt = typed.trim();
     let qt = if qt.is_empty() { q } else { qt };
@@ -258,36 +413,76 @@ pub fn search_with_telex(raw: &str, typed: &str, apps: &[AppEntry], path: Option
         let b = if qt == q { None } else { matcher::score_fields(qt, title, extras) };
         a.into_iter().chain(b).max()
     };
+    let alias_score = |key: &str| -> Option<i32> {
+        let al = prefs.alias_for_key(key)?;
+        let a = prefs::alias_match_score(q, al);
+        let b = if qt == q { None } else { prefs::alias_match_score(qt, al) };
+        a.into_iter().chain(b).max()
+    };
 
     // 2. hành động S.ynk
-    let mut acts: Vec<(i32, &ActionDef)> = ACTIONS
+    let mut acts: Vec<(i32, &ActionDef, Option<String>, bool)> = ACTIONS
         .iter()
         .filter_map(|a| {
+            let key = prefs::entry_key(HitKind::Action, a.id);
+            if prefs.is_hidden_key(&key) {
+                return None;
+            }
             let mut extras: Vec<&str> = Vec::with_capacity(a.keywords.len() + 1);
             extras.push(a.subtitle);
             extras.extend_from_slice(a.keywords);
-            best2(a.title, &extras).map(|s| (s, a))
+            let name = best2(a.title, &extras);
+            let al = alias_score(&key);
+            let mut s = match (name, al) {
+                (Some(x), Some(y)) => x.max(y),
+                (Some(x), None) => x,
+                (None, Some(y)) => y,
+                (None, None) => return None,
+            };
+            let fav = prefs.is_favorite_key(&key);
+            if fav {
+                s = s.saturating_add(prefs::FAVORITE_BOOST);
+            }
+            s = s.saturating_add(prefs.frecency_boost_key(&key, ctx.now));
+            Some((s, a, prefs.alias_for_key(&key).map(String::from), fav))
         })
         .collect();
     // sắp ổn định: điểm bằng nhau giữ thứ tự trong ACTIONS
     acts.sort_by(|a, b| b.0.cmp(&a.0));
-    let acts: Vec<Hit> = acts.into_iter().take(MAX_ACTIONS).map(|(s, a)| action_hit(a, s)).collect();
+    let acts: Vec<Hit> = acts.into_iter().take(MAX_ACTIONS).map(|(s, a, al, fav)| action_hit(a, s, fav, al)).collect();
 
     // 3. ứng dụng Start Menu
-    let mut apps_hit: Vec<(i32, &AppEntry)> = apps
+    let mut apps_hit: Vec<(i32, &AppEntry, Option<String>, bool)> = apps
         .iter()
         .filter_map(|a| {
+            let key = prefs::entry_key(HitKind::App, &a.path);
+            if prefs.is_hidden_key(&key) {
+                return None;
+            }
             // nhãn nguồn ("App Paths", "Windows", "Microsoft Store") chỉ để hiển thị, không đưa vào so khớp
             let hints: Vec<&str> = if matches!(a.hint.as_str(), "App Paths" | "Windows" | "Microsoft Store" | "Start Menu") {
                 Vec::new()
             } else {
                 vec![a.hint.as_str()]
             };
-            best2(&a.name, &hints).map(|s| (s, a))
+            let name = best2(&a.name, &hints);
+            let al = alias_score(&key);
+            let mut s = match (name, al) {
+                (Some(x), Some(y)) => x.max(y),
+                (Some(x), None) => x,
+                (None, Some(y)) => y,
+                (None, None) => return None,
+            };
+            let fav = prefs.is_favorite_key(&key);
+            if fav {
+                s = s.saturating_add(prefs::FAVORITE_BOOST);
+            }
+            s = s.saturating_add(prefs.frecency_boost_key(&key, ctx.now));
+            Some((s, a, prefs.alias_for_key(&key).map(String::from), fav))
         })
         .collect();
     apps_hit.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.len().cmp(&b.1.name.len())).then_with(|| a.1.name.cmp(&b.1.name)));
-    let apps: Vec<Hit> = apps_hit.into_iter().take(MAX_APPS).map(|(s, a)| app_hit(a, s)).collect();
+    let apps: Vec<Hit> = apps_hit.into_iter().take(MAX_APPS).map(|(s, a, al, fav)| app_hit(a, s, fav, al)).collect();
 
     // Ứng dụng khớp tốt hơn hành động (vd gõ tên app) → nhóm ứng dụng đứng trước; vẫn giữ nhãn nhóm rõ ràng.
     let apps_first = match (acts.first(), apps.first()) {
@@ -304,16 +499,24 @@ pub fn search_with_telex(raw: &str, typed: &str, apps: &[AppEntry], path: Option
     }
 
     // 4. đường dẫn có thật (nếu có) hoặc URL gõ nhanh — luôn dùng chuỗi thô
+    let mut had_path = false;
     if let Some(p) = path {
-        out.push(p);
-    } else if let Some(u) = url_like(q) {
-        out.push(url_hit(u));
-        return out;
+        if let Some(h) = decorate_hit(p, prefs, ctx.now) {
+            out.push(h);
+            had_path = true;
+        }
     }
-
-    // 5. tìm web dự phòng — luôn có cho câu gõ tự do (chuỗi thô)
-    if !out.iter().any(|h| h.kind == HitKind::Path) {
-        out.push(web_hit(q));
+    if !had_path {
+        if let Some(u) = url_like(q) {
+            if let Some(h) = decorate_hit(url_hit(u), prefs, ctx.now) {
+                out.push(h);
+                return out;
+            }
+        }
+        // 5. tìm web dự phòng — luôn có cho câu gõ tự do (chuỗi thô)
+        if let Some(h) = decorate_hit(web_hit(q, engine), prefs, ctx.now) {
+            out.push(h);
+        }
     }
     out
 }
@@ -347,10 +550,12 @@ pub fn path_hit(query: &str) -> Option<Hit> {
         icon: "folder".into(),
         payload: display,
         score: 90,
+        favorite: false,
+        alias: None,
     })
 }
 
-fn is_shell_target(target: &str) -> bool {
+pub(crate) fn is_shell_target(target: &str) -> bool {
     target.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("shell:"))
 }
 
@@ -595,7 +800,7 @@ fn has_web_url(s: &str) -> bool {
 }
 
 /// URI có scheme (`steam://`, `com.epicgames.launcher://`, `https://`…) — không phải đường dẫn tệp.
-fn has_uri_scheme(s: &str) -> bool {
+pub(crate) fn has_uri_scheme(s: &str) -> bool {
     let s = s.trim();
     let Some((scheme, _)) = s.split_once("://") else { return false };
     !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
@@ -715,8 +920,24 @@ fn display_app_name(name: &str) -> String {
     }
 }
 
+/// Giới hạn an toàn khi duyệt shell:AppsFolder (máy nhiều app vẫn đủ; vượt giới hạn = chưa hoàn tất).
+const APPS_FOLDER_CAP: usize = 5000;
+
+/// Duyệt tới khi `step` trả `Ok(false)` (hết danh sách). `Err` (lỗi COM) hoặc chạm
+/// giới hạn an toàn đều trả `false` = chưa hoàn tất, để không ghi đè cache cũ bằng danh sách dở.
+fn drain_until_end(mut step: impl FnMut() -> Result<bool, ()>) -> bool {
+    for _ in 0..APPS_FOLDER_CAP {
+        match step() {
+            Ok(true) => {}
+            Ok(false) => return true,
+            Err(()) => return false,
+        }
+    }
+    false
+}
+
 /// Liệt kê shell:AppsFolder qua COM (IShellItem › IEnumShellItems), không spawn PowerShell.
-/// Trả `true` nếu duyệt hết danh sách (không lỗi, không chạm giới hạn 1000 mục).
+/// Trả `true` nếu duyệt hết danh sách (không lỗi COM, không chạm giới hạn an toàn).
 fn scan_apps_folder(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) -> bool {
     use windows::core::PWSTR;
     use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
@@ -734,23 +955,23 @@ fn scan_apps_folder(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) -> bool
                 CoTaskMemFree(Some(p.0 as _));
                 s
             };
-            for _ in 0..1000 {
+            finished = drain_until_end(|| {
                 let mut items: [Option<IShellItem>; 1] = [None];
                 let mut got = 0u32;
                 if en.Next(&mut items, Some(&mut got)).is_err() {
-                    return Ok(());
+                    return Err(());
                 }
                 if got == 0 {
-                    finished = true;
-                    break;
+                    return Ok(false);
                 }
-                let Some(it) = items[0].take() else { continue };
+                let Some(it) = items[0].take() else { return Ok(true) };
                 let name = name_of(&it, SIGDN_NORMALDISPLAY).unwrap_or_default();
                 let parsing = name_of(&it, SIGDN_PARENTRELATIVEPARSING).unwrap_or_default();
                 if let Some(e) = apps_folder_app(&name, &parsing) {
                     push_app(out, seen, e);
                 }
-            }
+                Ok(true)
+            });
             Ok(())
         })();
         let complete = res.is_ok() && finished;
@@ -997,6 +1218,8 @@ mod tests {
             icon: "folder".into(),
             payload: r"C:\tmp\notes.txt".into(),
             score: 90,
+            favorite: false,
+            alias: None,
         };
         let hits = search_with("notes", &sample_apps(), Some(fake.clone()));
         let idx = hits.iter().position(|h| h.kind == HitKind::Path).expect("có kết quả đường dẫn");
@@ -1184,6 +1407,190 @@ mod tests {
             let hits = search(q, &apps);
             assert!(!hits.iter().any(|h| h.kind == HitKind::App), "không khớp nhãn nguồn khi gõ {q}");
         }
+    }
+
+    #[test]
+    fn folder_drain_completes_past_1000_and_stops_on_error_or_cap() {
+        let mut n = 0usize;
+        assert!(drain_until_end(|| {
+            n += 1;
+            Ok(n < 1500)
+        }));
+        assert_eq!(n, 1500);
+
+        let mut n = 0usize;
+        assert!(!drain_until_end(|| {
+            n += 1;
+            if n == 1501 {
+                Err(())
+            } else {
+                Ok(true)
+            }
+        }));
+        assert_eq!(n, 1501, "lỗi COM → chưa hoàn tất");
+
+        let mut n = 0usize;
+        assert!(!drain_until_end(|| {
+            n += 1;
+            Ok(true)
+        }));
+        assert_eq!(n, APPS_FOLDER_CAP, "chạm giới hạn an toàn → chưa hoàn tất");
+    }
+
+    #[test]
+    fn alias_exact_and_prefix_rank_first_but_no_subsequence() {
+        let apps = vec![
+            app("Alpha", r"C:\Start\Alpha.lnk", "Start Menu"),
+            app("Xylophone", r"C:\Start\Xylophone.lnk", "Start Menu"),
+        ];
+        let mut p = prefs::UserPrefs::default();
+        let key = prefs::entry_key(HitKind::App, r"C:\Start\Alpha.lnk");
+        p.set_alias_key(&key, "xylo");
+
+        // gõ đúng bí danh → Alpha đứng đầu dù Xylophone khớp tên
+        let hits = search_with_prefs("xylo", "xylo", &apps, None, &p, 1000);
+        assert_eq!(hits[0].title, "Alpha");
+        assert!(hits[0].score >= prefs::ALIAS_EXACT_SCORE);
+        assert_eq!(hits[0].alias.as_deref(), Some("xylo"));
+
+        // gõ đầu bí danh → vẫn đứng trên khớp tên thường
+        let hits = search_with_prefs("xy", "xy", &apps, None, &p, 1000);
+        assert_eq!(hits[0].title, "Alpha");
+        assert!(hits[0].score >= prefs::ALIAS_PREFIX_BASE - 400);
+
+        // dãy con rời rạc của bí danh KHÔNG khớp
+        let hits = search_with_prefs("xl", "xl", &apps, None, &p, 1000);
+        assert!(!hits.iter().any(|h| h.kind == HitKind::App && h.title == "Alpha"), "{hits:?}");
+
+        // tên app không có bí danh vẫn hiện tag khi có bí danh
+        let hits = search_with_prefs("alpha", "alpha", &apps, None, &p, 1000);
+        let a = hits.iter().find(|h| h.title == "Alpha").unwrap();
+        assert_eq!(a.alias.as_deref(), Some("xylo"));
+    }
+
+    #[test]
+    fn favorites_show_first_when_empty_and_boost_matching_queries() {
+        let apps = vec![
+            app("Demo A", r"C:\Start\Demo A.lnk", "Start Menu"),
+            app("Demo B", r"C:\Start\Demo B.lnk", "Start Menu"),
+        ];
+        let mut p = prefs::UserPrefs::default();
+        let ka = prefs::entry_key(HitKind::App, r"C:\Start\Demo A.lnk");
+        let kb = prefs::entry_key(HitKind::Action, "backup");
+        assert!(p.toggle_favorite_key(&ka));
+        assert!(p.toggle_favorite_key(&kb));
+
+        // truy vấn trống: Yêu thích đứng đầu, theo thứ tự ghim; hành động đã ghim không lặp lại
+        let hits = search_with_prefs("", "", &apps, None, &p, 1000);
+        assert_eq!(hits[0].title, "Demo A");
+        assert!(hits[0].favorite);
+        assert_eq!(hits[1].payload, "backup");
+        assert!(hits[1].favorite);
+        assert_eq!(hits.iter().filter(|h| h.payload == "backup").count(), 1);
+        assert!(hits.iter().skip(2).all(|h| !h.favorite && h.kind == HitKind::Action));
+
+        // cùng độ khớp tên → mục ghim được cộng điểm và đứng trước
+        p.toggle_favorite_key(&ka);
+        p = {
+            let mut q = prefs::UserPrefs::default();
+            let kb2 = prefs::entry_key(HitKind::App, r"C:\Start\Demo B.lnk");
+            q.toggle_favorite_key(&kb2);
+            q
+        };
+        let hits = search_with_prefs("demo", "demo", &apps, None, &p, 1000);
+        let apps_hits: Vec<&Hit> = hits.iter().filter(|h| h.kind == HitKind::App).collect();
+        assert_eq!(apps_hits[0].title, "Demo B");
+        assert!(apps_hits[0].favorite);
+        assert!(!apps_hits[1].favorite);
+    }
+
+    #[test]
+    fn hidden_entries_are_removed_from_search_and_empty_list() {
+        let mut p = prefs::UserPrefs::default();
+        p.hide_key(&prefs::entry_key(HitKind::App, r"C:\Start\Notepad.lnk"));
+        p.hide_key(&prefs::entry_key(HitKind::Action, "cap-region"));
+        let apps = vec![app("Notepad", r"C:\Start\Notepad.lnk", "Windows")];
+
+        let hits = search_with_prefs("notepad", "notepad", &apps, None, &p, 1000);
+        assert!(!hits.iter().any(|h| h.kind == HitKind::App), "{hits:?}");
+
+        let hits = search_with_prefs("", "", &apps, None, &p, 1000);
+        assert!(!hits.iter().any(|h| h.payload == "cap-region"));
+        assert_eq!(hits[0].payload, "cap-full", "hành động ẩn bị bỏ, hành động kế tiếp đứng đầu");
+
+        // bỏ ẩn → xuất hiện lại
+        p.unhide_key("action:cap-region");
+        let hits = search_with_prefs("", "", &apps, None, &p, 1000);
+        assert_eq!(hits[0].payload, "cap-region");
+    }
+
+    #[test]
+    fn frecency_boosts_frequent_recent_entries_deterministically() {
+        let apps = vec![
+            app("Notepad", r"C:\Start\Notepad.lnk", "Start Menu"),
+            app("Notes", r"C:\Start\Notes.lnk", "Start Menu"),
+        ];
+        let mut p = prefs::UserPrefs::default();
+        let now = 1_800_000_000u64;
+        for _ in 0..5 {
+            p.record_use(HitKind::App, r"C:\Start\Notepad.lnk", now - 60);
+        }
+        let hits = search_with_prefs("not", "not", &apps, None, &p, now);
+        let apps_hits: Vec<&Hit> = hits.iter().filter(|h| h.kind == HitKind::App).collect();
+        assert_eq!(apps_hits[0].title, "Notepad", "frecency đủ nâng qua chênh lệch tên nhỏ");
+        assert!(apps_hits[0].score > apps_hits[1].score);
+
+        // cùng dữ liệu, mốc now cũ hơn → điểm frecency giảm
+        let later = now + 30 * 86_400;
+        let hits_later = search_with_prefs("not", "not", &apps, None, &p, later);
+        let s_later = hits_later.iter().find(|h| h.title == "Notepad").unwrap().score;
+        let s_now = apps_hits[0].score;
+        assert!(s_later < s_now, "{s_later} < {s_now}");
+    }
+
+    #[test]
+    fn bangs_quicklinks_and_engine_choice() {
+        let apps = sample_apps();
+        let mut p = prefs::UserPrefs::default();
+        let now = 1000;
+
+        // bang có sẵn: đúng 1 kết quả Web, tiêu đề nói rõ site, mở URL đúng
+        let hits = search_with_prefs("g rust lang", "g rust lang", &apps, None, &p, now);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, HitKind::Web);
+        assert!(hits[0].title.contains("Google"), "{}", hits[0].title);
+        assert_eq!(hits[0].payload, "https://www.google.com/search?q=rust%20lang");
+
+        let hits = search_with_prefs("yt nhạc việt", "yt nhạc việt", &apps, None, &p, now);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].title.contains("YouTube"));
+        assert!(hits[0].payload.starts_with("https://www.youtube.com/results?search_query=nh%E1%BA%A1c"));
+
+        // không kích hoạt khi chỉ có từ khoá hoặc chữ dính liền
+        let hits = search_with_prefs("g", "g", &apps, None, &p, now);
+        assert!(hits.iter().any(|h| h.kind == HitKind::App || h.kind == HitKind::Action));
+        assert!(hits.iter().all(|h| !h.title.starts_with("Tìm trên Google:")), "g trần không phải bang");
+        let hits = search_with_prefs("google", "google", &apps, None, &p, now);
+        assert!(hits.iter().any(|h| h.kind == HitKind::App && h.title == "Google Chrome"));
+        assert!(hits.iter().all(|h| !h.title.starts_with("Tìm trên Google:")));
+
+        // quicklink tự định nghĩa
+        p.quicklinks = "fb = https://www.facebook.com/search/top?q=%s\ndòng hỏng\n".into();
+        let hits = search_with_prefs("fb chợ tốt", "fb chợ tốt", &apps, None, &p, now);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].payload, "https://www.facebook.com/search/top?q=ch%E1%BB%A3%20t%E1%BB%91t");
+        assert_eq!(hits[0].kind, HitKind::Web);
+
+        // công cụ tìm web mặc định: dự phòng + tiền tố ?
+        p.engine = SearchEngine::Bing;
+        let hits = search_with_prefs("rust gpui", "rust gpui", &apps, None, &p, now);
+        let web = hits.last().unwrap();
+        assert_eq!(web.kind, HitKind::Web);
+        assert!(web.payload.starts_with("https://www.bing.com/search?q=rust%20gpui"), "{}", web.payload);
+        assert!(web.subtitle.contains("Bing"));
+        let hits = search_with_prefs("?chrome", "?chrome", &apps, None, &p, now);
+        assert_eq!(hits[0].kind, HitKind::Web);
+        assert_eq!(hits[0].payload, "https://www.bing.com/search?q=chrome");
     }
 
     #[test]

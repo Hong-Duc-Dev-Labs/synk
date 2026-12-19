@@ -34,6 +34,10 @@ pub struct Cd {
     w_secs: usize,
     w_field: u8,
     w_focus: Option<FocusHandle>,
+    // Spotlight: sửa quicklink nhiều dòng
+    sp_open: bool,
+    sp_raw: String,
+    sp_focus: Option<FocusHandle>,
 }
 impl Global for Cd {}
 
@@ -1136,6 +1140,7 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
         .gap(px(10.))
         .child(top)
         .child(chung)
+        .child(spot_card(cx, window))
         .child(widgets_card(cx, window))
         .child(hp)
         .child(wave)
@@ -1146,6 +1151,295 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
         .child(rules_card)
         .child(about)
         .child(news(cx))
+}
+
+/// Tên hiển thị cho khoá tuỳ chọn (app / hành động / đường dẫn).
+fn pref_entry_label(key: &str, apps: &[synk_core::spotlight::AppEntry]) -> String {
+    use synk_core::spotlight::prefs::{entry_key, split_key};
+    use synk_core::spotlight::{HitKind, ACTIONS};
+    let Some((kind, payload)) = split_key(key) else { return key.to_string() };
+    match kind {
+        "app" => apps
+            .iter()
+            .find(|a| entry_key(HitKind::App, &a.path) == key)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| format!("Ứng dụng đã gỡ: {payload}")),
+        "action" => ACTIONS
+            .iter()
+            .find(|a| entry_key(HitKind::Action, a.id) == key)
+            .map(|a| a.title.to_string())
+            .unwrap_or_else(|| format!("Hành động: {payload}")),
+        "path" | "url" => payload.to_string(),
+        _ => key.to_string(),
+    }
+}
+
+/// Một khối danh sách trong thẻ Spotlight (yêu thích / bí danh / mục ẩn) kèm nút bỏ.
+fn pref_list_box(
+    cx: &App,
+    title: String,
+    empty: &str,
+    entries: Vec<(String, String)>,
+    btn: &'static str,
+    kind: u8,
+) -> AnyElement {
+    let p = &theme(cx).css;
+    let mut b = div()
+        .py(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(title));
+    if entries.is_empty() {
+        b = b.child(div().text_size(px(10.)).text_color(p.t3).child(empty.to_string()));
+    }
+    for (label, key) in entries {
+        let k2 = key.clone();
+        b = b.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .py(px(3.))
+                .child(div().flex_1().min_w_0().text_size(px(10.5)).text_color(p.t2).whitespace_nowrap().overflow_hidden().child(label))
+                .child(
+                    Btn::new(SharedString::from(format!("sp-rm-{kind}-{key}")), btn).ghost().on_click(move |_, _, cx| {
+                        let mut prefs = synk_core::spotlight::prefs::load_prefs();
+                        match kind {
+                            0 => prefs.unpin_key(&k2),
+                            1 => prefs.clear_alias_key(&k2),
+                            _ => prefs.unhide_key(&k2),
+                        }
+                        synk_core::spotlight::prefs::save_prefs(&prefs);
+                        crate::chinh::redraw(cx);
+                    }),
+                ),
+        );
+    }
+    b.into_any_element()
+}
+
+/// Thẻ "Spotlight": công cụ tìm web mặc định, quicklink tự định nghĩa, yêu thích / bí danh / mục đã ẩn.
+fn spot_card(cx: &mut App, window: &mut Window) -> Div {
+    use synk_core::spotlight::bangs::{parse_quicklinks, SearchEngine};
+    use synk_core::spotlight::prefs::{self as sprefs};
+    let p = &theme(cx).css;
+    let mut prefs = sprefs::load_prefs();
+    // dọn mục ẩn trỏ tới app đã gỡ / hành động không còn tồn tại
+    let apps = synk_core::spotlight::apps();
+    if prefs.prune_hidden(apps.as_slice()) {
+        sprefs::save_prefs(&prefs);
+    }
+
+    let fh = match cd(cx).sp_focus.clone() {
+        Some(h) => h,
+        None => {
+            let h = cx.focus_handle();
+            cd_mut(cx).sp_focus = Some(h.clone());
+            h
+        }
+    };
+    let focused = fh.is_focused(window);
+    let (sp_open, sp_raw) = {
+        let c = cd(cx);
+        (c.sp_open, c.sp_raw.clone())
+    };
+
+    let eng_labels = ["Google", "Bing", "DuckDuckGo", "Cốc Cốc"];
+    let eng_cur = SearchEngine::ALL.iter().position(|e| *e == prefs.engine).unwrap_or(0);
+    let n_ql = parse_quicklinks(&prefs.quicklinks).len();
+    let mut rows: Vec<AnyElement> = Vec::new();
+    rows.push(row(
+        cx,
+        "Công cụ tìm web mặc định",
+        "Dùng cho tiền tố ? và kết quả web dự phòng. Gõ g / yt / gh / w / ddg / bing + nội dung để tìm thẳng trên từng site.",
+        Seg::new("set-spot-engine", eng_labels, eng_cur).on_pick(|i, _, cx| {
+            let mut p = sprefs::load_prefs();
+            p.engine = SearchEngine::ALL[i.min(SearchEngine::ALL.len() - 1)];
+            sprefs::save_prefs(&p);
+            crate::chinh::redraw(cx);
+        }),
+    ));
+    rows.push(row(
+        cx,
+        "Quicklink tùy chỉnh",
+        format!(
+            "Mỗi dòng: từkhoá = https://…%s (hoặc {{q}}) cho phần cần tìm. Dòng sai bị bỏ qua, # là chú thích. Hiện có {n_ql} quicklink."
+        ),
+        Btn::new("sp-q-edit", if sp_open { "Đóng" } else { "Sửa…" }).on_click(move |_, window, cx| {
+            let open = {
+                let c = cd_mut(cx);
+                c.sp_open = !c.sp_open;
+                if c.sp_open {
+                    c.sp_raw = sprefs::load_prefs().quicklinks;
+                }
+                c.sp_open
+            };
+            if !open {
+                crate::chinh::focus_root(window, cx);
+            }
+            crate::chinh::redraw(cx);
+            if open && cd(cx).sp_focus.is_some() {
+                window.on_next_frame(move |window, cx| {
+                    if cd(cx).sp_open {
+                        if let Some(fh) = cd(cx).sp_focus.clone() {
+                            window.focus(&fh, cx);
+                        }
+                    }
+                });
+            }
+        }),
+    ));
+
+    if sp_open {
+        let fh_click = fh.clone();
+        let lines_all: Vec<&str> = sp_raw.split('\n').collect();
+        let start = lines_all.len().saturating_sub(10);
+        let mut lines: Vec<String> = Vec::new();
+        if start > 0 {
+            lines.push("…".to_string());
+        }
+        lines.extend(lines_all[start..].iter().map(|l| if l.is_empty() { " ".to_string() } else { l.to_string() }));
+        let n_valid = parse_quicklinks(&sp_raw).len();
+        let editor = div()
+            .id("sp-q-form")
+            .track_focus(&fh)
+            .mt(px(8.))
+            .p(px(10.))
+            .rounded(px(12.))
+            .bg(p.s3)
+            .border_1()
+            .border_color(p.line2)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_key_down(move |e, window, cx| {
+                cx.stop_propagation();
+                let k = &e.keystroke;
+                let ctrl = k.modifiers.control || k.modifiers.platform;
+                if k.key == "escape" {
+                    cd_mut(cx).sp_open = false;
+                    crate::chinh::focus_root(window, cx);
+                    crate::chinh::redraw(cx);
+                    return;
+                }
+                if ctrl && !k.modifiers.alt && k.key.eq_ignore_ascii_case("v") {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let clean: String = text
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n")
+                            .chars()
+                            .map(|c| if c == '\t' { ' ' } else { c })
+                            .filter(|c| !c.is_control() || *c == '\n')
+                            .collect();
+                        cd_mut(cx).sp_raw.push_str(&clean);
+                        crate::chinh::redraw(cx);
+                    }
+                    return;
+                }
+                if ctrl || k.modifiers.alt {
+                    return;
+                }
+                match k.key.as_str() {
+                    "enter" => cd_mut(cx).sp_raw.push('\n'),
+                    "backspace" => {
+                        cd_mut(cx).sp_raw.pop();
+                    }
+                    "tab" => cd_mut(cx).sp_raw.push_str("  "),
+                    "space" => cd_mut(cx).sp_raw.push(' '),
+                    _ => {
+                        if let Some(ch) = &k.key_char {
+                            for cc in ch.chars() {
+                                if !cc.is_control() {
+                                    cd_mut(cx).sp_raw.push(cc);
+                                }
+                            }
+                        }
+                    }
+                }
+                crate::chinh::redraw(cx);
+            })
+            .child(
+                div()
+                    .id("sp-q-box")
+                    .min_h(px(92.))
+                    .max_h(px(176.))
+                    .overflow_hidden()
+                    .p(px(8.))
+                    .rounded(px(8.))
+                    .bg(p.s1)
+                    .border_1()
+                    .border_color(if focused { alpha(p.ok, 0.6) } else { p.line })
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(p.t1)
+                    .cursor_text()
+                    .children(lines.into_iter().map(|l| div().whitespace_nowrap().overflow_hidden().child(l)))
+                    .child(div().flex().items_center().child(div().w(px(1.)).h(px(13.)).bg(p.ok)))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&fh_click, cx);
+                        crate::chinh::redraw(cx);
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(p.t3)
+                            .child(format!("Nhận {n_valid} quicklink hợp lệ · dòng sai bị bỏ qua · lưu xong dùng ngay lần mở Spotlight kế tiếp.")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(Btn::new("sp-q-cancel", "Huỷ").ghost().on_click(|_, window, cx| {
+                                cd_mut(cx).sp_open = false;
+                                crate::chinh::focus_root(window, cx);
+                                crate::chinh::redraw(cx);
+                            }))
+                            .child(Btn::new("sp-q-save", "Lưu").pri().on_click(|_, window, cx| {
+                                let raw = cd(cx).sp_raw.clone();
+                                let mut p = sprefs::load_prefs();
+                                p.quicklinks = raw;
+                                sprefs::save_prefs(&p);
+                                cd_mut(cx).sp_open = false;
+                                crate::chinh::focus_root(window, cx);
+                                crate::chinh::redraw(cx);
+                            })),
+                    ),
+            );
+        rows.push(editor.into_any_element());
+    }
+
+    let app_slice = apps.as_slice();
+    let favs: Vec<(String, String)> =
+        prefs.favorites.iter().map(|k| (pref_entry_label(k, app_slice), k.clone())).collect();
+    rows.push(pref_list_box(cx, format!("Đã ghim ({})", favs.len()), "Chưa ghim mục nào — bấm Ctrl+K trên một kết quả trong Spotlight để ghim.", favs, "Bỏ ghim", 0));
+
+    let aliases: Vec<(String, String)> = prefs
+        .aliases
+        .iter()
+        .map(|(k, a)| (format!("{} → {a}", pref_entry_label(k, app_slice)), k.clone()))
+        .collect();
+    rows.push(pref_list_box(cx, format!("Bí danh ({})", aliases.len()), "Chưa đặt bí danh — Ctrl+K › Đặt bí danh trong Spotlight.", aliases, "Xoá", 1));
+
+    let hidden: Vec<(String, String)> =
+        prefs.hidden.iter().map(|k| (pref_entry_label(k, app_slice), k.clone())).collect();
+    rows.push(pref_list_box(cx, format!("Đã ẩn khỏi tìm kiếm ({})", hidden.len()), "Chưa ẩn mục nào.", hidden, "Bỏ ẩn", 2));
+
+    card_t(cx, "Spotlight", Some(("tìm kiếm & yêu thích", false)), rows)
 }
 
 /// Thẻ "Widget Spotlight": bật/tắt cả hàng, bật/tắt + sắp xếp từng widget, thêm widget tùy biến (lệnh chạy theo chu kỳ).
