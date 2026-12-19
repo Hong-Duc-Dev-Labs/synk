@@ -13,6 +13,32 @@ use crate::sys;
 
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// nhãn nổi khi rê chuột lên nút trong lớp phủ / thanh công cụ
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(rgb(0x1c1c1e))
+            .border_1()
+            .border_color(rgba(0xffffff2e))
+            .text_size(px(11.5))
+            .line_height(px(16.))
+            .text_color(rgb(0xf2f2f5))
+            .whitespace_nowrap()
+            .child(self.0.to_string())
+    }
+}
+
+/// tooltip cho `Stateful<Div>`: `el.tooltip(tip("Tên chức năng"))`
+fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let t: SharedString = text.into();
+    move |_, cx| AnyView::from(cx.new(|_| Tip(t.clone())))
+}
+
 struct Ctx {
     shot: Arc<Shot>,
     /// 1.0.21: ảnh nền lớp phủ trong bộ nhớ (trước: file tạm tên cố định → GPUI giữ ảnh theo đường dẫn, lần chụp sau hiện ảnh CŨ)
@@ -648,6 +674,22 @@ impl Ov {
         .detach();
     }
 
+    /// Quay màn hình: bấm trên thanh công cụ khi đã khoanh → quay đúng vùng chọn;
+    /// chưa khoanh → quay cả màn đang có con trỏ (như F). Đang quay thì bấm lại để dừng.
+    fn start_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.done {
+            return;
+        }
+        if synk_core::rec::is_on() {
+            synk_core::rec::stop();
+            self.finish(None, true, window, cx);
+            return;
+        }
+        self.c.mode = 1;
+        let r = self.sel();
+        self.finish(r, false, window, cx);
+    }
+
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.done {
             return;
@@ -741,7 +783,22 @@ impl Ov {
             let h = restore;
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(150)).await; // chờ lớp phủ tắt hẳn
-                cx.update(|cx| crate::quay::begin(cx, r, h));
+                cx.update(|cx| {
+                    // quay từ lớp phủ chụp (nút Quay màn hình): thu cửa sổ chính nếu đang hiện để không lọt vào video,
+                    // quay xong hiện lại như chế độ quay thường
+                    let h = h.or_else(|| {
+                        let hw = crate::chinh::main_hwnd(cx)?;
+                        if unsafe { IsWindowVisible(hw).as_bool() && !IsIconic(hw).as_bool() } {
+                            unsafe {
+                                let _ = ShowWindow(hw, SW_MINIMIZE);
+                            }
+                            Some(hw)
+                        } else {
+                            None
+                        }
+                    });
+                    crate::quay::begin(cx, r, h);
+                });
             })
             .detach();
             return;
@@ -1081,7 +1138,7 @@ impl Render for Ov {
             // 1.0.12 — thanh 2 dòng giống web (Cap.svelte .cap-bar.cb2): trên = công cụ vẽ (icon) + nút màu/độ dày;
             // dưới = Copy chữ · Dịch | Hoàn tác · Khoanh lại · Bỏ | Xong · X
             let fg = rgb(0xc9c9cf);
-            let btn = |id: &'static str, ico: &'static str, on: bool| {
+            let btn = |id: &'static str, ico: &'static str, on: bool, name: &'static str| {
                 div()
                     .id(id)
                     .size(px(30.))
@@ -1094,13 +1151,15 @@ impl Render for Ov {
                     .when(on, |d| d.bg(rgba(0xffffff24)))
                     .hover(|s| s.bg(rgba(0xffffff14)))
                     .child(synk_ui::icons::icon(ico, 17., if on { rgb(0xffffff) } else { fg }))
+                    .tooltip(tip(name))
             };
             const ICO: [&str; 7] = ["cb-arrow", "cb-rect", "cb-ellipse", "cb-pen", "cb-marker", "cb-num", "cb-blur"];
             const TID: [&str; 7] = ["t0", "t1", "t2", "t3", "t4", "t5", "t6"];
             let mut tools = div().flex().flex_1().justify_between().gap(px(1.)).p(px(2.)).rounded(px(12.)).bg(rgba(0xffffff0d));
-            for (i, (k, _)) in KINDS.iter().enumerate() {
+            for (i, (k, name)) in KINDS.iter().enumerate() {
                 let k = *k;
-                tools = tools.child(btn(TID[i], ICO[i], ed.tool == k).on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                let name = *name;
+                tools = tools.child(btn(TID[i], ICO[i], ed.tool == k, name).on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if let Some(e) = this.edit.as_mut() {
                         e.tool = k;
@@ -1121,6 +1180,7 @@ impl Render for Ov {
                 .when(self.pal, |d| d.bg(rgba(0xffffff24)))
                 .hover(|s| s.bg(rgba(0xffffff14)))
                 .child(div().size(px(20.)).rounded(px(10.)).bg(rgb(ed.color)).border_1().border_color(rgba(0xffffff4d)).flex().items_center().justify_center().child(div().size(px(dot)).rounded(px(dot / 2.)).bg(rgba(0x0000008c))))
+                .tooltip(tip("Màu và độ dày nét"))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.pal = !this.pal;
@@ -1129,8 +1189,8 @@ impl Render for Ov {
                 }));
             let row1 = div().flex().items_center().gap(px(4.)).child(tools).child(palb);
             let sep = || div().w(px(1.)).h(px(20.)).mx(px(2.)).flex_none().bg(rgba(0xffffff1f));
-            let act = |id: &'static str, ico: &'static str, f: fn(&mut Ov, &mut Window, &mut Context<Ov>)| {
-                btn(id, ico, false).on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+            let act = |id: &'static str, ico: &'static str, name: &'static str, f: fn(&mut Ov, &mut Window, &mut Context<Ov>)| {
+                btn(id, ico, false, name).on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     f(this, w, cx);
                 }))
@@ -1151,6 +1211,7 @@ impl Render for Ov {
                 .hover(|s| s.opacity(0.92))
                 .child(synk_ui::icons::icon("cb-ok", 17., rgb(0x111111)))
                 .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x111111)).child("Xong"))
+                .tooltip(tip("Xong (Enter) — lưu ảnh + chép vào bộ nhớ đệm"))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     let r = this.sel();
@@ -1164,33 +1225,53 @@ impl Render for Ov {
                 .rounded(px(12.))
                 .bg(rgba(0xffffff0d))
                 // 1.0.25: Copy chữ — Google Lens đọc chữ (mọi ngôn ngữ) + tô dấu từng dòng như Lens
-                .child(btn("ocr", "cb-ocr", self.ocr_bands.is_some()).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                .child(btn("ocr", "cb-ocr", self.ocr_bands.is_some(), "Copy chữ trong ảnh — Google Lens đọc chữ rồi chép; bấm lại để ẩn dấu").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     this.run_ocr(w, cx);
                 })))
                 // 1.0.25: Dịch — Google Lens dịch + vẽ chữ dịch đè lên ảnh; bấm lại = xem ảnh gốc / bản dịch
-                .child(btn("tr", "cb-tr", tr_on).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                .child(btn("tr", "cb-tr", tr_on, "Dịch chữ trong ảnh — bấm lại để xem ảnh gốc / bản dịch").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     this.run_translate(w, cx);
                 })))
-                .child(btn("caret", "cb-caret", self.tr_menu).w(px(22.)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                .child(btn("caret", "cb-caret", self.tr_menu, "Ngôn ngữ dịch · Dịch bằng Google Lens").w(px(22.)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.tr_menu = !this.tr_menu;
                     this.pal = false;
                     cx.notify();
                 })))
-                .child(act("lens", "cb-search", |this, w, cx| {
+                .child(act("lens", "cb-search", "Tìm ảnh này bằng Google Lens (ảnh được gửi lên Google)", |this, w, cx| {
                     this.c.mode = 6;
                     let r = this.sel();
                     this.finish(r, false, w, cx);
+                }));
+            // nút quay màn hình: đang quay = dừng; chưa quay = quay đúng vùng đang khoanh
+            let rec_on = synk_core::rec::is_on();
+            let recb = div()
+                .id("cb-rec")
+                .size(px(30.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(rec_on, |d| d.bg(rgba(0xd9484833)))
+                .hover(|s| s.bg(rgba(0xd9484826)))
+                .child(synk_ui::icons::icon("cp-cam", 17., rgb(0xff6b6b)))
+                .tooltip(tip(if rec_on { "Dừng quay màn hình" } else { "Quay màn hình vùng chọn (có thanh Dừng/Huỷ khi đang quay)" }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    this.start_record(w, cx);
                 }));
             let row2 = div()
                 .flex()
                 .items_center()
                 .gap(px(4.))
                 .child(group2)
+                .child(recb)
                 .child(sep())
-                .child(act("un", "cb-undo", |this, _, cx| {
+                .child(act("un", "cb-undo", "Hoàn tác (Ctrl+Z)", |this, _, cx| {
                     if let Some(e) = this.edit.as_mut() {
                         if let Some(sh) = e.shapes.pop() {
                             e.redo.push(sh);
@@ -1198,7 +1279,7 @@ impl Render for Ov {
                     }
                     cx.notify();
                 }))
-                .child(act("re", "cb-redo", |this, _, cx| {
+                .child(act("re", "cb-redo", "Làm lại (Ctrl+Y)", |this, _, cx| {
                     if let Some(e) = this.edit.as_mut() {
                         if let Some(sh) = e.redo.pop() {
                             e.shapes.push(sh);
@@ -1206,7 +1287,7 @@ impl Render for Ov {
                     }
                     cx.notify();
                 }))
-                .child(act("rs", "cb-resel", |this, _, cx| {
+                .child(act("rs", "cb-resel", "Khoanh vùng khác", |this, _, cx| {
                     this.edit = None;
                     this.drag = None;
                     this.pal = false;
@@ -1214,10 +1295,10 @@ impl Render for Ov {
                     this.ocr_bands = None;
                     cx.notify();
                 }))
-                .child(act("del", "cb-del", |this, w, cx| this.finish(None, true, w, cx)))
+                .child(act("del", "cb-del", "Bỏ ảnh này (Esc)", |this, w, cx| this.finish(None, true, w, cx)))
                 .child(sep())
                 .child(ok)
-                .child(act("x", "fly-x", |this, w, cx| this.finish(None, true, w, cx)));
+                .child(act("x", "fly-x", "Thoát (Esc) — huỷ ảnh này", |this, w, cx| this.finish(None, true, w, cx)));
             let tb = div()
                 .id("cb2")
                 .absolute()
@@ -1234,7 +1315,8 @@ impl Render for Ov {
                 .child(row2);
             const BAR_H: f32 = 84.;
             // 1.0.20: 372 → 404 — hàng dưới cần ~398 px (nhóm chữ 119 · 4 nút 120 · Xong ~73 · ✕ 30 · 2 vạch · khe 4), trước đó ✕ lòi ra ngoài mép
-            const BAR_W: f32 = 404.;
+            // thêm nút Quay màn hình (30 + khe 4) → 438
+            const BAR_W: f32 = 438.;
             // 1.0.19: bám màn chứa đáy-giữa vùng chọn (vùng có thể trải 2 màn; khoảng trống giữa 2 màn lệch cỡ không hiện được)
             let (ml, mt, mr, mb) = self.mon((x0 + x1) / 2., y1.min(vh - 1.));
             let below = y1 + 10. + BAR_H < mb;
@@ -1340,6 +1422,7 @@ impl Render for Ov {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgba(0xffffff14)))
                             .child(div().size(px(18.)).rounded(px(9.)).bg(rgb(c)).map(|d| if on { d.border_2().border_color(rgb(0xffffff)) } else { d.border_1().border_color(rgba(0xffffff40)) }))
+                            .tooltip(tip(format!("#{:06X}", c)))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(e) = this.edit.as_mut() {
@@ -1365,6 +1448,7 @@ impl Render for Ov {
                             .when(on, |d| d.bg(rgba(0xffffff24)))
                             .hover(|s| s.bg(rgba(0xffffff14)))
                             .child(div().size(px(s)).rounded(px(s / 2.)).bg(if on { rgb(0xffffff) } else { fg }))
+                            .tooltip(tip(format!("Độ dày nét: {}", ["mảnh", "vừa", "dày"][i])))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(e) = this.edit.as_mut() {
@@ -1400,8 +1484,49 @@ impl Render for Ov {
         if self.drag.is_none() {
             // 1.0.19: dòng gợi ý hiện giữa màn đang có con trỏ
             let (ml, mt, mr, _) = self.mon(self.cur.0, self.cur.1);
+            let rec_on = synk_core::rec::is_on();
+            // nút quay ngay trong dòng gợi ý (chưa khoanh vùng): quay cả màn đang có con trỏ; đang quay thì dừng
+            let rec_hint = (self.c.mode != 2).then(|| {
+                div()
+                    .id("rec-hint")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .ml(px(6.))
+                    .px(px(9.))
+                    .py(px(3.))
+                    .rounded(px(999.))
+                    .bg(rgba(0xd94848e6))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xe35a5a)))
+                    .child(synk_ui::icons::icon(if rec_on { "cb-ok" } else { "cp-cam" }, 13., rgb(0xffffff)))
+                    .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(if rec_on { "Dừng quay" } else { "Quay màn hình" }))
+                    .tooltip(tip(if rec_on { "Dừng quay màn hình" } else { "Quay màn hình cả màn đang có con trỏ (có thanh Dừng/Huỷ khi đang quay)" }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.start_record(w, cx);
+                    }))
+            });
             root = root.child(
-                div().absolute().top(px(mt + 24.)).left(px((ml + mr) / 2. - 290.)).w(px(580.)).py(px(6.)).rounded(px(999.)).bg(rgb(0x1c1c1e)).text_size(px(12.)).text_color(rgb(0xffffff)).flex().justify_center().child(match self.c.mode { 1 => "Kéo chọn vùng để QUAY · F = cả màn · Esc = huỷ", 5 => "Kéo chọn vùng để chụp rồi VẼ CHÚ THÍCH · Esc = huỷ", 2 => "Rê chuột tới màu cần hút · bấm = chép HEX · Esc = huỷ", _ => "Kéo chọn vùng → vẽ · Google Lens: chép chữ · dịch (vẽ đè) · tìm ảnh · F = cả màn · Esc = huỷ" }),
+                div()
+                    .absolute()
+                    .top(px(mt + 24.))
+                    .left(px((ml + mr) / 2. - 370.))
+                    .w(px(740.))
+                    .py(px(5.))
+                    .pl(px(14.))
+                    .pr(px(if rec_hint.is_some() { 5. } else { 14. }))
+                    .rounded(px(999.))
+                    .bg(rgb(0x1c1c1e))
+                    .text_size(px(12.))
+                    .text_color(rgb(0xffffff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(div().min_w_0().whitespace_nowrap().overflow_hidden().child(match self.c.mode { 1 => "Kéo chọn vùng để QUAY · F = cả màn · Esc = huỷ", 5 => "Kéo chọn vùng để chụp rồi VẼ CHÚ THÍCH · Esc = huỷ", 2 => "Rê chuột tới màu cần hút · bấm = chép HEX · Esc = huỷ", _ => "Kéo chọn vùng → vẽ · Google Lens: chép chữ · dịch (vẽ đè) · tìm ảnh · F = cả màn · Esc = huỷ" }))
+                    .when_some(rec_hint, |d, b| d.child(b)),
             );
             if !self.notice.is_empty() {
                 root = root.child(

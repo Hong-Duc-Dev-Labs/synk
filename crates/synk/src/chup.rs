@@ -33,6 +33,10 @@ struct Cp {
     /// Copy chữ / Dịch: chữ đọc được, bản dịch, ngôn ngữ đích (0 vi · 1 en)
     ocr: String,
     tr: String,
+    /// dòng đang chọn trong kết quả OCR (chỉ số dòng, đầu..=cuối) — kéo chuột / bấm để chọn một phần chữ
+    ocr_sel: Option<(usize, usize)>,
+    /// dòng neo khi kéo chọn (Shift + bấm mở rộng từ dòng này)
+    ocr_anchor: Option<usize>,
     to_en: bool,
     was_rec: bool,
     /// 1.0.27: đang chờ bấm tổ hợp phím mới cho khoá cài đặt này
@@ -140,7 +144,34 @@ pub fn text_done(cx: &mut App, ocr: String, tr: String) {
     let cp = cx.default_global::<Cp>();
     cp.ocr = ocr;
     cp.tr = tr;
+    cp.ocr_sel = None;
+    cp.ocr_anchor = None;
     redraw(cx);
+}
+
+/// Chữ OCR → các dòng để chọn từng dòng (bỏ dòng trống ở cuối).
+fn ocr_lines(text: &str) -> Vec<&str> {
+    let mut v: Vec<&str> = text.lines().collect();
+    while v.last().is_some_and(|l| l.trim().is_empty()) {
+        v.pop();
+    }
+    v
+}
+
+/// Chuẩn hoá vùng chọn dòng về [đầu, cuối] nằm trong `n` dòng; None nếu chưa chọn / rỗng.
+fn clamp_sel(sel: Option<(usize, usize)>, n: usize) -> Option<(usize, usize)> {
+    let (a, b) = sel?;
+    if n == 0 {
+        return None;
+    }
+    let last = n - 1;
+    Some((a.min(b).min(last), a.max(b).min(last)))
+}
+
+/// Chữ của phần dòng đã chọn (nối bằng xuống dòng, giữ đúng nội dung OCR).
+fn selected_text(lines: &[&str], sel: Option<(usize, usize)>) -> String {
+    let Some((a, b)) = clamp_sel(sel, lines.len()) else { return String::new(); };
+    lines[a..=b].join("\n")
 }
 
 pub fn target_en(cx: &mut App) -> bool {
@@ -785,7 +816,86 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                 )
                 .child(div().text_size(px(12.)).text_color(p.t1).child(body))
         };
-        let mut c = card(p).gap(px(8.)).child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Chữ trong ảnh")).child(blk("Chữ đọc được".into(), cp.ocr.clone(), "tx-c1"));
+        // Chữ đọc được: chọn từng dòng / kéo nhiều dòng (Shift + bấm mở rộng) rồi chép phần chọn;
+        // nút "Chép tất cả" giữ nguyên hành vi chép toàn bộ chữ như trước.
+        let lines = ocr_lines(&cp.ocr);
+        let sel = clamp_sel(cp.ocr_sel, lines.len());
+        let picked = selected_text(&lines, cp.ocr_sel);
+        let picked_chars = picked.chars().count();
+        let picked_lines = sel.map(|(a, b)| b - a + 1).unwrap_or(0);
+        let mut rows = div().id("ocr-lines").flex().flex_col().gap(px(1.)).max_h(px(320.)).overflow_y_scroll();
+        for (i, line) in lines.iter().enumerate() {
+            let on = sel.map(|(a, b)| i >= a && i <= b).unwrap_or(false);
+            let text = line.to_string();
+            rows = rows.child(
+                div()
+                    .id(("ocr-line", i))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(alpha(p.ok, 0.24)))
+                    .hover(|s| s.bg(alpha(p.ok, 0.16)))
+                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let cp = cx.global_mut::<Cp>();
+                        let anchor = if e.modifiers.shift { cp.ocr_anchor.unwrap_or(i) } else { i };
+                        cp.ocr_anchor = Some(anchor);
+                        cp.ocr_sel = Some((anchor.min(i), anchor.max(i)));
+                        redraw(cx);
+                    })
+                    .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        let cp = cx.global_mut::<Cp>();
+                        if let Some(a) = cp.ocr_anchor {
+                            let ns = (a.min(i), a.max(i));
+                            if cp.ocr_sel != Some(ns) {
+                                cp.ocr_sel = Some(ns);
+                                redraw(cx);
+                            }
+                        }
+                    })
+                    .child(div().w(px(22.)).flex_none().pt(px(1.)).font_family(FONT_MONO).text_size(px(9.5)).text_color(if on { p.ok } else { p.t3 }).child(format!("{}", i + 1)))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(18.)).text_color(p.t1).child(text)),
+            );
+        }
+        let all = cp.ocr.clone();
+        let picked_copy = picked.clone();
+        let ocr_blk = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(p.s3)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w_0().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t3).child(if sel.is_some() {
+                        format!("Chữ đọc được · đã chọn {picked_lines} dòng ({picked_chars} ký tự)")
+                    } else {
+                        "Chữ đọc được · kéo chọn từng dòng để chép một phần".to_string()
+                    }))
+                    .child(Btn::new("tx-copy-sel", if sel.is_some() { format!("Chép phần chọn ({picked_lines} dòng)") } else { "Chép phần chọn".to_string() }).ghost().disabled(sel.is_none()).on_click(move |_, _, cx| {
+                        if !picked_copy.is_empty() {
+                            let _ = capture::set_text(&picked_copy);
+                            say(cx, format!("Đã chép {} dòng đã chọn", picked_copy.lines().count()));
+                        }
+                    }))
+                    .child(Btn::new("tx-c1", "Chép tất cả").ghost().on_click(move |_, _, cx| {
+                        let _ = capture::set_text(&all);
+                        say(cx, "Đã chép toàn bộ chữ trong ảnh");
+                    })),
+            )
+            .child(rows);
+        let mut c = card(p).gap(px(8.)).child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Chữ trong ảnh")).child(ocr_blk);
         if !cp.tr.is_empty() {
             c = c.child(blk(if cp.to_en { "Bản dịch (Anh)".into() } else { "Bản dịch (Việt)".into() }, cp.tr.clone(), "tx-c2"));
         }
@@ -1186,4 +1296,36 @@ pub fn tr_en(cx: &App) -> bool {
 pub fn set_tr_en(cx: &mut App, en: bool) {
     cx.default_global::<Cp>().to_en = en;
     synk_core::settings::set_setting("tr_to", if en { "en" } else { "vi" });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn ocr_lines_drops_trailing_blank_only() {
+        assert_eq!(ocr_lines("một\nhai\n\nba\n\n"), vec!["một", "hai", "", "ba"]);
+        assert!(ocr_lines("").is_empty());
+        assert!(ocr_lines("\n \n").is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn clamp_sel_orders_and_bounds() {
+        assert_eq!(clamp_sel(None, 5), None);
+        assert_eq!(clamp_sel(Some((1, 2)), 0), None);
+        assert_eq!(clamp_sel(Some((3, 1)), 5), Some((1, 3)));
+        assert_eq!(clamp_sel(Some((2, 99)), 4), Some((2, 3)));
+        assert_eq!(clamp_sel(Some((99, 99)), 4), Some((3, 3)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn selected_text_joins_only_picked_lines() {
+        let lines = ocr_lines("dòng một\ndòng hai\ndòng ba");
+        assert_eq!(selected_text(&lines, None), "");
+        assert_eq!(selected_text(&lines, Some((1, 1))), "dòng hai");
+        assert_eq!(selected_text(&lines, Some((2, 0))), "dòng một\ndòng hai\ndòng ba");
+        assert_eq!(selected_text(&lines, Some((0, 99))), "dòng một\ndòng hai\ndòng ba");
+        // Chép tất cả vẫn là toàn bộ chữ OCR gốc
+        assert_eq!(selected_text(&lines, clamp_sel(Some((0, lines.len() - 1)), lines.len())), "dòng một\ndòng hai\ndòng ba");
+    }
 }
