@@ -162,7 +162,13 @@ fn scan_class(guid: &GUID, out: &mut BTreeMap<String, BtDevice>) {
             if name.is_empty() {
                 continue;
             }
-            let e = out.entry(addr.clone()).or_insert_with(|| BtDevice { addr, name: String::new(), battery: None, charging: false, connected: true });
+            let mut st = CM_DEVNODE_STATUS_FLAGS(0);
+            let mut prob = CM_PROB(0);
+            let connected = CM_Get_DevNode_Status(&mut st, &mut prob, info.DevInst, 0).0 == 0 && (st.0 & DN_STARTED.0) != 0;
+            let e = out.entry(addr.clone()).or_insert_with(|| BtDevice { addr, name: String::new(), battery: None, charging: false, connected: false });
+            if connected {
+                e.connected = true;
+            }
             // ưu tiên tên thiết bị thật (ngắn, không phải node dịch vụ) hơn tên node con
             if e.name.is_empty() || battery.is_some() || (name.len() < e.name.len() && is_service_node(&e.name)) {
                 e.name = name;

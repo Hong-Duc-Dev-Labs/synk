@@ -6,6 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::path::PathBuf;
+use std::sync::mpsc;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -112,12 +114,29 @@ impl Default for SpotWidgetsCfg {
 impl SpotWidgetsCfg {
     /// Nạp từ file cài đặt, bổ sung widget có sẵn còn thiếu, bỏ mục rác.
     pub fn load() -> Self {
-        let mut cfg = settings::setting("spot_widgets").and_then(|s| serde_json::from_str::<SpotWidgetsCfg>(&s).ok()).unwrap_or_default();
+        let raw = settings::setting("spot_widgets");
+        let mut cfg = match raw.as_deref() {
+            Some(s) => match serde_json::from_str::<SpotWidgetsCfg>(s) {
+                Ok(c) => c,
+                Err(_) => {
+                    // JSON hỏng: giữ bản gốc vào file sao lưu thay vì âm thầm mất widget tự định nghĩa
+                    backup_raw(s);
+                    SpotWidgetsCfg::default()
+                }
+            },
+            None => SpotWidgetsCfg::default(),
+        };
         cfg.reconcile();
         cfg
     }
 
     pub fn save(&self) -> String {
+        // file đang hỏng (người dùng sửa tay) → sao lưu bản cũ trước khi ghi đè
+        if let Some(old) = settings::setting("spot_widgets") {
+            if serde_json::from_str::<SpotWidgetsCfg>(&old).is_err() {
+                backup_raw(&old);
+            }
+        }
         let s = serde_json::to_string(self).unwrap_or_default();
         settings::set_setting("spot_widgets", &s);
         s
@@ -135,7 +154,7 @@ impl SpotWidgetsCfg {
                 continue;
             }
             if it.is_custom() {
-                it.secs = it.secs.clamp(1, 86_400);
+                it.secs = it.secs.clamp(5, 86_400);
                 if it.shell != "cmd" {
                     it.shell = "powershell".into();
                 }
@@ -149,6 +168,17 @@ impl SpotWidgetsCfg {
             }
         }
         self.items = out;
+    }
+}
+
+fn backup_path() -> PathBuf {
+    settings::settings_file().with_file_name("spot-widgets-backup.json")
+}
+
+fn backup_raw(raw: &str) {
+    let p = backup_path();
+    if std::fs::read_to_string(&p).ok().as_deref() != Some(raw) {
+        let _ = std::fs::write(p, raw);
     }
 }
 
@@ -257,8 +287,8 @@ pub struct WidgetData {
     pub top_mem: Vec<ProcInfo>,
     pub time: String,
     pub date: String,
-    /// phần trăm pin, đang sạc; None = không có pin
-    pub battery: Option<(u8, bool)>,
+    /// (phần trăm pin, đang sạc, đã cắm sạc); None = không có pin
+    pub battery: Option<(u8, bool, bool)>,
     pub net_down: f64,
     pub net_up: f64,
     pub net_name: String,
@@ -291,59 +321,218 @@ static CUSTOM: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(|| Mutex::
 
 const CUSTOM_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// chạy lệnh (không hiện cửa sổ console), giới hạn thời gian, trả dòng đầu stdout.
-fn run_cmd(shell: &str, cmd: &str, timeout: Duration) -> Result<String, String> {
-    use std::process::{Command, Stdio};
+#[cfg(windows)]
+struct Job(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    /// Gắn tiến trình con vào Job Object có KILL_ON_JOB_CLOSE để không sót tiến trình mồ côi.
+    fn attach(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        unsafe {
+            let h = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+            let job = Job(h);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .ok()?;
+            AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle() as _)).ok()?;
+            Some(job)
+        }
+    }
+
+    fn terminate(&self) {
+        unsafe {
+            let _ = windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Giải mã output: ưu tiên UTF-8 (2 shell đã ép codepage 65001), lỗi thì thử codepage OEM.
+fn decode_output(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Globalization::{GetOEMCP, MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+        let cp = GetOEMCP();
+        let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+        let n = MultiByteToWideChar(cp, flags, bytes, None);
+        if n > 0 {
+            let mut w = vec![0u16; n as usize];
+            let got = MultiByteToWideChar(cp, flags, bytes, Some(&mut w));
+            if got > 0 {
+                w.truncate(got as usize);
+                return crate::util::from_wide(&w);
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+fn read_capped(mut pipe: impl Read) -> Vec<u8> {
+    const CAP: usize = 64 * 1024;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < CAP {
+                    let take = (CAP - out.len()).min(n);
+                    out.extend_from_slice(&buf[..take]);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn shell_command(shell: &str, cmd: &str) -> std::process::Command {
+    use std::process::Command;
     let mut c = if shell == "cmd" {
         let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
+        // raw_arg: giữ nguyên dấu " trong lệnh người dùng; /S bỏ cặp ngoặc ngoài cùng; chcp 65001 để tiếng Việt ra UTF-8
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.raw_arg(format!("/D /S /C \"chcp 65001>nul & {cmd}\""));
+        }
+        #[cfg(not(windows))]
+        {
+            c.args(["/C", cmd]);
+        }
         c
     } else {
         let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd]);
+        let script = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Text.Encoding]::UTF8;$ProgressPreference='SilentlyContinue';{cmd}"
+        );
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]);
         c
     };
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    c
+}
+
+/// chạy lệnh (không hiện cửa sổ console), giới hạn cả thời gian chạy lẫn đọc pipe, trả dòng đầu stdout.
+fn run_cmd(shell: &str, cmd: &str, timeout: Duration) -> Result<String, String> {
+    let mut c = shell_command(shell, cmd);
     let mut child = c.spawn().map_err(|e| format!("không chạy được: {e}"))?;
+    #[cfg(windows)]
+    let job = Job::attach(&child);
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
+    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    let tx_out = tx.clone();
+    let tx_err = tx.clone();
+    drop(tx);
     let t_out = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(p) = out_pipe.as_mut() {
-            let _ = p.read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).to_string()
+        let bytes = out_pipe.take().map(read_capped).unwrap_or_default();
+        let _ = tx_out.send((true, bytes));
     });
     let t_err = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(p) = err_pipe.as_mut() {
-            let _ = p.read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).to_string()
+        let bytes = err_pipe.take().map(read_capped).unwrap_or_default();
+        let _ = tx_err.send((false, bytes));
     });
-    let start = Instant::now();
-    let status = loop {
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut wait_err: Option<String> = None;
+    let mut status = None;
+    loop {
         match child.try_wait() {
-            Ok(Some(st)) => break Ok(st),
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err("quá thời gian".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(35));
+            Ok(Some(st)) => {
+                status = Some(st);
+                break;
             }
-            Err(e) => break Err(e.to_string()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) => {
+                wait_err = Some(e.to_string());
+                break;
+            }
         }
-    };
-    let st = status?;
-    let out = t_out.join().unwrap_or_default();
-    let err = t_err.join().unwrap_or_default();
+    }
+    // Kết thúc shell (hoặc quá giờ) thì dọn cả cây tiến trình để pipe được đóng, tránh treo đọc
+    #[cfg(windows)]
+    if let Some(j) = job.as_ref() {
+        j.terminate();
+    }
+    if timed_out || wait_err.is_some() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    // Đọc output có hạn chót: tiến trình con cầm pipe (vd start /b, adb) không làm widget kẹt "Đang chạy…"
+    let drain = if timed_out { Duration::from_millis(150) } else { Duration::from_millis(500) };
+    let drain_end = Instant::now() + drain;
+    let mut out_bytes = Vec::new();
+    let mut err_bytes = Vec::new();
+    let mut got = 0;
+    while got < 2 {
+        let rem = drain_end.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(rem) {
+            Ok((is_out, b)) => {
+                if is_out {
+                    out_bytes = b;
+                } else {
+                    err_bytes = b;
+                }
+                got += 1;
+            }
+            Err(_) => break,
+        }
+    }
+    // thread đọc vẫn kẹt (nếu Job không gắn được) thì bỏ mặc, không join vô hạn
+    if got == 2 {
+        let _ = t_out.join();
+        let _ = t_err.join();
+    }
+
+    if let Some(e) = wait_err {
+        return Err(e);
+    }
+    if timed_out {
+        return Err("quá thời gian".into());
+    }
+    let st = status.ok_or_else(|| "không rõ trạng thái".to_string())?;
+    let out = decode_output(&out_bytes);
+    let err = decode_output(&err_bytes);
     let line = first_line(&out, 64);
     if st.success() {
         if line.is_empty() {
@@ -400,20 +589,28 @@ static BT_CACHE: LazyLock<Mutex<(Option<Instant>, Vec<(String, Option<u8>)>)>> =
 fn bt_now() -> Vec<(String, Option<u8>)> {
     let mut g = BT_CACHE.lock().unwrap();
     if g.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
-        let v = crate::bluetooth::list().into_iter().filter(|d| d.connected || d.battery.is_some()).take(3).map(|d| (d.name, d.battery)).collect();
+        // chỉ thiết bị đang kết nối thật (DevNode Started) và có pin
+        let v = crate::bluetooth::list().into_iter().filter(|d| d.connected && d.battery.is_some()).take(3).map(|d| (d.name, d.battery)).collect();
         *g = (Some(Instant::now()), v);
     }
     g.1.clone()
 }
 
-fn battery_now() -> Option<(u8, bool)> {
+fn battery_now() -> Option<(u8, bool, bool)> {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s).ok()? };
-    if s.BatteryFlag == 128 || s.BatteryLifePercent == 255 {
+    if s.BatteryFlag == 128 || s.BatteryFlag == 255 || s.BatteryLifePercent == 255 {
         return None;
     }
-    Some((s.BatteryLifePercent, s.ACLineStatus == 1))
+    let plugged = s.ACLineStatus == 1;
+    let charging = (s.BatteryFlag & 8) != 0;
+    Some((s.BatteryLifePercent, charging, plugged))
+}
+
+/// Xoá kết quả widget tùy biến khi đóng Spotlight để lần mở sau không hiện kết quả cũ như mới.
+pub fn invalidate_custom() {
+    CUSTOM.lock().unwrap().clear();
 }
 
 /// Ảnh chụp nhanh lúc mở Spotlight: bỏ phần đo nặng (danh sách tiến trình, Bluetooth, widget tùy biến)
@@ -454,17 +651,20 @@ fn collect_inner(cfg: &SpotWidgetsCfg, heavy: bool) -> WidgetData {
         }
         d.ext_drives = m.drives.iter().filter(|x| x.usb && x.total > 0).map(|x| (x.letter, x.free, x.total)).collect();
     }
-    if d.disk_total == 0 {
-        let letter = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).unwrap_or('C').to_ascii_uppercase();
-        if let Some(drv) = crate::drives::info(letter) {
-            d.disk_letter = drv.letter;
-            d.disk_free = drv.free;
-            d.disk_total = drv.total;
-        }
+    // dung lượng trống ổ hệ thống luôn lấy số mới (syscall rẻ) thay vì chờ metrics làm mới 60 giây
+    let letter = if d.disk_letter == '\0' {
+        std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).unwrap_or('C').to_ascii_uppercase()
+    } else {
+        d.disk_letter
+    };
+    if let Some((free, total)) = crate::drives::free(letter) {
+        d.disk_letter = letter.to_ascii_uppercase();
+        d.disk_free = free;
+        d.disk_total = total;
     }
 
     if heavy && (on.contains("top_cpu") || on.contains("top_mem")) {
-        let apps = crate::procs::snapshot().apps;
+        let apps = crate::procs::snapshot_all().apps;
         let mut all: Vec<ProcInfo> = apps.iter().map(|a| ProcInfo { name: a.name.clone(), cpu: a.cpu, ram: a.ram }).collect();
         all.sort_by(|a, b| b.ram.cmp(&a.ram));
         d.top_mem = all.iter().take(3).cloned().collect();
@@ -549,6 +749,31 @@ mod tests {
         assert_eq!(run_cmd("cmd", "echo xin chao& echo dong hai", Duration::from_secs(5)).unwrap(), "xin chao");
         let e = run_cmd("cmd", "ping -n 6 127.0.0.1 >nul", Duration::from_millis(250)).unwrap_err();
         assert_eq!(e, "quá thời gian");
+    }
+
+    #[test]
+    fn custom_cmd_keeps_quotes_and_reads_vietnamese_from_both_shells() {
+        assert_eq!(run_cmd("cmd", r#"echo "xin chao""#, Duration::from_secs(8)).unwrap(), "\"xin chao\"");
+        assert_eq!(run_cmd("cmd", "echo Xin chào", Duration::from_secs(8)).unwrap(), "Xin chào");
+        assert_eq!(run_cmd("powershell", "Write-Output 'Xin chào'", Duration::from_secs(15)).unwrap(), "Xin chào");
+    }
+
+    #[test]
+    fn custom_cmd_child_holding_pipe_does_not_hang() {
+        let t = Instant::now();
+        let out = run_cmd("cmd", r#"start /b powershell -NoProfile -Command "Start-Sleep 20" & echo done"#, Duration::from_secs(5));
+        assert_eq!(out.unwrap(), "done");
+        assert!(t.elapsed() < Duration::from_secs(4), "phải dọn cây tiến trình và trả về nhanh, mất {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn reconcile_clamps_manual_interval_to_five_seconds() {
+        let mut c = SpotWidgetsCfg {
+            bar: true,
+            items: vec![WidgetItem { id: "custom-1".into(), on: true, name: "A".into(), cmd: "echo ok".into(), shell: "cmd".into(), secs: 1 }],
+        };
+        c.reconcile();
+        assert_eq!(c.items[0].secs, 5);
     }
 
     #[test]

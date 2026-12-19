@@ -268,9 +268,12 @@ fn cpu_temp_now(c: &Components) -> Option<f32> {
     let mut best: Option<f32> = None;
     for x in c.iter() {
         let l = x.label().to_ascii_lowercase();
-        if ["cpu", "core", "package", "k10temp", "tctl", "coretemp"].iter().any(|k| l.contains(k)) {
+        // sysinfo trên Windows gọi cảm biến ACPI là "Computer"
+        if ["cpu", "core", "package", "k10temp", "tctl", "coretemp", "computer"].iter().any(|k| l.contains(k)) {
             if let Some(t) = x.temperature() {
-                best = Some(best.map_or(t, |b| b.max(t)));
+                if t.is_finite() && t > 0.0 && t < 130.0 {
+                    best = Some(best.map_or(t, |b| b.max(t)));
+                }
             }
         }
     }
@@ -392,6 +395,9 @@ fn run() {
         let tstat = stats.iter().find(|s| Some(s.letter) == target);
         let target_serial = target.and_then(|l| list.iter().find(|d| d.letter == l)).map(drive_stats::drive_key).unwrap_or_default();
         let smart = (!target_serial.is_empty()).then(|| drive_stats::smart(&target_serial)).flatten();
+        // widget "SSD": nhiệt ổ hệ thống (không phải ổ USB đang theo dõi)
+        let sys_serial = list.iter().find(|d| d.system).map(drive_stats::drive_key).unwrap_or_default();
+        let sys_smart = (!sys_serial.is_empty()).then(|| drive_stats::smart(&sys_serial)).flatten();
         let metrics = Metrics {
             cpu: sys.global_cpu_usage(),
             threads: sys.cpus().iter().map(|c| c.cpu_usage()).collect(),
@@ -410,7 +416,7 @@ fn run() {
             drives: list.clone(),
             drive_stats: stats,
             cpu_temp: cpu_temp_now(&comps),
-            ssd_temp: smart.as_ref().and_then(|s| s.temp_c).map(|t| t as f32),
+            ssd_temp: sys_smart.as_ref().and_then(|s| s.temp_c).map(|t| t as f32),
             smart,
         };
         // SYNK_DUMP=1: in số liệu ra console để kiểm tra (chỉ bản dev, bản thật không có console)

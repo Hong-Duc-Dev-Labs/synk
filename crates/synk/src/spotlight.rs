@@ -124,6 +124,7 @@ pub fn close(cx: &mut App, why: &str) {
 
 fn after_close(cx: &mut App, why: &str) {
     cx.default_global::<Spot>().win = None;
+    wcore::invalidate_custom();
     log(format!("spotlight: dong ({why})"));
 }
 
@@ -200,6 +201,7 @@ struct SpotWin {
     shown_at: Instant,
     scroll: ScrollHandle,
     apps: Arc<Vec<core::AppEntry>>,
+    apps_at: Instant,
     wcfg: SpotWidgetsCfg,
     wdata: WidgetData,
     wscroll: ScrollHandle,
@@ -215,7 +217,7 @@ impl SpotWin {
         let apps = core::apps();
         let query = std::env::var("SYNK_SPOT_Q").unwrap_or_default();
         let wcfg = SpotWidgetsCfg::load();
-        let wdata = wcore::collect_fast(&wcfg);
+        let wdata = if WidgetData::any_enabled(&wcfg) { wcore::collect_fast(&wcfg) } else { WidgetData::default() };
         let mut this = Self {
             query,
             hits: Vec::new(),
@@ -224,6 +226,7 @@ impl SpotWin {
             shown_at: Instant::now(),
             scroll: ScrollHandle::new(),
             apps,
+            apps_at: Instant::now(),
             wcfg,
             wdata,
             wscroll: ScrollHandle::new(),
@@ -231,22 +234,41 @@ impl SpotWin {
             _tasks: Vec::new(),
         };
         this.recompute();
-        // số liệu widget sống ~1 s/lần, chỉ chạy khi cửa sổ Spotlight còn mở (task bị huỷ khi đóng)
-        let cfg = this.wcfg.clone();
+        // số liệu widget sống ~1 s/lần, chỉ thu thập khi ô tìm kiếm trống + hàng widget bật; task bị huỷ khi đóng
         let tick = cx.spawn_in(window, async move |this, cx| {
             loop {
-                let c = cfg.clone();
-                let data = cx.background_spawn(async move { wcore::collect(&c) }).await;
-                let alive = this
-                    .update(cx, |t, cx| {
-                        t.wdata = data;
-                        cx.notify();
+                let cfg = this
+                    .update(cx, |t, _| {
+                        // danh sách app nền quét xong có thể cập nhật vào cache; định kỳ đọc lại cho cửa sổ đang mở
+                        if t.apps_at.elapsed() >= Duration::from_secs(60) {
+                            let fresh = core::apps();
+                            t.apps_at = Instant::now();
+                            if !Arc::ptr_eq(&t.apps, &fresh) {
+                                t.apps = fresh;
+                                t.recompute();
+                            }
+                        }
+                        if t.query.is_empty() && WidgetData::any_enabled(&t.wcfg) { Some(t.wcfg.clone()) } else { None }
                     })
-                    .is_ok();
-                if !alive {
-                    break;
+                    .ok()
+                    .flatten();
+                if let Some(c) = cfg {
+                    let data = cx.background_spawn(async move { wcore::collect(&c) }).await;
+                    let alive = this
+                        .update(cx, |t, cx| {
+                            if WidgetData::any_enabled(&t.wcfg) && t.query.is_empty() {
+                                t.wdata = data;
+                                cx.notify();
+                            }
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(1000)).await;
+                } else {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
                 }
-                cx.background_executor().timer(Duration::from_millis(1000)).await;
             }
         });
         this._tasks.push(tick);
@@ -270,9 +292,32 @@ impl SpotWin {
     }
 
     fn recompute(&mut self) {
+        // đọc lại ảnh chụp mới nhất (rẻ: chỉ clone Arc) để thấy kết quả quét nền AppsFolder
+        let fresh = core::apps();
+        if !Arc::ptr_eq(&self.apps, &fresh) {
+            self.apps = fresh;
+        }
+        self.apps_at = Instant::now();
         let path = core::path_hit(&self.query);
         self.hits = core::search_with(&self.query, &self.apps, path);
         self.selected = 0;
+    }
+
+    fn refresh_widgets_now(&mut self, cx: &mut Context<Self>) {
+        if !self.query.is_empty() || !WidgetData::any_enabled(&self.wcfg) {
+            return;
+        }
+        let c = self.wcfg.clone();
+        cx.spawn(async move |this, cx| {
+            let data = cx.background_spawn(async move { wcore::collect(&c) }).await;
+            let _ = this.update(cx, |t, cx| {
+                if WidgetData::any_enabled(&t.wcfg) && t.query.is_empty() {
+                    t.wdata = data;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn move_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -326,11 +371,15 @@ impl SpotWin {
                         self.recompute();
                         self.scroll.scroll_to_item(0);
                         cx.notify();
+                        self.refresh_widgets_now(cx);
                     }
                 } else if self.query.pop().is_some() {
                     self.recompute();
                     self.scroll.scroll_to_item(0);
                     cx.notify();
+                    if self.query.is_empty() {
+                        self.refresh_widgets_now(cx);
+                    }
                 }
             }
             "space" => {
@@ -340,12 +389,17 @@ impl SpotWin {
                 cx.notify();
             }
             _ => {
-                if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+                let altgr = k.modifiers.control && k.modifiers.alt && !k.modifiers.platform;
+                if !altgr && (k.modifiers.control || k.modifiers.alt || k.modifiers.platform) {
                     return;
                 }
                 if let Some(c) = &k.key_char {
                     if !c.is_empty() && !c.chars().any(char::is_control) {
-                        self.query.push_str(c);
+                        for cc in c.chars() {
+                            if !synk_core::telex::push(&mut self.query, cc) {
+                                self.query.push(cc);
+                            }
+                        }
                         self.recompute();
                         self.scroll.scroll_to_item(0);
                         cx.notify();
@@ -385,7 +439,7 @@ impl Render for SpotWin {
                     .text_size(px(15.))
                     .line_height(px(22.))
                     .text_color(if empty { p.t3 } else { p.t1 })
-                    .child(if empty { "Tìm ứng dụng, hành động, phép tính hoặc tìm trên web…".to_string() } else { self.query.clone() })
+                    .child(if empty { "Tìm ứng dụng, hành động, phép tính hoặc tìm trên web…".to_string() } else { tail_chars(&self.query, 68) })
                     .child(div().flex_none().w(px(1.5)).h(px(19.)).bg(p.ok)),
             )
             .child(
@@ -592,7 +646,8 @@ impl SpotWin {
     fn widgets_bar(&self, th: &synk_ui::theme::Theme) -> impl IntoElement {
         let p = &th.css;
         let d = &self.wdata;
-        let mut cards: Vec<AnyElement> = Vec::new();
+        let mut cards: Vec<(f32, AnyElement)> = Vec::new();
+        let mut push = |w: f32, el: AnyElement, cards: &mut Vec<(f32, AnyElement)>| cards.push((w, el));
         for it in self.wcfg.items.iter().filter(|i| i.on) {
             if it.is_custom() {
                 let out = d.custom.get(&it.id);
@@ -602,46 +657,49 @@ impl SpotWin {
                 };
                 let accent = if err { p.bad } else { p.acc };
                 let sub = if err { "Lỗi".to_string() } else if running && out.is_none() { String::new() } else { format!("mỗi {}", wcore::fmt_interval(it.secs)) };
-                cards.push(w_simple(th, &it.label(), text, sub, accent, 132.));
+                push(132., w_simple(th, &it.label(), text, sub, accent, 132.), &mut cards);
                 continue;
             }
             match it.id.as_str() {
                 "cpu" => {
                     let v = if d.has_metrics { wcore::fmt_pct(d.cpu) } else { "—".into() };
-                    cards.push(w_simple(th, "CPU", v, "sử dụng".into(), th.cat.cpu, 80.));
+                    push(80., w_simple(th, "CPU", v, "sử dụng".into(), th.cat.cpu, 80.), &mut cards);
                 }
                 "ram" => {
                     if d.has_metrics {
                         let pct = if d.ram_total > 0 { d.ram_used as f64 / d.ram_total as f64 * 100.0 } else { 0.0 };
-                        cards.push(w_simple(th, "Bộ nhớ", wcore::fmt_gb(d.ram_used), format!("đang dùng · {pct:.0}%"), th.cat.ram, 92.));
+                        push(92., w_simple(th, "Bộ nhớ", wcore::fmt_gb(d.ram_used), format!("đang dùng · {pct:.0}%"), th.cat.ram, 92.), &mut cards);
                     } else {
-                        cards.push(w_simple(th, "Bộ nhớ", "—".into(), "đang dùng".into(), th.cat.ram, 92.));
+                        push(92., w_simple(th, "Bộ nhớ", "—".into(), "đang dùng".into(), th.cat.ram, 92.), &mut cards);
                     }
                 }
                 "disk" => {
                     let letter = if d.disk_letter == '\0' { 'C' } else { d.disk_letter };
-                    cards.push(w_simple(th, "Ổ đĩa trống", wcore::fmt_gb(d.disk_free), format!("ổ {letter}:"), th.cat.ssd, 98.));
+                    push(98., w_simple(th, "Ổ đĩa trống", wcore::fmt_gb(d.disk_free), format!("ổ {letter}:"), th.cat.ssd, 98.), &mut cards);
                 }
                 "top_cpu" => {
                     let rows: Vec<(String, String, Option<String>)> =
                         d.top_cpu.iter().take(3).map(|x| (x.name.clone(), wcore::fmt_pct(x.cpu), None)).collect();
-                    cards.push(w_rows(th, "Top CPU", rows, "Chưa có tiến trình", th.cat.cpu, 170., false));
+                    push(170., w_rows(th, "Top CPU", rows, "Chưa có tiến trình", th.cat.cpu, 170., false), &mut cards);
                 }
                 "top_mem" => {
                     let rows: Vec<(String, String, Option<String>)> =
                         d.top_mem.iter().take(3).map(|x| (x.name.clone(), wcore::fmt_mb(x.ram), Some(initials(&x.name)))).collect();
-                    cards.push(w_rows(th, "Top bộ nhớ", rows, "Chưa có tiến trình", th.cat.ram, 170., true));
+                    push(170., w_rows(th, "Top bộ nhớ", rows, "Chưa có tiến trình", th.cat.ram, 170., true), &mut cards);
                 }
-                "clock" => cards.push(w_simple(th, "Giờ", if d.time.is_empty() { "—".into() } else { d.time.clone() }, d.date.clone(), p.t2, 96.)),
+                "clock" => push(96., w_simple(th, "Giờ", if d.time.is_empty() { "—".into() } else { d.time.clone() }, d.date.clone(), p.t2, 96.), &mut cards),
                 "battery" => match d.battery {
-                    Some((pct, charging)) => cards.push(w_simple(th, "Pin", format!("{pct}%"), if charging { "Đang sạc".into() } else { "Dùng pin".into() }, if charging { p.ok } else { p.warn }, 92.)),
-                    None => cards.push(w_simple(th, "Pin", "—".into(), "Không có pin".into(), p.t3, 98.)),
+                    Some((pct, charging, plugged)) => {
+                        let sub = if charging { "Đang sạc" } else if plugged { "Đã cắm sạc" } else { "Dùng pin" };
+                        push(92., w_simple(th, "Pin", format!("{pct}%"), sub.into(), if charging || plugged { p.ok } else { p.warn }, 92.), &mut cards);
+                    }
+                    None => push(98., w_simple(th, "Pin", "—".into(), "Không có pin".into(), p.t3, 98.), &mut cards),
                 },
                 "net" => {
                     let name = if d.net_name.is_empty() { "Mạng".into() } else { d.net_name.clone() };
-                    cards.push(w_simple(th, &name, format!("↓ {}", wcore::fmt_speed(d.net_down)), format!("↑ {}", wcore::fmt_speed(d.net_up)), th.cat.net, 126.));
+                    push(126., w_simple(th, &name, format!("↓ {}", wcore::fmt_speed(d.net_down)), format!("↑ {}", wcore::fmt_speed(d.net_up)), th.cat.net, 126.), &mut cards);
                 }
-                "gpu" => cards.push(w_simple(th, "GPU", d.gpu.map(|g| format!("{g}%")).unwrap_or_else(|| "—".into()), "sử dụng".into(), th.cat.gpu, 86.)),
+                "gpu" => push(86., w_simple(th, "GPU", d.gpu.map(|g| format!("{g}%")).unwrap_or_else(|| "—".into()), "sử dụng".into(), th.cat.gpu, 86.), &mut cards),
                 "temp" => {
                     let (val, sub) = match (d.cpu_temp, d.ssd_temp) {
                         (Some(c), Some(s)) => (format!("{c:.0}°C"), format!("SSD {s:.0}°C")),
@@ -649,35 +707,51 @@ impl SpotWin {
                         (None, Some(s)) => (format!("{s:.0}°C"), "SSD".into()),
                         (None, None) => ("—".into(), "Không đo được".into()),
                     };
-                    cards.push(w_simple(th, "Nhiệt độ", val, sub, p.temp, 96.));
+                    push(96., w_simple(th, "Nhiệt độ", val, sub, p.temp, 96.), &mut cards);
                 }
-                "uptime" => cards.push(w_simple(th, "Uptime", wcore::fmt_uptime(d.uptime_secs), "máy đã chạy".into(), p.t2, 112.)),
+                "uptime" => push(112., w_simple(th, "Uptime", wcore::fmt_uptime(d.uptime_secs), "máy đã chạy".into(), p.t2, 112.), &mut cards),
                 "bt" => {
                     let rows: Vec<(String, String, Option<String>)> = d.bt.iter().take(2).map(|(n, b)| (n.clone(), b.map(|v| format!("{v}%")).unwrap_or_else(|| "—".into()), None)).collect();
-                    cards.push(w_rows(th, "Pin Bluetooth", rows, "Không có thiết bị", th.cat.net, 158., false));
+                    push(158., w_rows(th, "Pin Bluetooth", rows, "Không có thiết bị", th.cat.net, 158., false), &mut cards);
                 }
                 "drives" => {
                     let rows: Vec<(String, String, Option<String>)> =
                         d.ext_drives.iter().take(2).map(|(l, free, _)| (format!("Ổ {l}:"), wcore::fmt_gb(*free), None)).collect();
-                    cards.push(w_rows(th, "Ổ ngoài", rows, "Chưa cắm ổ USB", th.cat.ssd, 148., false));
+                    push(148., w_rows(th, "Ổ ngoài", rows, "Chưa cắm ổ USB", th.cat.ssd, 148., false), &mut cards);
                 }
                 _ => {}
             }
         }
-        div()
+        // ước lượng số hàng theo bề rộng thẻ để biết có cần gợi ý cuộn không (2 hàng = 200 px)
+        let avail = W - 20.;
+        let (mut x, mut rows) = (0f32, 1usize);
+        for (w, _) in &cards {
+            let next = if x > 0. { x + 8. + *w } else { *w };
+            if x > 0. && next > avail {
+                rows += 1;
+                x = *w;
+            } else {
+                x = next;
+            }
+        }
+        let many = rows > 2;
+        let bar = div()
             .id("spot-wbar")
             .flex_none()
-            .max_h(px(196.))
+            .max_h(px(208.))
             .overflow_y_scroll()
             .track_scroll(&self.wscroll)
             .px(px(10.))
             .py(px(8.))
-            .border_b_1()
-            .border_color(p.line)
             .flex()
             .flex_wrap()
             .gap(px(8.))
-            .children(cards)
+            .children(cards.into_iter().map(|(_, e)| e));
+        let mut outer = div().flex_none().flex().flex_col().border_b_1().border_color(p.line).child(bar);
+        if many {
+            outer = outer.child(div().px(px(12.)).pb(px(3.)).text_size(px(9.)).text_color(p.t3).child("↕ Cuộn xuống để xem thêm widget"));
+        }
+        outer
     }
 }
 
@@ -774,6 +848,17 @@ fn w_rows(th: &synk_ui::theme::Theme, title: &str, rows: Vec<(String, String, Op
         .child(w_head(th, title, accent))
         .child(body)
         .into_any_element()
+}
+
+/// Giữ phần cuối chuỗi khi dài để caret/lệnh mới gõ không bị che.
+fn tail_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.to_string()
+    } else {
+        let skip = n - max + 1;
+        format!("…{}", s.chars().skip(skip).collect::<String>())
+    }
 }
 
 fn initials(name: &str) -> String {

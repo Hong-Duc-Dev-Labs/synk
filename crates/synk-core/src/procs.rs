@@ -3,6 +3,7 @@
 //! (tiến trình hệ thống, quyền thường) thì dùng Working Set của sysinfo. Gộp theo tên exe như nhóm app của Task Manager.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use serde::Serialize;
@@ -15,6 +16,8 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFOR
 static SYS: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new()));
 /// đường dẫn exe → tên hiển thị (FileDescription), đọc 1 lần
 static NAMES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Lần refresh đầu tiên sysinfo trả % CPU trung bình từ lúc tiến trình chạy — bỏ để khỏi hiện số ảo.
+static FIRST_SAMPLE: AtomicBool = AtomicBool::new(true);
 
 #[derive(Serialize)]
 pub struct ProcRow {
@@ -52,9 +55,20 @@ fn private_ws(pid: u32) -> Option<u64> {
     }
 }
 
+/// Danh sách rút gọn 80 app ngốn RAM nhất (bảng RAM).
 pub fn snapshot() -> RamApps {
+    snapshot_inner(Some(80))
+}
+
+/// Toàn bộ tiến trình đã gộp theo exe — dùng cho Top CPU (tiến trình nhỏ ngốn CPU không bị cắt theo RAM).
+pub fn snapshot_all() -> RamApps {
+    snapshot_inner(None)
+}
+
+fn snapshot_inner(limit: Option<usize>) -> RamApps {
     let mut sys = SYS.lock().unwrap();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_memory().with_cpu().with_exe(UpdateKind::OnlyIfNotSet));
+    let first = FIRST_SAMPLE.swap(false, Ordering::SeqCst);
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f32;
     let mut groups: HashMap<String, AppRow> = HashMap::new();
     let mut names = NAMES.lock().unwrap();
@@ -79,7 +93,7 @@ pub fn snapshot() -> RamApps {
                 .unwrap_or_else(|| exe.trim_end_matches(".exe").to_string());
             AppRow { exe: exe.clone(), name, ram: 0, cpu: 0.0, count: 0, exact: true, procs: vec![] }
         });
-        let cpu = p.cpu_usage() / cores;
+        let cpu = if first { 0.0 } else { p.cpu_usage() / cores };
         g.ram += ram;
         g.cpu += cpu;
         g.count += 1;
@@ -92,7 +106,9 @@ pub fn snapshot() -> RamApps {
     }
     apps.sort_by(|a, b| b.ram.cmp(&a.ram));
     let total = apps.iter().map(|a| a.ram).sum();
-    apps.truncate(80);
+    if let Some(n) = limit {
+        apps.truncate(n);
+    }
     RamApps { apps, total }
 }
 

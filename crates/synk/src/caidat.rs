@@ -400,7 +400,7 @@ fn built_txt() -> String {
     format!("{d}/{mo}/{y} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
-pub fn pane(cx: &mut App) -> Div {
+pub fn pane(cx: &mut App, window: &mut Window) -> Div {
     let p = &theme(cx).css;
     let st = core::set_get();
     let drive = crate::model::model(cx).st.drive.clone();
@@ -1126,7 +1126,7 @@ pub fn pane(cx: &mut App) -> Div {
         .gap(px(10.))
         .child(top)
         .child(chung)
-        .child(widgets_card(cx))
+        .child(widgets_card(cx, window))
         .child(hp)
         .child(wave)
         .child(media)
@@ -1139,14 +1139,18 @@ pub fn pane(cx: &mut App) -> Div {
 }
 
 /// Thẻ "Widget Spotlight": bật/tắt cả hàng, bật/tắt + sắp xếp từng widget, thêm widget tùy biến (lệnh chạy theo chu kỳ).
-fn widgets_card(cx: &mut App) -> Div {
+fn widgets_card(cx: &mut App, window: &mut Window) -> Div {
     let p = &theme(cx).css;
     let cfg = sw::SpotWidgetsCfg::load();
-    let fh = {
-        let new_fh = cx.focus_handle();
-        let c = cd_mut(cx);
-        c.w_focus.get_or_insert(new_fh).clone()
+    let fh = match cd(cx).w_focus.clone() {
+        Some(h) => h,
+        None => {
+            let h = cx.focus_handle();
+            cd_mut(cx).w_focus = Some(h.clone());
+            h
+        }
     };
+    let form_focused = fh.is_focused(window);
     let (w_open, w_name, w_cmd, w_shell, w_secs, w_field) = {
         let c = cd(cx);
         (c.w_open, c.w_name.clone(), c.w_cmd.clone(), c.w_shell.min(1), c.w_secs.min(sw::INTERVALS.len() - 1), c.w_field)
@@ -1227,15 +1231,30 @@ fn widgets_card(cx: &mut App) -> Div {
             crate::chinh::redraw(cx);
         })
     } else {
-        Btn::new("sw-add", "＋ Widget tùy biến").on_click(|_, _, cx| {
-            let c = cd_mut(cx);
-            c.w_open = true;
-            c.w_name.clear();
-            c.w_cmd.clear();
-            c.w_shell = 0;
-            c.w_secs = 2;
-            c.w_field = 0;
+        Btn::new("sw-add", "＋ Widget tùy biến").on_click(|_, window, cx| {
+            let focus = {
+                let c = cd_mut(cx);
+                c.w_open = true;
+                c.w_name.clear();
+                c.w_cmd.clear();
+                c.w_shell = 0;
+                c.w_secs = 2;
+                c.w_field = 0;
+                c.w_focus.clone()
+            };
             crate::chinh::redraw(cx);
+            if let Some(fh) = focus {
+                window.focus(&fh, cx);
+                // form vừa mở chưa mount track_focus trong khung này → focus lại ngay sau khung kế tiếp
+                window.on_next_frame(move |window, cx| {
+                    if cd(cx).w_open {
+                        if let Some(fh) = cd(cx).w_focus.clone() {
+                            window.focus(&fh, cx);
+                            crate::chinh::redraw(cx);
+                        }
+                    }
+                });
+            }
         })
     };
     rows.push(
@@ -1251,8 +1270,8 @@ fn widgets_card(cx: &mut App) -> Div {
     );
 
     if w_open {
-        let name_focus = w_field == 0;
-        let cmd_focus = w_field == 1;
+        let name_focus = form_focused && w_field == 0;
+        let cmd_focus = form_focused && w_field == 1;
         let can_save = !w_cmd.trim().is_empty();
         let field_style = |active: bool| {
             div()
@@ -1279,7 +1298,7 @@ fn widgets_card(cx: &mut App) -> Div {
                     .overflow_hidden()
                     .text_size(px(11.))
                     .text_color(if w_name.is_empty() { p.t3 } else { p.t1 })
-                    .child(if w_name.is_empty() { "Tên widget (vd. Thời tiết)".to_string() } else { w_name.clone() }),
+                    .child(if w_name.is_empty() { "Tên widget (vd. Thời tiết)".to_string() } else { tail_text(&w_name, 28) }),
             )
             .when(name_focus, |d| d.child(div().w(px(1.)).h(px(14.)).bg(p.ok)))
             .on_click(|_, window, cx| {
@@ -1305,7 +1324,7 @@ fn widgets_card(cx: &mut App) -> Div {
                     .font_family(FONT_MONO)
                     .text_size(px(10.5))
                     .text_color(if w_cmd.is_empty() { p.t3 } else { p.t1 })
-                    .child(if w_cmd.is_empty() { r"Lệnh, vd. (Get-Date).ToString('HH:mm')".to_string() } else { w_cmd.clone() }),
+                    .child(if w_cmd.is_empty() { r"Lệnh, vd. (Get-Date).ToString('HH:mm')".to_string() } else { tail_text(&w_cmd, 42) }),
             )
             .when(cmd_focus, |d| d.child(div().w(px(1.)).h(px(14.)).bg(p.ok)))
             .on_click(|_, window, cx| {
@@ -1330,32 +1349,71 @@ fn widgets_card(cx: &mut App) -> Div {
             .bg(p.s3)
             .border_1()
             .border_color(p.line2)
+            .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(move |e, _, cx| {
+                cx.stop_propagation();
                 let k = &e.keystroke;
                 if k.key == "escape" {
                     cd_mut(cx).w_open = false;
                     crate::chinh::redraw(cx);
                     return;
                 }
-                let field = cd(cx).w_field;
-                let c = cd_mut(cx);
-                let buf = if field == 0 { &mut c.w_name } else { &mut c.w_cmd };
-                match k.key.as_str() {
-                    "backspace" => {
-                        if k.modifiers.control || k.modifiers.platform {
-                            buf.clear();
-                        } else {
-                            buf.pop();
-                        }
+                if k.key == "enter" {
+                    save_custom_widget(cx);
+                    return;
+                }
+                if k.key == "tab" {
+                    let c = cd_mut(cx);
+                    c.w_field = if k.modifiers.shift { 1 - c.w_field.min(1) } else { (c.w_field + 1) % 2 };
+                    crate::chinh::redraw(cx);
+                    return;
+                }
+                if (k.modifiers.control || k.modifiers.platform) && k.key.eq_ignore_ascii_case("v") {
+                    let text = cx.read_from_clipboard().and_then(|item| item.text());
+                    if let Some(text) = text {
+                        let clean: String = text
+                            .chars()
+                            .map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+                            .filter(|c| !c.is_control())
+                            .collect();
+                        let field = cd(cx).w_field;
+                        let c = cd_mut(cx);
+                        let buf = if field == 0 { &mut c.w_name } else { &mut c.w_cmd };
+                        buf.push_str(&clean);
+                        crate::chinh::redraw(cx);
                     }
-                    "space" => buf.push(' '),
-                    _ => {
-                        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
-                            return;
+                    return;
+                }
+                let field = cd(cx).w_field;
+                {
+                    let c = cd_mut(cx);
+                    let buf = if field == 0 { &mut c.w_name } else { &mut c.w_cmd };
+                    match k.key.as_str() {
+                        "backspace" => {
+                            if k.modifiers.control || k.modifiers.platform {
+                                buf.clear();
+                            } else {
+                                buf.pop();
+                            }
                         }
-                        if let Some(ch) = &k.key_char {
-                            if !ch.is_empty() && !ch.chars().any(char::is_control) {
-                                buf.push_str(ch);
+                        "space" => buf.push(' '),
+                        _ => {
+                            let altgr = k.modifiers.control && k.modifiers.alt && !k.modifiers.platform;
+                            if !altgr && (k.modifiers.control || k.modifiers.alt || k.modifiers.platform) {
+                                return;
+                            }
+                            if let Some(ch) = &k.key_char {
+                                if !ch.is_empty() && !ch.chars().any(char::is_control) {
+                                    for cc in ch.chars() {
+                                        if field == 0 {
+                                            if !synk_core::telex::push(buf, cc) {
+                                                buf.push(cc);
+                                            }
+                                        } else {
+                                            buf.push(cc);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1407,22 +1465,7 @@ fn widgets_card(cx: &mut App) -> Div {
                                 crate::chinh::redraw(cx);
                             }))
                             .child(Btn::new("sw-save", "Thêm").pri().disabled(!can_save).on_click(move |_, _, cx| {
-                                let (name, cmd, shell, secs) = {
-                                    let c = cd(cx);
-                                    (c.w_name.trim().to_string(), c.w_cmd.trim().to_string(), c.w_shell, sw::INTERVALS[c.w_secs.min(sw::INTERVALS.len() - 1)])
-                                };
-                                if cmd.is_empty() {
-                                    return;
-                                }
-                                let mut cfg = sw::SpotWidgetsCfg::load();
-                                let id = format!("custom-{}", now_ms());
-                                cfg.items.push(sw::WidgetItem { id, on: true, name: if name.is_empty() { "Widget".into() } else { name }, cmd, shell: if shell == 1 { "cmd".into() } else { "powershell".into() }, secs });
-                                cfg.save();
-                                let c = cd_mut(cx);
-                                c.w_open = false;
-                                c.w_name.clear();
-                                c.w_cmd.clear();
-                                crate::chinh::redraw(cx);
+                                save_custom_widget(cx);
                             })),
                     ),
             );
@@ -1430,6 +1473,45 @@ fn widgets_card(cx: &mut App) -> Div {
     }
 
     card_t(cx, "Widget Spotlight", None, rows)
+}
+
+/// Lưu widget tùy biến từ form (nút Thêm / Enter).
+fn save_custom_widget(cx: &mut App) -> bool {
+    let (name, cmd, shell, secs) = {
+        let c = cd(cx);
+        (c.w_name.trim().to_string(), c.w_cmd.trim().to_string(), c.w_shell, sw::INTERVALS[c.w_secs.min(sw::INTERVALS.len() - 1)])
+    };
+    if cmd.is_empty() {
+        return false;
+    }
+    let mut cfg = sw::SpotWidgetsCfg::load();
+    let id = format!("custom-{}", now_ms());
+    cfg.items.push(sw::WidgetItem {
+        id,
+        on: true,
+        name: if name.is_empty() { "Widget".into() } else { name },
+        cmd,
+        shell: if shell == 1 { "cmd".into() } else { "powershell".into() },
+        secs,
+    });
+    cfg.save();
+    let c = cd_mut(cx);
+    c.w_open = false;
+    c.w_name.clear();
+    c.w_cmd.clear();
+    crate::chinh::redraw(cx);
+    true
+}
+
+/// Giữ phần cuối chuỗi để caret / lệnh vừa gõ không bị che khi chuỗi dài.
+fn tail_text(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.to_string()
+    } else {
+        let skip = n - max + 1;
+        format!("…{}", s.chars().skip(skip).collect::<String>())
+    }
 }
 
 fn move_widget(cx: &mut App, id: &str, delta: isize) {

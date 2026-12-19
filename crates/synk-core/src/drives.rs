@@ -63,6 +63,14 @@ pub fn mask() -> u32 {
     unsafe { GetLogicalDrives() }
 }
 
+/// Dung lượng trống/tổng của 1 ổ (syscall rẻ, dùng cho widget cập nhật mỗi giây).
+pub fn free(letter: char) -> Option<(u64, u64)> {
+    let root = wide(&format!("{}:\\", letter.to_ascii_uppercase()));
+    let (mut free, mut total) = (0u64, 0u64);
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), Some(&mut free), Some(&mut total), None).ok()? };
+    (total > 0).then_some((free, total))
+}
+
 fn system_letter() -> char {
     std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).unwrap_or('C').to_ascii_uppercase()
 }

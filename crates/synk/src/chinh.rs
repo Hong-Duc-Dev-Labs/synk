@@ -1527,7 +1527,7 @@ impl Render for MainWin {
                 let inner: AnyElement = match other {
                     Pane::Dev => crate::thietbi::pane(cx).into_any_element(),
                     Pane::Keys => crate::tabphim::pane(window, cx).into_any_element(),
-                    Pane::Set => crate::caidat::pane(cx).into_any_element(),
+                    Pane::Set => crate::caidat::pane(cx, window).into_any_element(),
                     Pane::Clean => crate::dondep::pane(window, cx).into_any_element(),
                     Pane::Cap => crate::chup::pane(window, cx).into_any_element(),
                     Pane::Pr => crate::chuyenpr::pane(window, cx).into_any_element(),
