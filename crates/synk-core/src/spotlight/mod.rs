@@ -11,12 +11,25 @@ pub mod widgets;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::settings;
 
 const MAX_ACTIONS: usize = 8;
 const MAX_APPS: usize = 8;
+
+/// Khoá cài đặt bật bộ gõ Telex trong ô tìm kiếm Spotlight (mặc định tắt).
+pub const TELEX_KEY: &str = "spot_telex";
+
+pub fn telex_enabled() -> bool {
+    settings::setting(TELEX_KEY).as_deref() == Some("1")
+}
+
+pub fn set_telex(on: bool) {
+    settings::set_setting(TELEX_KEY, if on { "1" } else { "0" });
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitKind {
@@ -204,7 +217,13 @@ pub fn search(query: &str, apps: &[AppEntry]) -> Vec<Hit> {
 
 /// Như [`search`] nhưng thêm kết quả mở tệp/thư mục đã kiểm tra tồn tại (xem [`path_hit`]).
 pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit> {
-    let parsed = parse_query(query);
+    search_with_telex(query, query, apps, path)
+}
+
+/// Như [`search_with`] cho ô tìm kiếm có bộ gõ Telex: `raw` là chuỗi phím thô, `typed` là chuỗi đã biến đổi.
+/// Máy tính, đường dẫn, URL, tiền tố `=`/`?` và tìm web luôn dùng `raw`; app/hành động chấm cả hai lấy điểm cao hơn.
+pub fn search_with_telex(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit> {
+    let parsed = parse_query(raw);
     match parsed.mode {
         Mode::Web => {
             if parsed.body.is_empty() {
@@ -224,6 +243,8 @@ pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit
     if q.is_empty() {
         return ACTIONS.iter().take(MAX_ACTIONS).map(|a| action_hit(a, 0)).collect();
     }
+    let qt = typed.trim();
+    let qt = if qt.is_empty() { q } else { qt };
 
     let mut out: Vec<Hit> = Vec::new();
 
@@ -232,6 +253,12 @@ pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit
         out.push(calc_hit(c));
     }
 
+    let best2 = |title: &str, extras: &[&str]| -> Option<i32> {
+        let a = matcher::score_fields(q, title, extras);
+        let b = if qt == q { None } else { matcher::score_fields(qt, title, extras) };
+        a.into_iter().chain(b).max()
+    };
+
     // 2. hành động S.ynk
     let mut acts: Vec<(i32, &ActionDef)> = ACTIONS
         .iter()
@@ -239,7 +266,7 @@ pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit
             let mut extras: Vec<&str> = Vec::with_capacity(a.keywords.len() + 1);
             extras.push(a.subtitle);
             extras.extend_from_slice(a.keywords);
-            matcher::score_fields(q, a.title, &extras).map(|s| (s, a))
+            best2(a.title, &extras).map(|s| (s, a))
         })
         .collect();
     // sắp ổn định: điểm bằng nhau giữ thứ tự trong ACTIONS
@@ -256,7 +283,7 @@ pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit
             } else {
                 vec![a.hint.as_str()]
             };
-            matcher::score_fields(q, &a.name, &hints).map(|s| (s, a))
+            best2(&a.name, &hints).map(|s| (s, a))
         })
         .collect();
     apps_hit.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.len().cmp(&b.1.name.len())).then_with(|| a.1.name.cmp(&b.1.name)));
@@ -276,7 +303,7 @@ pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit
         out.extend(apps);
     }
 
-    // 4. đường dẫn có thật (nếu có) hoặc URL gõ nhanh
+    // 4. đường dẫn có thật (nếu có) hoặc URL gõ nhanh — luôn dùng chuỗi thô
     if let Some(p) = path {
         out.push(p);
     } else if let Some(u) = url_like(q) {
@@ -284,7 +311,7 @@ pub fn search_with(query: &str, apps: &[AppEntry], path: Option<Hit>) -> Vec<Hit
         return out;
     }
 
-    // 5. tìm web dự phòng — luôn có cho câu gõ tự do
+    // 5. tìm web dự phòng — luôn có cho câu gõ tự do (chuỗi thô)
     if !out.iter().any(|h| h.kind == HitKind::Path) {
         out.push(web_hit(q));
     }
@@ -373,7 +400,10 @@ fn load_cached_apps() -> Vec<AppEntry> {
 
 fn parse_cached_apps(raw: Option<&str>, now: u64) -> Option<Vec<AppEntry>> {
     let c: AppsCache = serde_json::from_str(raw?).ok()?;
-    (now.saturating_sub(c.saved_at) <= APPS_CACHE_TTL).then_some(c.apps)
+    if now.saturating_sub(c.saved_at) > APPS_CACHE_TTL {
+        return None;
+    }
+    Some(c.apps.into_iter().filter(cached_entry_ok).collect())
 }
 
 fn save_cached_apps(slow: &[AppEntry]) {
@@ -387,12 +417,42 @@ fn save_cached_apps(slow: &[AppEntry]) {
     }
 }
 
-static APPS: LazyLock<Mutex<Arc<Vec<AppEntry>>>> = LazyLock::new(|| {
-    // nạp nhanh: Start Menu + app hệ thống + cache AppsFolder lần trước, App Paths bổ sung sau cùng
-    let fast = Arc::new(scan_apps_fast(true));
-    std::thread::spawn(|| {
-        let slow = scan_apps_folder_only();
-        if slow.is_empty() {
+/// Khoảng cách tối thiểu giữa 2 lần quét lại toàn bộ AppsFolder khi mở Spotlight.
+const APPS_REFRESH: Duration = Duration::from_secs(10 * 60);
+
+static SCANNING: AtomicBool = AtomicBool::new(false);
+static LAST_SCAN: LazyLock<Mutex<Instant>> = LazyLock::new(|| Mutex::new(Instant::now()));
+
+struct ScanGuard;
+impl Drop for ScanGuard {
+    fn drop(&mut self) {
+        SCANNING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn try_scan_guard() -> Option<ScanGuard> {
+    SCANNING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| ScanGuard)
+}
+
+fn mark_scanned() {
+    *LAST_SCAN.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+}
+
+fn scan_is_stale() -> bool {
+    LAST_SCAN.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= APPS_REFRESH
+}
+
+/// Quét nền AppsFolder (single-flight): lỗi hoặc dở dang thì không ghi đè cache/danh sách cũ.
+fn spawn_apps_scan(force: bool) {
+    if !force && !scan_is_stale() {
+        return;
+    }
+    let Some(guard) = try_scan_guard() else { return };
+    let _ = std::thread::Builder::new().name("synk-apps".into()).spawn(move || {
+        let _guard = guard;
+        let (slow, complete) = scan_apps_folder_only();
+        mark_scanned();
+        if !complete || slow.is_empty() {
             return;
         }
         save_cached_apps(&slow);
@@ -400,15 +460,28 @@ static APPS: LazyLock<Mutex<Arc<Vec<AppEntry>>>> = LazyLock::new(|| {
         let base = scan_start_system();
         let paths = scan_app_paths_only();
         let merged = merge_app_sources(base, slow, paths);
-        *APPS.lock().unwrap() = Arc::new(merged);
+        *APPS.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(merged);
     });
+}
+
+/// Gọi khi mở Spotlight: nếu lần quét trước đã quá hạn (~10 phút) thì quét lại ở luồng nền (không trùng lần quét).
+pub fn refresh_apps_if_stale() {
+    if scan_is_stale() {
+        spawn_apps_scan(true);
+    }
+}
+
+static APPS: LazyLock<Mutex<Arc<Vec<AppEntry>>>> = LazyLock::new(|| {
+    // nạp nhanh: Start Menu + app hệ thống + cache AppsFolder lần trước, App Paths bổ sung sau cùng
+    let fast = Arc::new(scan_apps_fast(true));
+    spawn_apps_scan(true);
     Mutex::new(fast)
 });
 
 /// Danh sách ứng dụng đã cache (Start Menu + app hệ thống + AppsFolder + App Paths).
 /// Trả `Arc` rẻ để giữ ảnh chụp ổn định trong lúc Spotlight mở.
 pub fn apps() -> Arc<Vec<AppEntry>> {
-    APPS.lock().unwrap().clone()
+    APPS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Quét sẵn ở luồng nền lúc khởi động để lần mở Spotlight đầu tiên không chờ.
@@ -492,11 +565,12 @@ fn scan_app_paths_only() -> Vec<AppEntry> {
 }
 
 /// Chỉ quét shell:AppsFolder (MSIX / Store + app đăng ký AUMID) — chạy nền, gộp sau.
-fn scan_apps_folder_only() -> Vec<AppEntry> {
+/// Trả cờ hoàn tất (false = lỗi COM hoặc chạm giới hạn → không được ghi đè cache/danh sách cũ).
+fn scan_apps_folder_only() -> (Vec<AppEntry>, bool) {
     let mut out: Vec<AppEntry> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    scan_apps_folder(&mut out, &mut seen);
-    out
+    let complete = scan_apps_folder(&mut out, &mut seen);
+    (out, complete)
 }
 
 /// Thêm app nếu tên chưa có (khử trùng theo tên không phân biệt hoa thường) và không phải mục rác.
@@ -509,15 +583,63 @@ fn push_app(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>, e: AppEntry) ->
     true
 }
 
+fn is_http_url(s: &str) -> bool {
+    let l = s.trim_start().to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://")
+}
+
+/// Chuỗi (kể cả đường dẫn cache cũ `shell:AppsFolder\https://…`) có chứa link web http(s).
+fn has_web_url(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.contains("http://") || l.contains("https://")
+}
+
+/// URI có scheme (`steam://`, `com.epicgames.launcher://`, `https://`…) — không phải đường dẫn tệp.
+fn has_uri_scheme(s: &str) -> bool {
+    let s = s.trim();
+    let Some((scheme, _)) = s.split_once("://") else { return false };
+    !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 /// Một mục trong shell:AppsFolder → AppEntry (mở bằng `explorer shell:AppsFolder\<AUMID>`).
+/// Bỏ tài liệu (.chm/.url/.pdf…) và liên kết http(s); giữ URI game (`steam://`, `com.epicgames.launcher://`…).
 fn apps_folder_app(name: &str, parsing: &str) -> Option<AppEntry> {
     let name = name.trim();
     let parsing = parsing.trim();
     if name.is_empty() || parsing.is_empty() || is_junk_shortcut(name) {
         return None;
     }
+    if is_http_url(name) || is_http_url(parsing) || is_doc_shortcut(name) || is_doc_shortcut(parsing) {
+        return None;
+    }
     let hint = if parsing.contains('!') { "Microsoft Store" } else { "Windows" };
-    Some(AppEntry { name: name.to_string(), path: format!(r"shell:AppsFolder\{parsing}"), hint: hint.into() })
+    let path = if has_uri_scheme(parsing) { parsing.to_string() } else { format!(r"shell:AppsFolder\{parsing}") };
+    Some(AppEntry { name: name.to_string(), path, hint: hint.into() })
+}
+
+/// Đọc tệp `.url` của Start Menu: chỉ nhận liên kết không phải http(s) (steam://, com.epicgames.launcher://…).
+fn parse_url_shortcut(contents: &str) -> Option<String> {
+    for line in contents.trim_start_matches('\u{feff}').lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if !k.trim().eq_ignore_ascii_case("url") {
+            continue;
+        }
+        let u = v.trim().trim_matches('"');
+        if u.is_empty() || is_http_url(u) || !has_uri_scheme(u) {
+            return None;
+        }
+        return Some(u.to_string());
+    }
+    None
+}
+
+fn read_url_shortcut(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    parse_url_shortcut(&String::from_utf8_lossy(&bytes))
+}
+
+fn cached_entry_ok(e: &AppEntry) -> bool {
+    !(has_web_url(&e.name) || has_web_url(&e.path) || is_doc_shortcut(&e.name) || is_doc_shortcut(&e.path))
 }
 
 /// Tên hiển thị từ tên khoá App Paths (`claude.exe` → `claude`), bỏ mục rác.
@@ -535,27 +657,74 @@ fn is_windowsapps_path(path: &str) -> bool {
     path.to_ascii_lowercase().contains(r"\windowsapps\")
 }
 
-/// Khoá App Paths kiểu helper/updater/server/askpass/proxy… không phải app người dùng muốn mở.
+/// Khoá App Paths kiểu helper/updater/askpass… không phải app người dùng muốn mở.
+/// Khớp nguyên từ / hậu tố rõ ràng để không loại nhầm Proxyman, Plex Media Server.
 fn is_junk_app_path(key_or_name: &str) -> bool {
-    let s = key_or_name.to_ascii_lowercase();
-    ["update", "updater", "helper", "server", "askpass", "proxy", "setup", "install", "tabtip", "winget", "crash", "make-data", "elevation"]
-        .iter()
-        .any(|k| s.contains(k))
+    let raw = key_or_name.trim().to_ascii_lowercase();
+    let s = raw.strip_suffix(".exe").unwrap_or(&raw).trim();
+    if s.is_empty() {
+        return false;
+    }
+    let compact: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    const EXACT: &[&str] = &[
+        "setup",
+        "install",
+        "installer",
+        "update",
+        "updater",
+        "helper",
+        "server",
+        "proxy",
+        "askpass",
+        "tabtip",
+        "winget",
+        "crash",
+        "crashpad",
+        "crashreporter",
+        "elevation",
+        "makedatafolder",
+        "windowsinstaller",
+    ];
+    if EXACT.contains(&compact.as_str()) {
+        return true;
+    }
+    let tokens: Vec<&str> = s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
+    const TOKEN_JUNK: &[&str] = &["updater", "helper", "askpass", "proxy", "tabtip", "winget", "crashpad", "crashreporter", "elevation"];
+    if tokens.iter().any(|t| TOKEN_JUNK.contains(t)) {
+        return true;
+    }
+    ["update", "helper", "askpass", "install", "installer", "setup", "make-data-folder"].iter().any(|u| s.ends_with(u))
 }
 
 fn is_doc_shortcut(stem: &str) -> bool {
-    let s = stem.to_ascii_lowercase();
-    [".chm", ".url", ".pdf", ".htm", ".html", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"].iter().any(|e| s.ends_with(e))
+    let s = stem.trim().to_ascii_lowercase();
+    [".chm", ".url", ".pdf", ".htm", ".html", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".md", ".csv"]
+        .iter()
+        .any(|e| s.ends_with(e))
+}
+
+/// Tên hiển thị gọn cho App Paths: viết hoa chữ đầu nếu khoá viết thường (`claude` → `Claude`).
+fn display_app_name(name: &str) -> String {
+    if name.chars().any(|c| c.is_uppercase()) {
+        return name.to_string();
+    }
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => name.to_string(),
+    }
 }
 
 /// Liệt kê shell:AppsFolder qua COM (IShellItem › IEnumShellItems), không spawn PowerShell.
-fn scan_apps_folder(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) {
+/// Trả `true` nếu duyệt hết danh sách (không lỗi, không chạm giới hạn 1000 mục).
+fn scan_apps_folder(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) -> bool {
     use windows::core::PWSTR;
     use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows::Win32::UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
     unsafe {
         let co = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let inited = co.is_ok();
+        let mut finished = false;
         let res = (|| -> windows::core::Result<()> {
             let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, Default::default(), None)?;
             let en: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
@@ -568,7 +737,11 @@ fn scan_apps_folder(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) {
             for _ in 0..1000 {
                 let mut items: [Option<IShellItem>; 1] = [None];
                 let mut got = 0u32;
-                if en.Next(&mut items, Some(&mut got)).is_err() || got == 0 {
+                if en.Next(&mut items, Some(&mut got)).is_err() {
+                    return Ok(());
+                }
+                if got == 0 {
+                    finished = true;
                     break;
                 }
                 let Some(it) = items[0].take() else { continue };
@@ -580,10 +753,11 @@ fn scan_apps_folder(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) {
             }
             Ok(())
         })();
-        let _ = res;
+        let complete = res.is_ok() && finished;
         if inited {
             CoUninitialize();
         }
+        complete
     }
 }
 
@@ -633,10 +807,8 @@ fn scan_app_paths(out: &mut Vec<AppEntry>, seen: &mut HashSet<String>) {
             if is_windowsapps_path(&path) || is_junk_app_path(&sub) {
                 continue;
             }
-            let disk_name = crate::util::ver_str(Path::new(&path), "FileDescription")
-                .map(|s| s.trim().to_string())
-                .filter(|s| s.len() > 2 && !is_junk_shortcut(s) && !is_junk_app_path(s))
-                .unwrap_or(name);
+            // dùng tên khoá (không dùng FileDescription) để không gộp nhầm hoặc trùng ("Electron", "Microsoft Word" + "Word")
+            let disk_name = display_app_name(&name);
             if is_junk_app_path(&disk_name) {
                 continue;
             }
@@ -661,11 +833,11 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, seen: &mut HashSet<String>, o
             continue;
         }
         let ext = p.extension().and_then(|x| x.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-        if ext != "lnk" {
+        if ext != "lnk" && ext != "url" {
             continue;
         }
         let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().trim().to_string()) else { continue };
-        if stem.is_empty() || is_junk_shortcut(&stem) || is_doc_shortcut(&stem) {
+        if stem.is_empty() || is_junk_shortcut(&stem) || (ext == "lnk" && is_doc_shortcut(&stem)) {
             continue;
         }
         let hint = p
@@ -674,7 +846,12 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, seen: &mut HashSet<String>, o
             .and_then(|par| par.file_name())
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Start Menu".into());
-        push_app(out, seen, AppEntry { name: stem, path: p.display().to_string(), hint });
+        if ext == "url" {
+            let Some(url) = read_url_shortcut(&p) else { continue };
+            push_app(out, seen, AppEntry { name: stem, path: url, hint });
+        } else {
+            push_app(out, seen, AppEntry { name: stem, path: p.display().to_string(), hint });
+        }
     }
 }
 
@@ -848,6 +1025,30 @@ mod tests {
         assert!(apps_folder_app("", "X").is_none());
         assert!(apps_folder_app("Claude", "").is_none());
         assert!(apps_folder_app("Uninstall Claude", "X").is_none());
+
+        // tài liệu và liên kết web bị loại
+        assert!(apps_folder_app("Inno Setup Documentation", r"C:\App\ISetup.chm").is_none());
+        assert!(apps_folder_app("Inno Setup FAQ", r"C:\App\isfaq.url").is_none());
+        assert!(apps_folder_app("7-Zip Help", r"G:\Programs\7-Zip\7-zip.chm").is_none());
+        assert!(apps_folder_app("Some site", "https://example.com").is_none());
+        assert!(apps_folder_app("https://example.com", "X").is_none());
+        // link game/URI giữ nguyên và mở thẳng, không bọc shell:AppsFolder
+        let e = apps_folder_app("Dota 2", "steam://rungameid/570").expect("giữ link Steam");
+        assert_eq!(e.path, "steam://rungameid/570");
+        let e = apps_folder_app("Fortnite", "com.epicgames.launcher://apps/Fortnite").expect("giữ link Epic");
+        assert_eq!(e.path, "com.epicgames.launcher://apps/Fortnite");
+    }
+
+    #[test]
+    fn url_shortcuts_keep_game_schemes_and_drop_web_links() {
+        assert_eq!(parse_url_shortcut("[InternetShortcut]\r\nURL=steam://rungameid/570\r\n").as_deref(), Some("steam://rungameid/570"));
+        assert_eq!(
+            parse_url_shortcut("\u{feff}[InternetShortcut]\nURL=com.epicgames.launcher://apps/abc\n").as_deref(),
+            Some("com.epicgames.launcher://apps/abc")
+        );
+        assert!(parse_url_shortcut("[InternetShortcut]\nURL=https://example.com\n").is_none());
+        assert!(parse_url_shortcut("[InternetShortcut]\nURL=http://example.com\n").is_none());
+        assert!(parse_url_shortcut("[InternetShortcut]\nURL=\n").is_none());
     }
 
     #[test]
@@ -863,10 +1064,75 @@ mod tests {
         assert!(app_path_name("readme.exe").is_none());
         assert!(is_junk_app_path("claude-make-data-folder.exe"));
         assert!(is_junk_app_path("ms-teamsupdate.exe"));
+        assert!(is_junk_app_path("claude-ssh-askpass.exe"));
         assert!(is_junk_app_path("TabTip.exe"));
+        assert!(is_junk_app_path("setup.exe"));
+        assert!(!is_junk_app_path("Proxyman.exe"), "không khớp chuỗi con 'proxy'");
+        assert!(!is_junk_app_path("Plex Media Server.exe"), "không loại app có chữ Server trong tên");
         assert!(is_windowsapps_path(r"C:\Program Files\WindowsApps\Foo\Bar.exe"));
         assert!(is_doc_shortcut("Hướng dẫn.chm"));
         assert!(!is_doc_shortcut("Claude"));
+        assert_eq!(display_app_name("claude"), "Claude");
+        assert_eq!(display_app_name("7zFM"), "7zFM");
+    }
+
+    #[test]
+    fn telex_spotlight_uses_raw_for_calc_url_path_web_and_both_for_apps() {
+        let apps = vec![
+            app("Microsoft Outlook", r"C:\Start\Outlook.lnk", "Outlook"),
+            app("Google Classroom", r"C:\Start\Classroom.lnk", "Classroom"),
+            app("Microsoft Word", r"C:\Start\Word.lnk", "Word"),
+        ];
+        // word: gõ Telex có thể thành "wỏd" nhưng vẫn khớp app nhờ chấm cả chuỗi thô
+        let typed = crate::telex::typed_from_raw("word");
+        let hits = search_with_telex("word", &typed, &apps, None);
+        assert!(hits.iter().any(|h| h.kind == HitKind::App && h.title == "Microsoft Word"), "phải tìm thấy Word: {hits:?}");
+
+        // outlook -> gõ Telex ra "outlôk" nhưng vẫn khớp app nhờ chấm cả chuỗi thô
+        let typed = crate::telex::typed_from_raw("outlook");
+        assert_ne!(typed, "outlook");
+        let hits = search_with_telex("outlook", &typed, &apps, None);
+        assert!(hits.iter().any(|h| h.kind == HitKind::App && h.title == "Microsoft Outlook"), "phải tìm thấy Outlook: {hits:?}");
+
+        // class -> "clas" (một s bị phím dấu) nhưng vẫn khớp Classroom nhờ chuỗi thô
+        let typed = crate::telex::typed_from_raw("class");
+        assert_eq!(typed, "clas");
+        let hits = search_with_telex("class", &typed, &apps, None);
+        assert_eq!(hits.iter().find(|h| h.kind == HitKind::App).map(|h| h.title.as_str()), Some("Google Classroom"));
+
+        // boss.com: domain dùng chuỗi thô, không mở nhầm bos.com
+        let typed = crate::telex::typed_from_raw("boss.com");
+        let hits = search_with_telex("boss.com", &typed, &apps, None);
+        let url = hits.iter().find(|h| h.kind == HitKind::Url).expect("phải nhận ra URL");
+        assert_eq!(url.payload, "https://boss.com");
+
+        // cos(0) / abs(-3): máy tính dùng chuỗi thô
+        let typed = crate::telex::typed_from_raw("cos(0)");
+        let hits = search_with_telex("cos(0)", &typed, &apps, None);
+        assert_eq!(hits[0].kind, HitKind::Calc);
+        assert_eq!(hits[0].payload, "1");
+        let typed = crate::telex::typed_from_raw("abs(-3)");
+        let hits = search_with_telex("abs(-3)", &typed, &apps, None);
+        assert_eq!(hits[0].kind, HitKind::Calc);
+        assert_eq!(hits[0].payload, "3");
+
+        // tiền tố = / ? dùng chuỗi thô
+        let hits = search_with_telex("=cos(0)", "=có(0)", &apps, None);
+        assert_eq!(hits[0].kind, HitKind::Calc);
+        assert_eq!(hits[0].payload, "1");
+        let hits = search_with_telex("?boss.com", "?bos.com", &apps, None);
+        assert_eq!(hits[0].kind, HitKind::Web);
+        assert!(hits[0].payload.contains("q=boss.com"));
+        assert!(!hits[0].payload.contains("bos.com"));
+
+        // C:\Users: đường dẫn dùng chuỗi thô
+        if Path::new(r"C:\Users").exists() {
+            let raw = r"C:\Users";
+            let typed = crate::telex::typed_from_raw(raw);
+            let hits = search_with_telex(raw, &typed, &apps, path_hit(raw));
+            let p = hits.iter().find(|h| h.kind == HitKind::Path).expect("phải nhận ra đường dẫn");
+            assert_eq!(p.payload, r"C:\Users");
+        }
     }
 
     #[test]
@@ -921,10 +1187,13 @@ mod tests {
     }
 
     #[test]
-    fn cached_apps_expire() {
-        let raw = format!(r#"{{"saved_at":100,"apps":[{{"name":"Claude","path":"shell:AppsFolder\\Claude_x!Claude","hint":"Microsoft Store"}}]}}"#);
+    fn cached_apps_expire_and_drop_documents_and_web_links() {
+        let raw = format!(
+            r#"{{"saved_at":100,"apps":[{{"name":"Claude","path":"shell:AppsFolder\\Claude_x!Claude","hint":"Microsoft Store"}},{{"name":"Inno Setup Documentation","path":"shell:AppsFolder\\C:\\App\\ISetup.chm","hint":"Windows"}},{{"name":"Inno Setup FAQ","path":"shell:AppsFolder\\C:\\App\\isfaq.url","hint":"Windows"}},{{"name":"Web","path":"shell:AppsFolder\\https://example.com","hint":"Windows"}}]}}"#
+        );
         let fresh = parse_cached_apps(Some(&raw), 100 + APPS_CACHE_TTL).unwrap();
         assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].name, "Claude");
         assert!(parse_cached_apps(Some(&raw), 101 + APPS_CACHE_TTL).is_none(), "quá hạn thì bỏ cache");
         assert!(parse_cached_apps(Some("không phải json"), 100).is_none());
     }

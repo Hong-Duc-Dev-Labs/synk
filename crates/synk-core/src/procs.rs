@@ -3,8 +3,8 @@
 //! (tiến trình hệ thống, quyền thường) thì dùng Working Set của sysinfo. Gộp theo tên exe như nhóm app của Task Manager.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -16,17 +16,19 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFOR
 static SYS: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new()));
 /// đường dẫn exe → tên hiển thị (FileDescription), đọc 1 lần
 static NAMES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Lần refresh đầu tiên sysinfo trả % CPU trung bình từ lúc tiến trình chạy — bỏ để khỏi hiện số ảo.
-static FIRST_SAMPLE: AtomicBool = AtomicBool::new(true);
+/// Thời điểm lần refresh trước: sysinfo trả % CPU trung bình cả khoảng cách, nên cách >2 s là mẫu mồi (bỏ).
+static LAST_SAMPLE: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+/// Cache snapshot_all ≤ 500 ms để nhiều nguồn gọi gần nhau không lấy mẫu CPU chồng nhau.
+static ALL_CACHE: LazyLock<Mutex<Option<(Instant, RamApps)>>> = LazyLock::new(|| Mutex::new(None));
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct ProcRow {
     pub pid: u32,
     pub ram: u64,
     pub cpu: f32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct AppRow {
     pub exe: String,
     pub name: String,
@@ -38,7 +40,7 @@ pub struct AppRow {
     pub procs: Vec<ProcRow>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct RamApps {
     pub apps: Vec<AppRow>,
     /// tổng RAM riêng các app (để so với "đang dùng" của cả máy)
@@ -62,16 +64,34 @@ pub fn snapshot() -> RamApps {
 
 /// Toàn bộ tiến trình đã gộp theo exe — dùng cho Top CPU (tiến trình nhỏ ngốn CPU không bị cắt theo RAM).
 pub fn snapshot_all() -> RamApps {
-    snapshot_inner(None)
+    let mut cache = ALL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, data)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_millis(500) {
+            return data.clone();
+        }
+    }
+    let data = snapshot_inner(None);
+    *cache = Some((Instant::now(), data.clone()));
+    data
+}
+
+fn sample_is_prime(prev: Option<Instant>, now: Instant) -> bool {
+    prev.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(2))
 }
 
 fn snapshot_inner(limit: Option<usize>) -> RamApps {
-    let mut sys = SYS.lock().unwrap();
+    let mut sys = SYS.lock().unwrap_or_else(|e| e.into_inner());
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_memory().with_cpu().with_exe(UpdateKind::OnlyIfNotSet));
-    let first = FIRST_SAMPLE.swap(false, Ordering::SeqCst);
+    let now = Instant::now();
+    let first = {
+        let mut g = LAST_SAMPLE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = sample_is_prime(*g, now);
+        *g = Some(now);
+        p
+    };
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f32;
     let mut groups: HashMap<String, AppRow> = HashMap::new();
-    let mut names = NAMES.lock().unwrap();
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     for (pid, p) in sys.processes() {
         let exe = p.name().to_string_lossy().to_string();
         if exe.is_empty() || pid.as_u32() == 0 {
@@ -114,4 +134,18 @@ fn snapshot_inner(limit: Option<usize>) -> RamApps {
 
 pub fn ram_apps() -> RamApps {
     crate::util::now(snapshot).unwrap_or(RamApps { apps: vec![], total: 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sample_is_prime;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn cpu_sample_is_prime_when_first_or_gap_over_two_seconds() {
+        let t0 = Instant::now();
+        assert!(sample_is_prime(None, t0));
+        assert!(sample_is_prime(Some(t0), t0 + Duration::from_millis(2001)));
+        assert!(!sample_is_prime(Some(t0), t0 + Duration::from_millis(1500)));
+    }
 }

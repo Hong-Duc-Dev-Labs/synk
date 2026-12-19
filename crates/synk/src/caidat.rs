@@ -436,6 +436,7 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
     // ---------------- Chung
     let tr_en = crate::chup::tr_en(cx);
     let home_remind = synk_core::settings::setting("home_remind").map(|v| v == "1").unwrap_or(false);
+    let spot_telex = synk_core::spotlight::telex_enabled();
     let chung = card_t(
         cx,
         "Chung",
@@ -466,6 +467,15 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
                     crate::sys::hotkey_setting("spot").replace('+', " + ")
                 ),
                 Btn::new("set-spot", "Mở").on_click(|_, _, cx| crate::spotlight::toggle(cx)),
+            ),
+            row(
+                cx,
+                "Gõ Telex trong ô tìm Spotlight",
+                "Tắt mặc định để gõ tiếng Anh, đường dẫn, máy tính bình thường (đa số đã dùng Unikey / EVKey). Bật thì chữ gõ trong Spotlight được bỏ dấu kiểu Telex; máy tính, đường dẫn, URL và tìm web vẫn dùng chuỗi phím thô.",
+                Toggle::new("set-spot-telex", spot_telex).on_toggle(|on, _, cx| {
+                    synk_core::spotlight::set_telex(on);
+                    crate::chinh::redraw(cx);
+                }),
             ),
             row(
                 cx,
@@ -1226,8 +1236,9 @@ fn widgets_card(cx: &mut App, window: &mut Window) -> Div {
 
     // nút mở form thêm widget tùy biến
     let add_ctl = if w_open {
-        Btn::new("sw-add-close", "Đóng").ghost().on_click(|_, _, cx| {
+        Btn::new("sw-add-close", "Đóng").ghost().on_click(|_, window, cx| {
             cd_mut(cx).w_open = false;
+            crate::chinh::focus_root(window, cx);
             crate::chinh::redraw(cx);
         })
     } else {
@@ -1350,16 +1361,17 @@ fn widgets_card(cx: &mut App, window: &mut Window) -> Div {
             .border_1()
             .border_color(p.line2)
             .on_click(|_, _, cx| cx.stop_propagation())
-            .on_key_down(move |e, _, cx| {
+            .on_key_down(move |e, window, cx| {
                 cx.stop_propagation();
                 let k = &e.keystroke;
                 if k.key == "escape" {
                     cd_mut(cx).w_open = false;
+                    crate::chinh::focus_root(window, cx);
                     crate::chinh::redraw(cx);
                     return;
                 }
                 if k.key == "enter" {
-                    save_custom_widget(cx);
+                    save_custom_widget(cx, window);
                     return;
                 }
                 if k.key == "tab" {
@@ -1368,7 +1380,7 @@ fn widgets_card(cx: &mut App, window: &mut Window) -> Div {
                     crate::chinh::redraw(cx);
                     return;
                 }
-                if (k.modifiers.control || k.modifiers.platform) && k.key.eq_ignore_ascii_case("v") {
+                if (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt && k.key.eq_ignore_ascii_case("v") {
                     let text = cx.read_from_clipboard().and_then(|item| item.text());
                     if let Some(text) = text {
                         let clean: String = text
@@ -1460,12 +1472,13 @@ fn widgets_card(cx: &mut App, window: &mut Window) -> Div {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(Btn::new("sw-cancel", "Huỷ").ghost().on_click(|_, _, cx| {
+                            .child(Btn::new("sw-cancel", "Huỷ").ghost().on_click(|_, window, cx| {
                                 cd_mut(cx).w_open = false;
+                                crate::chinh::focus_root(window, cx);
                                 crate::chinh::redraw(cx);
                             }))
-                            .child(Btn::new("sw-save", "Thêm").pri().disabled(!can_save).on_click(move |_, _, cx| {
-                                save_custom_widget(cx);
+                            .child(Btn::new("sw-save", "Thêm").pri().disabled(!can_save).on_click(move |_, window, cx| {
+                                save_custom_widget(cx, window);
                             })),
                     ),
             );
@@ -1476,7 +1489,7 @@ fn widgets_card(cx: &mut App, window: &mut Window) -> Div {
 }
 
 /// Lưu widget tùy biến từ form (nút Thêm / Enter).
-fn save_custom_widget(cx: &mut App) -> bool {
+fn save_custom_widget(cx: &mut App, window: &mut Window) -> bool {
     let (name, cmd, shell, secs) = {
         let c = cd(cx);
         (c.w_name.trim().to_string(), c.w_cmd.trim().to_string(), c.w_shell, sw::INTERVALS[c.w_secs.min(sw::INTERVALS.len() - 1)])
@@ -1499,6 +1512,7 @@ fn save_custom_widget(cx: &mut App) -> bool {
     c.w_open = false;
     c.w_name.clear();
     c.w_cmd.clear();
+    crate::chinh::focus_root(window, cx);
     crate::chinh::redraw(cx);
     true
 }

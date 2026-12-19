@@ -434,7 +434,7 @@ fn cpu_temp_sysinfo() -> Option<f32> {
         if l.contains("gpu") || l.contains("nvme") || l.contains("ssd") || l.contains("composite") || l.contains("acpitz") {
             continue;
         }
-        if ["cpu", "core", "package", "k10temp", "tctl", "coretemp", "tz", "computer"].iter().any(|k| l.contains(k)) {
+        if ["cpu", "core", "package", "k10temp", "tctl", "coretemp", "tz"].iter().any(|k| l.contains(k)) {
             if let Some(t) = x.temperature() {
                 if t.is_finite() && t > 0. && t < 130. {
                     best = Some(best.map_or(t, |b| b.max(t)));

@@ -7,9 +7,10 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -111,14 +112,56 @@ impl Default for SpotWidgetsCfg {
     }
 }
 
+static CFG_CACHE: LazyLock<Mutex<Option<(Option<SystemTime>, u64, SpotWidgetsCfg)>>> = LazyLock::new(|| Mutex::new(None));
+
+fn settings_meta() -> (Option<SystemTime>, u64) {
+    match std::fs::metadata(settings::settings_file()) {
+        Ok(m) => (m.modified().ok(), m.len()),
+        Err(_) => (None, 0),
+    }
+}
+
+/// Parse chịu lỗi: đọc `bar` và từng item riêng; item hỏng bị bỏ thay vì mất cả cấu hình.
+/// Trả `(cfg, có mục bị bỏ/thiếu)`; `None` = không phải JSON object hợp lệ.
+fn parse_cfg_lenient(s: &str) -> Option<(SpotWidgetsCfg, bool)> {
+    let v: serde_json::Value = serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()?;
+    let obj = v.as_object()?;
+    let bad_bar = obj.get("bar").is_some_and(|b| !b.is_boolean());
+    let bar = obj.get("bar").and_then(|b| b.as_bool()).unwrap_or(true);
+    let mut items = Vec::new();
+    let mut dropped = bad_bar;
+    if let Some(arr) = obj.get("items").and_then(|x| x.as_array()) {
+        for it in arr {
+            match serde_json::from_value::<WidgetItem>(it.clone()) {
+                Ok(w) => items.push(w),
+                Err(_) => dropped = true,
+            }
+        }
+    } else if obj.contains_key("items") {
+        dropped = true;
+    }
+    Some((SpotWidgetsCfg { bar, items }, dropped))
+}
+
 impl SpotWidgetsCfg {
-    /// Nạp từ file cài đặt, bổ sung widget có sẵn còn thiếu, bỏ mục rác.
+    /// Nạp từ file cài đặt (cache theo mtime+kích thước nên vẽ lại 30 fps không đọc file), bổ sung widget thiếu, bỏ mục rác.
     pub fn load() -> Self {
+        let meta = settings_meta();
+        if let Some((m, len, cfg)) = CFG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *m == meta.0 && *len == meta.1 {
+                return cfg.clone();
+            }
+        }
         let raw = settings::setting("spot_widgets");
         let mut cfg = match raw.as_deref() {
-            Some(s) => match serde_json::from_str::<SpotWidgetsCfg>(s) {
-                Ok(c) => c,
-                Err(_) => {
+            Some(s) => match parse_cfg_lenient(s) {
+                Some((c, partial)) => {
+                    if partial {
+                        backup_raw(s);
+                    }
+                    c
+                }
+                None => {
                     // JSON hỏng: giữ bản gốc vào file sao lưu thay vì âm thầm mất widget tự định nghĩa
                     backup_raw(s);
                     SpotWidgetsCfg::default()
@@ -127,18 +170,20 @@ impl SpotWidgetsCfg {
             None => SpotWidgetsCfg::default(),
         };
         cfg.reconcile();
+        *CFG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((meta.0, meta.1, cfg.clone()));
         cfg
     }
 
     pub fn save(&self) -> String {
-        // file đang hỏng (người dùng sửa tay) → sao lưu bản cũ trước khi ghi đè
+        // file đang hỏng / mất mục (người dùng sửa tay) → sao lưu bản cũ trước khi ghi đè
         if let Some(old) = settings::setting("spot_widgets") {
-            if serde_json::from_str::<SpotWidgetsCfg>(&old).is_err() {
+            if parse_cfg_lenient(&old).is_none_or(|(_, partial)| partial) {
                 backup_raw(&old);
             }
         }
         let s = serde_json::to_string(self).unwrap_or_default();
         settings::set_setting("spot_widgets", &s);
+        *CFG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         s
     }
 
@@ -171,15 +216,20 @@ impl SpotWidgetsCfg {
     }
 }
 
+static LAST_BACKUP: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
 fn backup_path() -> PathBuf {
-    settings::settings_file().with_file_name("spot-widgets-backup.json")
+    let stamp: String = crate::cleanup::chrono_now().chars().map(|c| if c == ':' { '-' } else if c == ' ' { '_' } else { c }).collect();
+    settings::settings_file().with_file_name(format!("spot-widgets-backup-{stamp}.json"))
 }
 
 fn backup_raw(raw: &str) {
-    let p = backup_path();
-    if std::fs::read_to_string(&p).ok().as_deref() != Some(raw) {
-        let _ = std::fs::write(p, raw);
+    let mut g = LAST_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_deref() == Some(raw) {
+        return;
     }
+    *g = Some(raw.to_string());
+    let _ = std::fs::write(backup_path(), raw);
 }
 
 pub fn fmt_interval(secs: u64) -> String {
@@ -315,9 +365,58 @@ struct Slot {
     text: String,
     err: bool,
     last: Option<Instant>,
+    /// thế hệ lượt chạy: kết quả của lượt cũ không được ghi vào slot sau khi đóng/mở lại
+    gen: u64,
 }
 
 static CUSTOM: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CUSTOM_GEN: AtomicU64 = AtomicU64::new(1);
+static SPOT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn next_gen() -> u64 {
+    CUSTOM_GEN.fetch_add(1, Ordering::SeqCst)
+}
+
+fn lock_custom() -> MutexGuard<'static, HashMap<String, Slot>> {
+    CUSTOM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Bật/tắt trạng thái Spotlight đang mở: đóng thì vô hiệu kết quả cũ để luồng nền không ghi đè hay chạy tiếp.
+pub fn set_active(on: bool) {
+    SPOT_ACTIVE.store(on, Ordering::SeqCst);
+    if !on {
+        invalidate_custom();
+    }
+}
+
+fn invalidate_slots(map: &mut HashMap<String, Slot>) {
+    for slot in map.values_mut() {
+        slot.text.clear();
+        slot.err = false;
+        slot.last = None;
+        slot.gen = next_gen();
+    }
+}
+
+fn complete_slot(map: &mut HashMap<String, Slot>, id: &str, gen: u64, r: Result<String, String>) {
+    let Some(s) = map.get_mut(id) else { return };
+    if s.gen != gen {
+        // kết quả của lượt cũ (trước khi đóng/mở lại): bỏ, nhưng nhả running để lượt mới chạy
+        s.running = false;
+        return;
+    }
+    s.running = false;
+    match r {
+        Ok(t) => {
+            s.text = t;
+            s.err = false;
+        }
+        Err(e) => {
+            s.text = e;
+            s.err = true;
+        }
+    }
+}
 
 const CUSTOM_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -368,12 +467,8 @@ impl Drop for Job {
     }
 }
 
-/// Giải mã output: ưu tiên UTF-8 (2 shell đã ép codepage 65001), lỗi thì thử codepage OEM.
-fn decode_output(bytes: &[u8]) -> String {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_string();
-    }
-    #[cfg(windows)]
+#[cfg(windows)]
+fn oem_decode(bytes: &[u8]) -> String {
     unsafe {
         use windows::Win32::Globalization::{GetOEMCP, MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
         let cp = GetOEMCP();
@@ -389,6 +484,32 @@ fn decode_output(bytes: &[u8]) -> String {
         }
     }
     String::from_utf8_lossy(bytes).to_string()
+}
+
+/// Giải mã output: ưu tiên prefix UTF-8 hợp lệ (không bỏ cả dòng đầu vì phần sau lỗi/cắt 64 KB),
+/// hết prefix mới thử codepage OEM.
+fn decode_output(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            let valid = e.valid_up_to();
+            let prefix = &bytes[..valid];
+            // prefix có ký tự UTF-8 nhiều byte, hoặc chỉ thiếu phần cuối: giữ prefix thay vì coi cả chuỗi là OEM
+            if prefix.iter().any(|b| *b >= 0x80) || e.error_len().is_none() {
+                if let Ok(s) = std::str::from_utf8(prefix) {
+                    return s.to_string();
+                }
+            }
+            #[cfg(windows)]
+            {
+                oem_decode(bytes)
+            }
+            #[cfg(not(windows))]
+            {
+                String::from_utf8_lossy(bytes).to_string()
+            }
+        }
+    }
 }
 
 fn read_capped(mut pipe: impl Read) -> Vec<u8> {
@@ -426,19 +547,49 @@ fn shell_command(shell: &str, cmd: &str) -> std::process::Command {
         c
     } else {
         let mut c = Command::new("powershell");
-        let script = format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Text.Encoding]::UTF8;$ProgressPreference='SilentlyContinue';{cmd}"
-        );
-        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+        // script qua biến môi trường để không phá `using`/`param` ở đầu script; UTF8 không BOM cho $OutputEncoding
+        let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=New-Object System.Text.UTF8Encoding($false);$ProgressPreference='SilentlyContinue';& ([scriptblock]::Create($env:SYNK_WIDGET_CMD))";
+        c.env("SYNK_WIDGET_CMD", cmd);
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
         c
     };
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        // CREATE_NO_WINDOW | CREATE_SUSPENDED: gắn Job Object xong mới resume để không lọt tiến trình ngoài job
+        c.creation_flags(0x0800_0000 | 0x0000_0004);
     }
     c
+}
+
+#[cfg(windows)]
+fn resume_child_threads(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
+    use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else { return false };
+        let mut te = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut found = false;
+        if Thread32First(snap, &mut te).is_ok() {
+            loop {
+                if te.th32OwnerProcessID == pid {
+                    if let Ok(th) = OpenThread(THREAD_SUSPEND_RESUME, false, te.th32ThreadID) {
+                        if ResumeThread(th) != u32::MAX {
+                            found = true;
+                        }
+                        let _ = CloseHandle(th);
+                    }
+                }
+                if Thread32Next(snap, &mut te).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
 }
 
 /// chạy lệnh (không hiện cửa sổ console), giới hạn cả thời gian chạy lẫn đọc pipe, trả dòng đầu stdout.
@@ -446,7 +597,21 @@ fn run_cmd(shell: &str, cmd: &str, timeout: Duration) -> Result<String, String> 
     let mut c = shell_command(shell, cmd);
     let mut child = c.spawn().map_err(|e| format!("không chạy được: {e}"))?;
     #[cfg(windows)]
-    let job = Job::attach(&child);
+    let job = match Job::attach(&child) {
+        Some(j) => {
+            if !resume_child_threads(child.id()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("không chạy được lệnh".into());
+            }
+            j
+        }
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("không tạo được Job Object".into());
+        }
+    };
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
     let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
@@ -487,9 +652,7 @@ fn run_cmd(shell: &str, cmd: &str, timeout: Duration) -> Result<String, String> 
     }
     // Kết thúc shell (hoặc quá giờ) thì dọn cả cây tiến trình để pipe được đóng, tránh treo đọc
     #[cfg(windows)]
-    if let Some(j) = job.as_ref() {
-        j.terminate();
-    }
+    job.terminate();
     if timed_out || wait_err.is_some() {
         let _ = child.kill();
         let _ = child.wait();
@@ -544,34 +707,47 @@ fn run_cmd(shell: &str, cmd: &str, timeout: Duration) -> Result<String, String> 
     Err(if e.is_empty() { format!("lỗi mã {}", st.code().unwrap_or(-1)) } else { e })
 }
 
+/// Drop guard cho luồng chạy widget: panic hay lỗi gì cũng nhả `running` của đúng thế hệ.
+struct RunGuard {
+    id: String,
+    gen: u64,
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let mut g = lock_custom();
+        if let Some(s) = g.get_mut(&self.id) {
+            if s.gen == self.gen {
+                s.running = false;
+            }
+        }
+    }
+}
+
 /// Chạy nền các widget tùy biến đến hạn và trả kết quả đã có (không chặn UI).
 pub fn poll_custom(items: &[WidgetItem]) -> HashMap<String, CustomOut> {
-    let mut g = CUSTOM.lock().unwrap();
+    if !SPOT_ACTIVE.load(Ordering::SeqCst) {
+        return items.iter().filter(|i| i.is_custom()).map(|i| (i.id.clone(), CustomOut::default())).collect();
+    }
+    let mut g = lock_custom();
     for it in items.iter().filter(|i| i.is_custom() && i.on && !i.cmd.trim().is_empty()) {
         let due = g.get(&it.id).is_none_or(|s| !s.running && s.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(it.secs.max(1))));
         if due {
-            let slot = g.entry(it.id.clone()).or_insert_with(|| Slot { running: false, text: String::new(), err: false, last: None });
+            let gen = next_gen();
+            let slot = g.entry(it.id.clone()).or_insert_with(|| Slot { running: false, text: String::new(), err: false, last: None, gen });
             slot.running = true;
             slot.last = Some(Instant::now());
+            slot.gen = gen;
             let (id, cmd, sh) = (it.id.clone(), it.cmd.trim().to_string(), it.shell.clone());
-            std::thread::spawn(move || {
+            let id_thread = id.clone();
+            let spawned = std::thread::Builder::new().name("synk-spot-widget".into()).spawn(move || {
+                let _guard = RunGuard { id: id_thread.clone(), gen };
                 let r = run_cmd(&sh, &cmd, CUSTOM_TIMEOUT);
-                if let Ok(mut g) = CUSTOM.lock() {
-                    if let Some(s) = g.get_mut(&id) {
-                        s.running = false;
-                        match r {
-                            Ok(t) => {
-                                s.text = t;
-                                s.err = false;
-                            }
-                            Err(e) => {
-                                s.text = e;
-                                s.err = true;
-                            }
-                        }
-                    }
-                }
+                complete_slot(&mut lock_custom(), &id_thread, gen, r);
             });
+            if spawned.is_err() {
+                complete_slot(&mut g, &id, gen, Err("không tạo được luồng".into()));
+            }
         }
     }
     items
@@ -587,7 +763,7 @@ pub fn poll_custom(items: &[WidgetItem]) -> HashMap<String, CustomOut> {
 static BT_CACHE: LazyLock<Mutex<(Option<Instant>, Vec<(String, Option<u8>)>)>> = LazyLock::new(|| Mutex::new((None, Vec::new())));
 
 fn bt_now() -> Vec<(String, Option<u8>)> {
-    let mut g = BT_CACHE.lock().unwrap();
+    let mut g = BT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if g.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
         // chỉ thiết bị đang kết nối thật (DevNode Started) và có pin
         let v = crate::bluetooth::list().into_iter().filter(|d| d.connected && d.battery.is_some()).take(3).map(|d| (d.name, d.battery)).collect();
@@ -608,9 +784,11 @@ fn battery_now() -> Option<(u8, bool, bool)> {
     Some((s.BatteryLifePercent, charging, plugged))
 }
 
-/// Xoá kết quả widget tùy biến khi đóng Spotlight để lần mở sau không hiện kết quả cũ như mới.
+/// Xoá kết quả widget tùy biến khi đóng Spotlight để lần mở sau không hiện kết quả cũ như mới;
+/// giữ `running` và tăng thế hệ để luồng cũ không ghi đè slot mới.
 pub fn invalidate_custom() {
-    CUSTOM.lock().unwrap().clear();
+    let mut g = lock_custom();
+    invalidate_slots(&mut g);
 }
 
 /// Ảnh chụp nhanh lúc mở Spotlight: bỏ phần đo nặng (danh sách tiến trình, Bluetooth, widget tùy biến)
@@ -643,7 +821,8 @@ fn collect_inner(cfg: &SpotWidgetsCfg, heavy: bool) -> WidgetData {
         d.net_name = m.net_name.clone();
         d.gpu = m.gpu.as_ref().map(|g| g.util);
         d.cpu_temp = m.cpu_temp;
-        d.ssd_temp = m.ssd_temp;
+        // widget "Nhiệt độ" dùng nhiệt SSD ổ hệ thống (Metrics.ssd_temp vẫn là ổ USB đang theo dõi)
+        d.ssd_temp = m.sys_ssd_temp;
         if let Some(drv) = m.drives.iter().find(|x| x.system).or_else(|| m.drives.iter().find(|x| x.letter == 'C')) {
             d.disk_letter = drv.letter;
             d.disk_free = drv.free;
@@ -756,6 +935,8 @@ mod tests {
         assert_eq!(run_cmd("cmd", r#"echo "xin chao""#, Duration::from_secs(8)).unwrap(), "\"xin chao\"");
         assert_eq!(run_cmd("cmd", "echo Xin chào", Duration::from_secs(8)).unwrap(), "Xin chào");
         assert_eq!(run_cmd("powershell", "Write-Output 'Xin chào'", Duration::from_secs(15)).unwrap(), "Xin chào");
+        // script bắt đầu bằng param/using vẫn chạy vì truyền qua biến môi trường
+        assert_eq!(run_cmd("powershell", "param([string]$x='ok') Write-Output \"Xin chào $x\"", Duration::from_secs(15)).unwrap(), "Xin chào ok");
     }
 
     #[test]
@@ -764,6 +945,63 @@ mod tests {
         let out = run_cmd("cmd", r#"start /b powershell -NoProfile -Command "Start-Sleep 20" & echo done"#, Duration::from_secs(5));
         assert_eq!(out.unwrap(), "done");
         assert!(t.elapsed() < Duration::from_secs(4), "phải dọn cây tiến trình và trả về nhanh, mất {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn decode_output_keeps_valid_utf8_prefix_before_bad_bytes() {
+        let mut b = "Xin chào".as_bytes().to_vec();
+        b.extend_from_slice(&[0xff, 0xfe]);
+        assert_eq!(decode_output(&b), "Xin chào");
+        assert_eq!(decode_output("trọn vẹn".as_bytes()), "trọn vẹn");
+    }
+
+    #[test]
+    fn lenient_cfg_keeps_good_items_when_one_is_broken() {
+        let raw = r#"{"bar":true,"items":[{"id":"clock","on":true},{"id":"custom-1","on":true,"name":"A","cmd":"echo ok","shell":"cmd","secs":10},{"broken":123}]}"#;
+        let (cfg, partial) = parse_cfg_lenient(raw).expect("JSON object hợp lệ");
+        assert!(partial, "phải báo có mục hỏng để sao lưu");
+        assert_eq!(cfg.items.len(), 2);
+        assert_eq!(cfg.items[0].id, "clock");
+        assert_eq!(cfg.items[1].id, "custom-1");
+        assert!(parse_cfg_lenient("không phải json").is_none());
+    }
+
+    #[test]
+    fn widget_slot_generation_drops_stale_results_and_keeps_running() {
+        let mut m: HashMap<String, Slot> = HashMap::new();
+        let g1 = next_gen();
+        m.insert("custom-1".into(), Slot { running: true, text: String::new(), err: false, last: None, gen: g1 });
+        complete_slot(&mut m, "custom-1", g1, Ok("lượt 1".into()));
+        assert_eq!(m["custom-1"].text, "lượt 1");
+        assert!(!m["custom-1"].running);
+
+        // lượt 2 đang chạy → đóng Spotlight: xoá text/err/last, tăng thế hệ, giữ running
+        let g2 = next_gen();
+        let s = m.get_mut("custom-1").unwrap();
+        s.running = true;
+        s.gen = g2;
+        s.text = "cũ".into();
+        s.err = true;
+        invalidate_slots(&mut m);
+        let s = &m["custom-1"];
+        assert!(s.text.is_empty() && !s.err && s.last.is_none(), "invalidate chỉ xoá kết quả hiển thị");
+        assert!(s.running, "giữ running để không chạy trùng lệnh");
+        assert_ne!(s.gen, g2);
+
+        // kết quả lượt cũ về muộn: bỏ, không ghi vào slot, nhả running để lượt mới chạy
+        complete_slot(&mut m, "custom-1", g2, Ok("kết quả cũ".into()));
+        let s = &m["custom-1"];
+        assert!(s.text.is_empty(), "kết quả cũ không được ghi đè slot mới");
+        assert!(!s.running);
+
+        // lượt mới ghi bình thường
+        let g3 = next_gen();
+        let s = m.get_mut("custom-1").unwrap();
+        s.running = true;
+        s.gen = g3;
+        complete_slot(&mut m, "custom-1", g3, Ok("mới".into()));
+        assert_eq!(m["custom-1"].text, "mới");
+        assert!(!m["custom-1"].running);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
-use windows::Win32::Devices::Properties::{DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING, DEVPROP_TYPE_UINT32, DEVPROPTYPE};
+use windows::Win32::Devices::Properties::{DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING, DEVPROP_TYPE_UINT32, DEVPROPTYPE};
 use windows::Win32::Foundation::DEVPROPKEY;
 
 /// `DEVPKEY_Bluetooth_BatteryLevel` — % pin 0–100 (BYTE).
@@ -31,6 +31,11 @@ const KEY_BT_ADDRESS: DEVPROPKEY = DEVPROPKEY {
 const KEY_FRIENDLY_NAME: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
     pid: 14,
+};
+/// `DEVPKEY_Device_IsConnected` — true = thiết bị đang kết nối thật (không phải chỉ đã ghép/khởi động node).
+const KEY_IS_CONNECTED: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29),
+    pid: 15,
 };
 
 /// GUID lớp thiết bị Bluetooth và lớp thiết bị âm thanh (một số tai nghe để pin ở node media).
@@ -103,6 +108,21 @@ fn prop_string(set: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Optio
     (!s.trim().is_empty()).then(|| s.trim().to_string())
 }
 
+fn prop_bool(set: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<bool> {
+    let mut buf = [0u8; 8];
+    let (ty, n) = read_device_property(set, info, key, &mut buf)?;
+    if n == 0 {
+        return None;
+    }
+    if ty == DEVPROP_TYPE_BOOLEAN || ty == DEVPROP_TYPE_BYTE {
+        return Some(buf[0] != 0);
+    }
+    if ty == DEVPROP_TYPE_UINT32 && n >= 4 {
+        return Some(u32::from_le_bytes(buf[..4].try_into().ok()?) != 0);
+    }
+    None
+}
+
 fn prop_u8(set: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<u8> {
     let mut buf = [0u8; 8];
     let (ty, n) = read_device_property(set, info, key, &mut buf)?;
@@ -164,7 +184,9 @@ fn scan_class(guid: &GUID, out: &mut BTreeMap<String, BtDevice>) {
             }
             let mut st = CM_DEVNODE_STATUS_FLAGS(0);
             let mut prob = CM_PROB(0);
-            let connected = CM_Get_DevNode_Status(&mut st, &mut prob, info.DevInst, 0).0 == 0 && (st.0 & DN_STARTED.0) != 0;
+            let started = CM_Get_DevNode_Status(&mut st, &mut prob, info.DevInst, 0).0 == 0 && (st.0 & DN_STARTED.0) != 0;
+            // IsConnected là tín hiệu kết nối thật; DN_STARTED chỉ dự phòng khi Windows không có thuộc tính
+            let connected = prop_bool(set, &info, &KEY_IS_CONNECTED).unwrap_or(started);
             let e = out.entry(addr.clone()).or_insert_with(|| BtDevice { addr, name: String::new(), battery: None, charging: false, connected: false });
             if connected {
                 e.connected = true;

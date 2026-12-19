@@ -235,7 +235,11 @@ pub fn record(serial: &str) -> Option<DriveRecord> {
 }
 
 pub fn smart(serial: &str) -> Option<SmartInfo> {
-    record(serial).and_then(|r| r.smart)
+    let key = key_of_serial(serial);
+    if key.is_empty() {
+        return None;
+    }
+    with_store(|s| s.drives.get(&key).and_then(|r| r.smart.clone()))
 }
 
 fn set_smart(serial: &str, smart: SmartInfo) {

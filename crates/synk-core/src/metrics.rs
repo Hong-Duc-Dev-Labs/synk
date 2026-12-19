@@ -82,8 +82,10 @@ pub struct Metrics {
     pub drive_stats: Vec<DriveStat>,
     /// nhiệt độ CPU (nếu máy có cảm biến sysinfo)
     pub cpu_temp: Option<f32>,
-    /// nhiệt SSD của ổ đang theo dõi (NVMe SMART)
+    /// nhiệt SSD của ổ đang theo dõi (NVMe SMART) — Trang chủ / khay
     pub ssd_temp: Option<f32>,
+    /// nhiệt SSD ổ hệ thống — chỉ cho widget "Nhiệt độ" của Spotlight
+    pub sys_ssd_temp: Option<f32>,
     /// SMART của ổ đang theo dõi (nếu đọc được)
     pub smart: Option<SmartInfo>,
 }
@@ -127,6 +129,7 @@ impl Pdh {
             r"\Memory\Standby Cache Normal Priority Bytes".into(),
             r"\Memory\Standby Cache Reserve Bytes".into(),
             r"\Memory\Standby Cache Core Bytes".into(),
+            r"\Thermal Zone Information(*)\Temperature".into(),
         ];
         for &l in targets {
             paths.push(format!(r"\LogicalDisk({l}:)\Disk Write Bytes/sec"));
@@ -168,6 +171,35 @@ impl Pdh {
     fn val(h: PDH_HCOUNTER) -> Option<f64> {
         let mut v = PDH_FMT_COUNTERVALUE::default();
         unsafe { (PdhGetFormattedCounterValue(h, PDH_FMT_DOUBLE, None, &mut v) == 0).then(|| v.Anonymous.doubleValue) }
+    }
+    fn array(&self, path: &str) -> Vec<(String, f64)> {
+        let Some(h) = self.c.iter().find(|(p, _)| p == path).and_then(|(_, h)| *h) else { return vec![] };
+        let mut size = 0u32;
+        let mut count = 0u32;
+        let r = unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, None) };
+        if r != 0x800007D2 && r != 0 {
+            return vec![];
+        }
+        if size == 0 {
+            return vec![];
+        }
+        let mut buf = vec![0u64; (size as usize + 7) / 8];
+        let r = unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, Some(buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W)) };
+        if r != 0 {
+            return vec![];
+        }
+        let items = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize) };
+        items
+            .iter()
+            .filter_map(|it| {
+                if it.FmtValue.CStatus != 0 {
+                    return None;
+                }
+                let name = unsafe { it.szName.to_string() }.unwrap_or_default();
+                let val = unsafe { it.FmtValue.Anonymous.doubleValue };
+                Some((name, val))
+            })
+            .collect()
     }
 }
 impl Drop for Pdh {
@@ -264,12 +296,30 @@ pub fn spawn() {
     });
 }
 
-fn cpu_temp_now(c: &Components) -> Option<f32> {
+fn thermal_to_c(v: f64) -> Option<f32> {
+    if !v.is_finite() || v <= 0. {
+        return None;
+    }
+    let c = if v > 2000. {
+        v / 10. - 273.15 // deci-Kelvin (Thermal Zone của Windows)
+    } else if v > 150. {
+        v - 273.15
+    } else {
+        v
+    };
+    (c > -20. && c < 130.).then_some(c as f32)
+}
+
+/// Nhiệt CPU: cảm biến sysinfo thật (bỏ "Computer" — vùng nhiệt ACPI cần admin và thường hằng số),
+/// không có thì lấy Thermal Zone PDH (ước lượng, có thể không khớp die CPU).
+fn cpu_temp_now(c: &Components, pdh: &Pdh) -> Option<f32> {
     let mut best: Option<f32> = None;
     for x in c.iter() {
         let l = x.label().to_ascii_lowercase();
-        // sysinfo trên Windows gọi cảm biến ACPI là "Computer"
-        if ["cpu", "core", "package", "k10temp", "tctl", "coretemp", "computer"].iter().any(|k| l.contains(k)) {
+        if l.contains("gpu") || l.contains("nvme") || l.contains("ssd") || l.contains("composite") || l.contains("acpitz") || l.contains("computer") {
+            continue;
+        }
+        if ["cpu", "core", "package", "k10temp", "tctl", "coretemp"].iter().any(|k| l.contains(k)) {
             if let Some(t) = x.temperature() {
                 if t.is_finite() && t > 0.0 && t < 130.0 {
                     best = Some(best.map_or(t, |b| b.max(t)));
@@ -277,7 +327,11 @@ fn cpu_temp_now(c: &Components) -> Option<f32> {
             }
         }
     }
-    best
+    if best.is_some() {
+        return best;
+    }
+    let vals: Vec<f32> = pdh.array(r"\Thermal Zone Information(*)\Temperature").into_iter().filter_map(|(_, v)| thermal_to_c(v)).collect();
+    vals.into_iter().reduce(f32::max)
 }
 
 fn usb_letters(list: &[Drive]) -> Vec<char> {
@@ -395,7 +449,7 @@ fn run() {
         let tstat = stats.iter().find(|s| Some(s.letter) == target);
         let target_serial = target.and_then(|l| list.iter().find(|d| d.letter == l)).map(drive_stats::drive_key).unwrap_or_default();
         let smart = (!target_serial.is_empty()).then(|| drive_stats::smart(&target_serial)).flatten();
-        // widget "SSD": nhiệt ổ hệ thống (không phải ổ USB đang theo dõi)
+        // widget "SSD": nhiệt ổ hệ thống (không phải ổ USB đang theo dõi) — tách riêng khỏi ssd_temp
         let sys_serial = list.iter().find(|d| d.system).map(drive_stats::drive_key).unwrap_or_default();
         let sys_smart = (!sys_serial.is_empty()).then(|| drive_stats::smart(&sys_serial)).flatten();
         let metrics = Metrics {
@@ -415,8 +469,9 @@ fn run() {
             dirty: pdh.get("Dirty Pages").map(|p| p * 4096.0),
             drives: list.clone(),
             drive_stats: stats,
-            cpu_temp: cpu_temp_now(&comps),
-            ssd_temp: sys_smart.as_ref().and_then(|s| s.temp_c).map(|t| t as f32),
+            cpu_temp: cpu_temp_now(&comps, &pdh),
+            ssd_temp: smart.as_ref().and_then(|s| s.temp_c).map(|t| t as f32),
+            sys_ssd_temp: sys_smart.as_ref().and_then(|s| s.temp_c).map(|t| t as f32),
             smart,
         };
         // SYNK_DUMP=1: in số liệu ra console để kiểm tra (chỉ bản dev, bản thật không có console)

@@ -124,7 +124,7 @@ pub fn close(cx: &mut App, why: &str) {
 
 fn after_close(cx: &mut App, why: &str) {
     cx.default_global::<Spot>().win = None;
-    wcore::invalidate_custom();
+    wcore::set_active(false);
     log(format!("spotlight: dong ({why})"));
 }
 
@@ -194,16 +194,21 @@ fn open_tab(cx: &mut App, tab: &'static str) {
 // ---------------------------------------------------------------- cửa sổ
 
 struct SpotWin {
+    /// chuỗi phím thô (dùng cho máy tính, đường dẫn, URL, tiền tố `=`/`?`, tìm web và chấm điểm app)
+    raw: String,
+    /// chuỗi hiển thị / đã qua Telex (trùng `raw` khi tắt Telex)
     query: String,
+    telex: bool,
     hits: Vec<Hit>,
     selected: usize,
     focus: FocusHandle,
     shown_at: Instant,
     scroll: ScrollHandle,
     apps: Arc<Vec<core::AppEntry>>,
-    apps_at: Instant,
     wcfg: SpotWidgetsCfg,
     wdata: WidgetData,
+    /// yêu cầu thu thập widget ngay (vừa xoá hết truy vấn), gộp vào tick để không thu thập chồng nhau
+    pending_widgets: bool,
     wscroll: ScrollHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -214,21 +219,27 @@ impl SpotWin {
         window.set_window_title("S.ynk · Tìm kiếm nhanh");
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        core::refresh_apps_if_stale();
         let apps = core::apps();
-        let query = std::env::var("SYNK_SPOT_Q").unwrap_or_default();
+        let raw = std::env::var("SYNK_SPOT_Q").unwrap_or_default();
+        let telex = core::telex_enabled();
+        let query = if telex { synk_core::telex::typed_from_raw(&raw) } else { raw.clone() };
         let wcfg = SpotWidgetsCfg::load();
-        let wdata = if WidgetData::any_enabled(&wcfg) { wcore::collect_fast(&wcfg) } else { WidgetData::default() };
+        wcore::set_active(true);
+        let wdata = if raw.is_empty() && WidgetData::any_enabled(&wcfg) { wcore::collect_fast(&wcfg) } else { WidgetData::default() };
         let mut this = Self {
+            raw,
             query,
+            telex,
             hits: Vec::new(),
             selected: 0,
             focus: focus.clone(),
             shown_at: Instant::now(),
             scroll: ScrollHandle::new(),
             apps,
-            apps_at: Instant::now(),
             wcfg,
             wdata,
+            pending_widgets: false,
             wscroll: ScrollHandle::new(),
             _subs: Vec::new(),
             _tasks: Vec::new(),
@@ -236,27 +247,39 @@ impl SpotWin {
         this.recompute();
         // số liệu widget sống ~1 s/lần, chỉ thu thập khi ô tìm kiếm trống + hàng widget bật; task bị huỷ khi đóng
         let tick = cx.spawn_in(window, async move |this, cx| {
+            let mut last_collect: Option<Instant> = None;
             loop {
-                let cfg = this
-                    .update(cx, |t, _| {
-                        // danh sách app nền quét xong có thể cập nhật vào cache; định kỳ đọc lại cho cửa sổ đang mở
-                        if t.apps_at.elapsed() >= Duration::from_secs(60) {
-                            let fresh = core::apps();
-                            t.apps_at = Instant::now();
-                            if !Arc::ptr_eq(&t.apps, &fresh) {
-                                t.apps = fresh;
-                                t.recompute();
-                            }
+                let lc = last_collect;
+                let (cfg, wait_ms) = this
+                    .update(cx, |t, cx| {
+                        core::refresh_apps_if_stale();
+                        // danh sách app nền quét xong thì cập nhật ngay và vẽ lại, giữ lựa chọn theo payload
+                        let fresh = core::apps();
+                        if !Arc::ptr_eq(&t.apps, &fresh) {
+                            t.apps = fresh;
+                            t.reload_apps_keep_selection();
+                            cx.notify();
                         }
-                        if t.query.is_empty() && WidgetData::any_enabled(&t.wcfg) { Some(t.wcfg.clone()) } else { None }
+                        if t.raw.is_empty() && WidgetData::any_enabled(&t.wcfg) {
+                            let due = t.pending_widgets || lc.is_none_or(|x| x.elapsed() >= Duration::from_secs(1));
+                            if due {
+                                t.pending_widgets = false;
+                                return (Some(t.wcfg.clone()), 1000u64);
+                            }
+                            let rem = lc.map(|x| 1000u64.saturating_sub(x.elapsed().as_millis() as u64)).unwrap_or(0).max(20);
+                            return (None, rem);
+                        }
+                        t.pending_widgets = false;
+                        (None, if t.raw.is_empty() { 500 } else { 120 })
                     })
                     .ok()
-                    .flatten();
+                    .unwrap_or((None, 500));
                 if let Some(c) = cfg {
+                    last_collect = Some(Instant::now());
                     let data = cx.background_spawn(async move { wcore::collect(&c) }).await;
                     let alive = this
                         .update(cx, |t, cx| {
-                            if WidgetData::any_enabled(&t.wcfg) && t.query.is_empty() {
+                            if t.raw.is_empty() && WidgetData::any_enabled(&t.wcfg) {
                                 t.wdata = data;
                                 cx.notify();
                             }
@@ -265,10 +288,8 @@ impl SpotWin {
                     if !alive {
                         break;
                     }
-                    cx.background_executor().timer(Duration::from_millis(1000)).await;
-                } else {
-                    cx.background_executor().timer(Duration::from_millis(500)).await;
                 }
+                cx.background_executor().timer(Duration::from_millis(wait_ms)).await;
             }
         });
         this._tasks.push(tick);
@@ -291,33 +312,24 @@ impl SpotWin {
         this
     }
 
+    fn fill_hits(&mut self, keep_selection: bool) {
+        let prev = if keep_selection { self.hits.get(self.selected).map(|h| (h.kind, h.payload.clone())) } else { None };
+        let path = core::path_hit(&self.raw);
+        self.hits = core::search_with_telex(&self.raw, &self.query, &self.apps, path);
+        self.selected = prev.and_then(|(k, p)| self.hits.iter().position(|h| h.kind == k && h.payload == p)).unwrap_or(0);
+    }
+
     fn recompute(&mut self) {
         // đọc lại ảnh chụp mới nhất (rẻ: chỉ clone Arc) để thấy kết quả quét nền AppsFolder
         let fresh = core::apps();
         if !Arc::ptr_eq(&self.apps, &fresh) {
             self.apps = fresh;
         }
-        self.apps_at = Instant::now();
-        let path = core::path_hit(&self.query);
-        self.hits = core::search_with(&self.query, &self.apps, path);
-        self.selected = 0;
+        self.fill_hits(false);
     }
 
-    fn refresh_widgets_now(&mut self, cx: &mut Context<Self>) {
-        if !self.query.is_empty() || !WidgetData::any_enabled(&self.wcfg) {
-            return;
-        }
-        let c = self.wcfg.clone();
-        cx.spawn(async move |this, cx| {
-            let data = cx.background_spawn(async move { wcore::collect(&c) }).await;
-            let _ = this.update(cx, |t, cx| {
-                if WidgetData::any_enabled(&t.wcfg) && t.query.is_empty() {
-                    t.wdata = data;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+    fn reload_apps_keep_selection(&mut self) {
+        self.fill_hits(true);
     }
 
     fn move_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -353,10 +365,11 @@ impl SpotWin {
             "down" => self.move_sel(1, cx),
             "tab" => self.move_sel(if k.modifiers.shift { -1 } else { 1 }, cx),
             "enter" => self.run_selected(window, cx),
-            "v" if k.modifiers.control || k.modifiers.platform => {
+            "v" if (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let clean: String = text.chars().filter(|c| !c.is_control()).collect();
                     if !clean.is_empty() {
+                        self.raw.push_str(&clean);
                         self.query.push_str(&clean);
                         self.recompute();
                         self.scroll.scroll_to_item(0);
@@ -366,23 +379,26 @@ impl SpotWin {
             }
             "backspace" => {
                 if k.modifiers.control || k.modifiers.platform {
-                    if !self.query.is_empty() {
+                    if !self.raw.is_empty() {
+                        self.raw.clear();
                         self.query.clear();
+                        self.pending_widgets = true;
                         self.recompute();
                         self.scroll.scroll_to_item(0);
                         cx.notify();
-                        self.refresh_widgets_now(cx);
                     }
-                } else if self.query.pop().is_some() {
+                } else if self.raw.pop().is_some() {
+                    self.query = if self.telex { synk_core::telex::typed_from_raw(&self.raw) } else { self.raw.clone() };
+                    if self.raw.is_empty() {
+                        self.pending_widgets = true;
+                    }
                     self.recompute();
                     self.scroll.scroll_to_item(0);
                     cx.notify();
-                    if self.query.is_empty() {
-                        self.refresh_widgets_now(cx);
-                    }
                 }
             }
             "space" => {
+                self.raw.push(' ');
                 self.query.push(' ');
                 self.recompute();
                 self.scroll.scroll_to_item(0);
@@ -396,7 +412,12 @@ impl SpotWin {
                 if let Some(c) = &k.key_char {
                     if !c.is_empty() && !c.chars().any(char::is_control) {
                         for cc in c.chars() {
-                            if !synk_core::telex::push(&mut self.query, cc) {
+                            self.raw.push(cc);
+                            if self.telex {
+                                if !synk_core::telex::push(&mut self.query, cc) {
+                                    self.query.push(cc);
+                                }
+                            } else {
                                 self.query.push(cc);
                             }
                         }
@@ -418,7 +439,7 @@ impl Render for SpotWin {
         let me = cx.entity();
 
         // ---------------- thanh tìm kiếm
-        let empty = self.query.is_empty();
+        let empty = self.raw.is_empty();
         let search = div()
             .flex_none()
             .h(px(58.))
@@ -647,7 +668,7 @@ impl SpotWin {
         let p = &th.css;
         let d = &self.wdata;
         let mut cards: Vec<(f32, AnyElement)> = Vec::new();
-        let mut push = |w: f32, el: AnyElement, cards: &mut Vec<(f32, AnyElement)>| cards.push((w, el));
+        let push = |w: f32, el: AnyElement, cards: &mut Vec<(f32, AnyElement)>| cards.push((w, el));
         for it in self.wcfg.items.iter().filter(|i| i.on) {
             if it.is_custom() {
                 let out = d.custom.get(&it.id);
@@ -702,8 +723,8 @@ impl SpotWin {
                 "gpu" => push(86., w_simple(th, "GPU", d.gpu.map(|g| format!("{g}%")).unwrap_or_else(|| "—".into()), "sử dụng".into(), th.cat.gpu, 86.), &mut cards),
                 "temp" => {
                     let (val, sub) = match (d.cpu_temp, d.ssd_temp) {
-                        (Some(c), Some(s)) => (format!("{c:.0}°C"), format!("SSD {s:.0}°C")),
-                        (Some(c), None) => (format!("{c:.0}°C"), "CPU".into()),
+                        (Some(c), Some(s)) => (format!("{c:.0}°C"), format!("ước lượng · SSD {s:.0}°C")),
+                        (Some(c), None) => (format!("{c:.0}°C"), "CPU · ước lượng".into()),
                         (None, Some(s)) => (format!("{s:.0}°C"), "SSD".into()),
                         (None, None) => ("—".into(), "Không đo được".into()),
                     };
@@ -723,7 +744,7 @@ impl SpotWin {
             }
         }
         // ước lượng số hàng theo bề rộng thẻ để biết có cần gợi ý cuộn không (2 hàng = 200 px)
-        let avail = W - 20.;
+        let avail = W - 22.;
         let (mut x, mut rows) = (0f32, 1usize);
         for (w, _) in &cards {
             let next = if x > 0. { x + 8. + *w } else { *w };

@@ -82,7 +82,36 @@ fn modify_w(last: char) -> Option<char> {
 }
 
 fn word_start(buf: &str) -> usize {
-    buf.char_indices().rev().find(|(_, c)| c.is_whitespace()).map(|(i, c)| i + c.len_utf8()).unwrap_or(0)
+    // từ dừng ở ký tự không phải chữ: \ / : ( . , số… (vd C:\Users, cos(0), boss.com)
+    buf.char_indices().rev().find(|(_, c)| !c.is_alphabetic()).map(|(i, c)| i + c.len_utf8()).unwrap_or(0)
+}
+
+fn vowel_with_tone(vi: usize, tone: Option<usize>) -> char {
+    match tone {
+        Some(t) => VOWELS[vi].1[t],
+        None => VOWELS[vi].0,
+    }
+}
+
+/// Phím lặp sau dấu đã áp: bỏ dấu và trả chữ thường như Unikey (`ass`→`as`, `aww`→`aw`, `ddd`→`dd`, `ooo`→`oo`).
+fn undo_repeat(last: char, typed_lower: char) -> Option<char> {
+    if last.to_lowercase().next() == Some('đ') && typed_lower == 'd' {
+        return Some(if last.is_uppercase() { 'D' } else { 'd' });
+    }
+    let (vi, tone) = lookup(last)?;
+    let target_vi = match typed_lower {
+        'a' if vi == 2 => 0,
+        'e' if vi == 4 => 3,
+        'o' if vi == 7 => 6,
+        'w' => match vi {
+            1 => 0,
+            8 => 6,
+            10 => 9,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(with_case(last, vowel_with_tone(target_vi, tone)))
 }
 
 fn replace_char_at(buf: &mut String, abs: usize, old: char, new: char) {
@@ -98,6 +127,18 @@ pub fn push(buf: &mut String, ch: char) -> bool {
     let ws = word_start(buf);
     let word = &buf[ws..];
     let Some(last) = word.chars().last() else { return false };
+
+    // phím dấu lặp lại khi từ chưa có nguyên âm: gộp còn một chữ thường như Unikey (ss→s, ww→w)
+    if last.to_ascii_lowercase() == lower && !word.chars().any(is_vowel) && matches!(lower, 's' | 'f' | 'r' | 'x' | 'j' | 'z' | 'w') {
+        return true;
+    }
+
+    // phím lặp: bỏ dấu đã áp, trả `false` để ký tự gõ được nối thô (chữ thường)
+    if let Some(plain) = undo_repeat(last, lower) {
+        let abs = ws + word.len() - last.len_utf8();
+        replace_char_at(buf, abs, last, plain);
+        return false;
+    }
 
     // nhân đôi: aa→â, ee→ê, oo→ô, dd→đ
     if let Some(nc) = modify_double(last, ch) {
@@ -120,10 +161,10 @@ pub fn push(buf: &mut String, ch: char) -> bool {
             let (_, cur_tone) = lookup(vc).unwrap_or((0, None));
             let abs = ws + rel;
             if cur_tone == Some(t) {
-                // bấm lại dấu cũ → bỏ dấu
+                // bấm lại dấu cũ → bỏ dấu rồi để phím gõ được nối thô (as -> as, không nuốt cả hai)
                 if let Some(plain) = strip_tone(vc) {
                     replace_char_at(buf, abs, vc, plain);
-                    return true;
+                    return false;
                 }
             } else if let Some(tc) = apply_tone(vc, t) {
                 replace_char_at(buf, abs, vc, tc);
@@ -157,18 +198,23 @@ pub fn push(buf: &mut String, ch: char) -> bool {
     false
 }
 
+/// Gõ cả chuỗi thô qua bộ Telex (dùng khi phát lại sau backspace hoặc test).
+pub fn typed_from_raw(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if !push(&mut out, ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::push;
+    use super::typed_from_raw;
 
     fn typed(s: &str) -> String {
-        let mut out = String::new();
-        for ch in s.chars() {
-            if !push(&mut out, ch) {
-                out.push(ch);
-            }
-        }
-        out
+        typed_from_raw(s)
     }
 
     #[test]
@@ -180,10 +226,25 @@ mod tests {
         assert_eq!(typed("aw"), "ă");
         assert_eq!(typed("ddao"), "đao");
         assert_eq!(typed("tol"), "tol");
-        // bấm lại dấu → bỏ dấu; z cũng bỏ dấu
+        // bấm lại dấu → bỏ dấu còn phím lặp thành chữ thường; z cũng bỏ dấu
         assert_eq!(typed("as"), "á");
-        assert_eq!(typed("ass"), "a");
+        assert_eq!(typed("ass"), "as");
         assert_eq!(typed("asz"), "a");
         assert_eq!(typed("as f"), "á f");
+    }
+
+    #[test]
+    fn repeated_keys_match_unikey_and_non_letters_stop_word() {
+        assert_eq!(typed("ass"), "as");
+        assert_eq!(typed("aww"), "aw");
+        assert_eq!(typed("ddd"), "dd");
+        assert_eq!(typed("ooo"), "oo");
+        assert_eq!(typed("ss"), "s");
+        assert_eq!(typed("ww"), "w");
+        assert_eq!(typed("aaa"), "aa");
+        assert_eq!(typed("eee"), "ee");
+        assert_eq!(typed("a.bs"), "a.bs", "dấu chấm dừng từ nên bs không lấy a");
+        assert_eq!(typed("a(bs)"), "a(bs)");
+        assert_eq!(typed("boss.com"), "bos.com");
     }
 }

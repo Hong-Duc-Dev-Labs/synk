@@ -28,8 +28,16 @@ pub struct Chinh {
     win: Option<WindowHandle<MainWin>>,
     opening: bool,
     opening_at: Option<std::time::Instant>,
+    root_focus: Option<FocusHandle>,
 }
 impl Global for Chinh {}
+
+/// Trả focus về khung cửa sổ chính (sau khi đóng form con) để Esc / Ctrl+Z hoạt động ngay.
+pub fn focus_root(window: &mut Window, cx: &mut App) {
+    if let Some(f) = cx.try_global::<Chinh>().and_then(|g| g.root_focus.clone()) {
+        window.focus(&f, cx);
+    }
+}
 
 /// Bố cục bento đang dùng (+ lịch sử hoàn tác) — lưu ui.json mỗi lần đổi.
 struct BentoG {
@@ -426,6 +434,7 @@ impl MainWin {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.global_mut::<Chinh>().root_focus = Some(focus.clone());
         Self { drag: 0., dlg: None, upd_skip: String::new(), pane: Pane::Home, menu: None, split: None, drive_edit: None, focus, _tasks: vec![anim, scan] }
             .with_dev_pane()
     }
