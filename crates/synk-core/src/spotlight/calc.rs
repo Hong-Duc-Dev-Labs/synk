@@ -180,11 +180,11 @@ fn all_digits(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Đọc ngày `dd/mm/yyyy` hoặc `yyyy-mm-dd`. Không nhận `mm/dd/yyyy`.
+/// Đọc ngày `dd/mm/yyyy` hoặc `yyyy-mm-dd`. Không nhận `mm/dd/yyyy`, cũng không nhận năm 1–3 chữ số.
 pub fn parse_date(s: &str) -> Option<(i32, u32, u32)> {
     let s = s.trim();
     if let Some((a, b, c)) = s.split_once('/').and_then(|(a, rest)| rest.split_once('/').map(|(b, c)| (a, b, c))) {
-        if !(all_digits(a) && all_digits(b) && all_digits(c)) || a.len() > 2 || b.len() > 2 {
+        if !(all_digits(a) && all_digits(b) && all_digits(c)) || a.len() > 2 || b.len() > 2 || c.len() != 4 {
             return None;
         }
         let d: u32 = a.parse().ok()?;
@@ -539,16 +539,15 @@ fn parse_int_in_base(s: &str, base: u32) -> Option<i128> {
 }
 
 fn prefixed_base(s: &str) -> Option<(NumBase, &str)> {
-    if s.len() >= 2 {
-        let p = &s[..2];
-        if p.eq_ignore_ascii_case("0x") {
-            return Some((NumBase::Hex, &s[2..]));
-        }
-        if p.eq_ignore_ascii_case("0b") {
-            return Some((NumBase::Bin, &s[2..]));
-        }
-        if p.eq_ignore_ascii_case("0o") {
-            return Some((NumBase::Oct, &s[2..]));
+    // Kiểm tra theo byte trước khi cắt `&s[2..]`: ký tự đầu có thể là chữ nhiều byte
+    // (tiếng Việt "má", "bảng"…) nên không được cắt chuỗi mù quáng.
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0] == b'0' {
+        match b[1].to_ascii_lowercase() {
+            b'x' => return Some((NumBase::Hex, &s[2..])),
+            b'b' => return Some((NumBase::Bin, &s[2..])),
+            b'o' => return Some((NumBase::Oct, &s[2..])),
+            _ => {}
         }
     }
     None
@@ -1139,6 +1138,26 @@ mod tests {
     }
 
     #[test]
+    fn vietnamese_and_multibyte_tokens_do_not_panic() {
+        // Hồi quy: prefixed_base từng cắt &s[..2] giữa ký tự nhiều byte → panic UI.
+        for s in ["má", "bảng", "máy", "=máy", "bảng to dec", "máy to dec", "bảng to hex", "máy tính bỏ túi to dec"] {
+            let _ = query(s);
+        }
+        assert!(query("má").is_none());
+        assert!(query("bảng").is_none());
+        assert!(query("=máy").is_none());
+        assert!(query("má to dec").is_none());
+        assert!(query("máy to dec").is_none());
+        assert!(query("bảng to hex").is_none());
+        // Token bắt đầu bằng ký tự đa byte vẫn không bị hiểu nhầm thành cơ số có tiền tố.
+        assert!(parse_source_lit("má", None).is_none());
+        assert!(parse_source_lit("bảng", None).is_none());
+        assert!(prefixed_base("má").is_none());
+        assert_eq!(prefixed_base("0x1f"), Some((NumBase::Hex, "1f")));
+        assert_eq!(prefixed_base("0B101"), Some((NumBase::Bin, "101")));
+    }
+
+    #[test]
     fn number_bases() {
         let one = |s: &str| query(s).map(|h| h.text).unwrap_or_default();
         assert_eq!(one("0x1f to dec"), "31");
@@ -1186,6 +1205,13 @@ mod tests {
         assert!(parse_date("25/13/2026").is_none());
         assert!(parse_date("31/02/2026").is_none());
         assert!(parse_date("12/25/2026").is_none());
+        // Năm phải đủ 4 chữ số: "1/2/3" là phép chia, "20/12/26" không phải ngày.
+        assert!(parse_date("1/2/3").is_none());
+        assert!(parse_date("20/12/26").is_none());
+        assert!(parse_date("20/12/0000").is_none(), "năm 0 không hợp lệ");
+        assert_eq!(query("1/2/3").map(|h| h.text), Some("0.1666666667".into()));
+        assert!(query("25/12/26 - today").is_none());
+        assert_eq!(text_at("20/12/2026 - 19/12/2026", c).as_deref(), Some("1 ngày"));
         assert_eq!(parse_date("29/02/2028"), Some((2028, 2, 29)));
         assert!(parse_date("29/02/2026").is_none());
         assert!(query("today + x days").is_none());

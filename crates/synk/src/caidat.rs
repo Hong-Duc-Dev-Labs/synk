@@ -1219,15 +1219,54 @@ fn pref_list_box(
     b.into_any_element()
 }
 
+/// Kết quả phân loại một phím trong ô sửa quicklink (tách thuần để test AltGr/tiếng Việt).
+#[derive(Debug, PartialEq, Eq)]
+enum QlKeyAction {
+    Close,
+    Paste,
+    Newline,
+    Backspace,
+    Tab,
+    Insert(String),
+    Ignore,
+}
+
+fn quicklink_key_action(key: &str, key_char: Option<&str>, control: bool, alt: bool, platform: bool) -> QlKeyAction {
+    if key == "escape" {
+        return QlKeyAction::Close;
+    }
+    let ctrl = control || platform;
+    if ctrl && !alt && key.eq_ignore_ascii_case("v") {
+        return QlKeyAction::Paste;
+    }
+    // AltGr trên Windows tới dưới dạng Ctrl+Alt (không kèm phím platform): phải cho ký tự đi qua
+    // để gõ được @ { } [ ] ~ \ (kể cả placeholder {q}) trên các layout dùng AltGr.
+    let altgr = control && alt && !platform;
+    if !altgr && (ctrl || alt) {
+        return QlKeyAction::Ignore;
+    }
+    match key {
+        "enter" => QlKeyAction::Newline,
+        "backspace" => QlKeyAction::Backspace,
+        "tab" => QlKeyAction::Tab,
+        "space" => QlKeyAction::Insert(" ".into()),
+        _ => match key_char {
+            Some(ch) if !ch.is_empty() && !ch.chars().any(char::is_control) => QlKeyAction::Insert(ch.to_string()),
+            _ => QlKeyAction::Ignore,
+        },
+    }
+}
+
 /// Thẻ "Spotlight": công cụ tìm web mặc định, quicklink tự định nghĩa, yêu thích / bí danh / mục đã ẩn.
 fn spot_card(cx: &mut App, window: &mut Window) -> Div {
     use synk_core::spotlight::bangs::{parse_quicklinks, SearchEngine};
     use synk_core::spotlight::prefs::{self as sprefs};
     let p = &theme(cx).css;
     let mut prefs = sprefs::load_prefs();
-    // dọn mục ẩn trỏ tới app đã gỡ / hành động không còn tồn tại
-    let apps = synk_core::spotlight::apps();
-    if prefs.prune_hidden(apps.as_slice()) {
+    // dọn mục ẩn trỏ tới app đã gỡ / hành động không còn tồn tại — chỉ dọn app khi danh sách
+    // đã gồm đủ nguồn AppsFolder (cache còn hạn hoặc quét nền hoàn tất), tránh xoá oan app Store.
+    let (apps, apps_complete) = synk_core::spotlight::apps_snapshot();
+    if prefs.prune_hidden(apps.as_slice(), apps_complete) {
         sprefs::save_prefs(&prefs);
     }
 
@@ -1317,48 +1356,49 @@ fn spot_card(cx: &mut App, window: &mut Window) -> Div {
             .on_key_down(move |e, window, cx| {
                 cx.stop_propagation();
                 let k = &e.keystroke;
-                let ctrl = k.modifiers.control || k.modifiers.platform;
-                if k.key == "escape" {
-                    cd_mut(cx).sp_open = false;
-                    crate::chinh::focus_root(window, cx);
-                    crate::chinh::redraw(cx);
-                    return;
-                }
-                if ctrl && !k.modifiers.alt && k.key.eq_ignore_ascii_case("v") {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        let clean: String = text
-                            .replace("\r\n", "\n")
-                            .replace('\r', "\n")
-                            .chars()
-                            .map(|c| if c == '\t' { ' ' } else { c })
-                            .filter(|c| !c.is_control() || *c == '\n')
-                            .collect();
-                        cd_mut(cx).sp_raw.push_str(&clean);
+                match quicklink_key_action(
+                    &k.key,
+                    k.key_char.as_deref(),
+                    k.modifiers.control,
+                    k.modifiers.alt,
+                    k.modifiers.platform,
+                ) {
+                    QlKeyAction::Close => {
+                        cd_mut(cx).sp_open = false;
+                        crate::chinh::focus_root(window, cx);
                         crate::chinh::redraw(cx);
                     }
-                    return;
-                }
-                if ctrl || k.modifiers.alt {
-                    return;
-                }
-                match k.key.as_str() {
-                    "enter" => cd_mut(cx).sp_raw.push('\n'),
-                    "backspace" => {
-                        cd_mut(cx).sp_raw.pop();
-                    }
-                    "tab" => cd_mut(cx).sp_raw.push_str("  "),
-                    "space" => cd_mut(cx).sp_raw.push(' '),
-                    _ => {
-                        if let Some(ch) = &k.key_char {
-                            for cc in ch.chars() {
-                                if !cc.is_control() {
-                                    cd_mut(cx).sp_raw.push(cc);
-                                }
-                            }
+                    QlKeyAction::Paste => {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                            let clean: String = text
+                                .replace("\r\n", "\n")
+                                .replace('\r', "\n")
+                                .chars()
+                                .map(|c| if c == '\t' { ' ' } else { c })
+                                .filter(|c| !c.is_control() || *c == '\n')
+                                .collect();
+                            cd_mut(cx).sp_raw.push_str(&clean);
+                            crate::chinh::redraw(cx);
                         }
                     }
+                    QlKeyAction::Newline => {
+                        cd_mut(cx).sp_raw.push('\n');
+                        crate::chinh::redraw(cx);
+                    }
+                    QlKeyAction::Backspace => {
+                        cd_mut(cx).sp_raw.pop();
+                        crate::chinh::redraw(cx);
+                    }
+                    QlKeyAction::Tab => {
+                        cd_mut(cx).sp_raw.push_str("  ");
+                        crate::chinh::redraw(cx);
+                    }
+                    QlKeyAction::Insert(ch) => {
+                        cd_mut(cx).sp_raw.push_str(&ch);
+                        crate::chinh::redraw(cx);
+                    }
+                    QlKeyAction::Ignore => {}
                 }
-                crate::chinh::redraw(cx);
             })
             .child(
                 div()
@@ -1952,4 +1992,36 @@ fn news(cx: &App) -> Div {
         })));
     }
     d
+}
+
+#[cfg(test)]
+mod tests {
+    // Không dùng `use super::*` để tránh kéo `gpui_kit::*` (có macro `test` của GPUI) che `#[test]`.
+    use super::{quicklink_key_action, QlKeyAction};
+
+    #[test]
+    fn quicklink_editor_keeps_altgr_symbols() {
+        for (key, ch) in [("q", "@"), ("7", "{"), ("8", "["), ("9", "]"), ("0", "}"), ("ß", "\\"), ("+", "~")] {
+            assert_eq!(
+                quicklink_key_action(key, Some(ch), true, true, false),
+                QlKeyAction::Insert(ch.to_string()),
+                "AltGr+{key} phải chèn ký tự"
+            );
+        }
+        // AltGr+V không bị nhận nhầm thành dán clipboard nếu layout sinh ra ký tự.
+        assert_eq!(quicklink_key_action("v", Some("…"), true, true, false), QlKeyAction::Insert("…".into()));
+        // Ctrl+V thường vẫn dán; Ctrl/Alt đơn hoặc platform không chèn ký tự.
+        assert_eq!(quicklink_key_action("v", None, true, false, false), QlKeyAction::Paste);
+        assert_eq!(quicklink_key_action("a", Some("a"), true, false, false), QlKeyAction::Ignore);
+        assert_eq!(quicklink_key_action("a", Some("a"), false, true, false), QlKeyAction::Ignore);
+        assert_eq!(quicklink_key_action("2", Some("@"), true, true, true), QlKeyAction::Ignore);
+        // Phím thường và chữ tiếng Việt.
+        assert_eq!(quicklink_key_action("space", Some(" "), false, false, false), QlKeyAction::Insert(" ".into()));
+        assert_eq!(quicklink_key_action("enter", None, false, false, false), QlKeyAction::Newline);
+        assert_eq!(quicklink_key_action("backspace", None, false, false, false), QlKeyAction::Backspace);
+        assert_eq!(quicklink_key_action("tab", None, false, false, false), QlKeyAction::Tab);
+        assert_eq!(quicklink_key_action("a", Some("á"), false, false, false), QlKeyAction::Insert("á".into()));
+        assert_eq!(quicklink_key_action("escape", None, false, false, false), QlKeyAction::Close);
+        assert_eq!(quicklink_key_action("x", Some("\u{0007}"), false, false, false), QlKeyAction::Ignore);
+    }
 }

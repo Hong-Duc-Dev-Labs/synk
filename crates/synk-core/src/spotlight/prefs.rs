@@ -214,13 +214,13 @@ impl UserPrefs {
     }
 
     /// Dọn mục ẩn trỏ tới app / hành động không còn tồn tại. Trả `true` nếu có thay đổi.
-    /// Khi danh sách app chưa quét xong (rỗng) thì giữ nguyên mục app để khỏi mất oan.
-    pub fn prune_hidden(&mut self, apps: &[AppEntry]) -> bool {
+    /// Chỉ dọn mục app khi `apps_complete` = danh sách app đã đầy đủ (cache AppsFolder còn hạn
+    /// hoặc quét nền xong); snapshot nhanh lúc mới mở có thể thiếu app Store nên phải giữ nguyên.
+    pub fn prune_hidden(&mut self, apps: &[AppEntry], apps_complete: bool) -> bool {
         let before = self.hidden.len();
-        let apps_known = !apps.is_empty();
         self.hidden.retain(|key| match split_key(key) {
             Some(("action", id)) => ACTIONS.iter().any(|a| entry_key(HitKind::Action, a.id) == *key || a.id.eq_ignore_ascii_case(id)),
-            Some(("app", _)) if apps_known => apps.iter().any(|a| entry_key(HitKind::App, &a.path) == *key),
+            Some(("app", _)) if apps_complete => apps.iter().any(|a| entry_key(HitKind::App, &a.path) == *key),
             _ => true,
         });
         self.hidden.len() != before
@@ -500,19 +500,39 @@ mod tests {
         p.hide_key("action:khong-ton-tai");
         p.hide_key("path:c:\\tmp");
         let apps = vec![p3(r"C:\Con.lnk")];
-        assert!(p.prune_hidden(&apps));
+        // Danh sách mới chỉ là snapshot nhanh (chưa đủ nguồn AppsFolder) → chưa được xoá mục app;
+        // hành động là danh sách tĩnh nên vẫn dọn được mục không tồn tại.
+        assert!(p.prune_hidden(&apps, false));
         assert!(p.is_hidden_key(&entry_key(HitKind::App, r"C:\Con.lnk")));
-        assert!(!p.is_hidden_key(&entry_key(HitKind::App, r"C:\Mat.lnk")));
+        assert!(p.is_hidden_key(&entry_key(HitKind::App, r"C:\Mat.lnk")), "app vắng mặt vì snapshot dở vẫn giữ");
         assert!(p.is_hidden_key("action:cap-region"));
-        assert!(!p.is_hidden_key("action:khong-ton-tai"));
+        assert!(!p.is_hidden_key("action:khong-ton-tai"), "hành động là danh sách tĩnh, dọn được");
         assert!(p.is_hidden_key("path:c:\\tmp"), "loại khác giữ nguyên");
-        assert!(!p.prune_hidden(&apps));
+        assert!(!p.prune_hidden(&apps, false), "lần sau không còn gì để dọn");
 
-        // danh sách app rỗng (chưa quét xong) không xoá mục ẩn của app
+        // Đủ nguồn app (cache còn hạn / quét nền hoàn tất) → mới dọn app không còn tồn tại.
+        let mut p2 = UserPrefs::default();
+        p2.hide_key(&entry_key(HitKind::App, r"C:\Con.lnk"));
+        p2.hide_key(&entry_key(HitKind::App, r"C:\Mat.lnk"));
+        p2.hide_key("action:khong-ton-tai");
+        p2.hide_key("path:c:\\tmp");
+        assert!(p2.prune_hidden(&apps, true));
+        assert!(p2.is_hidden_key(&entry_key(HitKind::App, r"C:\Con.lnk")));
+        assert!(!p2.is_hidden_key(&entry_key(HitKind::App, r"C:\Mat.lnk")));
+        assert!(!p2.is_hidden_key("action:khong-ton-tai"));
+        assert!(p2.is_hidden_key("path:c:\\tmp"));
+        assert!(!p2.prune_hidden(&apps, true));
+        // Cờ complete nhưng danh sách rỗng: mục app là app đã gỡ → dọn sạch.
+        let mut full = UserPrefs::default();
+        full.hide_key("app:c:\\stale.lnk");
+        assert!(full.prune_hidden(&[], true));
+        assert!(!full.is_hidden_key("app:c:\\stale.lnk"));
+
+        // Snapshot chưa đầy đủ (kể cả rỗng) không xoá mục ẩn của app.
         let mut q = UserPrefs::default();
-        q.hide_key("app:c:\\x.lnk");
-        assert!(!q.prune_hidden(&[]));
-        assert!(q.is_hidden_key("app:c:\\x.lnk"));
+        q.hide_key("app:shell:appsfolder\\store!app");
+        assert!(!q.prune_hidden(&[], false));
+        assert!(q.is_hidden_key("app:shell:appsfolder\\store!app"));
     }
 
     #[test]

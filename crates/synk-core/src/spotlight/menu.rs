@@ -113,18 +113,42 @@ pub fn menu_items(kind: HitKind, payload: &str, favorite: bool, has_alias: bool)
     v
 }
 
-/// Mở Explorer và chọn tệp / thư mục đích.
+fn is_drive_root(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+
+/// Chuẩn hoá đường dẫn để mở thư mục chứa: bỏ ngoặc kép bao ngoài, đổi `/` thành `\`,
+/// và bỏ `\` ở cuối (trừ gốc ổ như `C:\`) để không làm hỏng tham số shell.
+pub fn normalize_reveal_target(target: &str) -> String {
+    let mut s = target.trim().trim_matches('"').replace('/', "\\");
+    while s.ends_with('\\') && !is_drive_root(&s) {
+        s.pop();
+    }
+    s
+}
+
+/// Mở Explorer và chọn tệp / thư mục đích bằng shell API (an toàn với mọi ký tự đường dẫn).
 pub fn shell_reveal(target: &str) -> Result<(), String> {
     if !is_file_path_target(target) {
         return Err(format!("Không phải đường dẫn tệp: {target}"));
     }
-    use std::os::windows::process::CommandExt;
-    let clean = target.trim().trim_matches('"').replace('"', "");
-    std::process::Command::new("explorer.exe")
-        .raw_arg(format!("/select,\"{clean}\""))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Không mở được thư mục chứa: {e}"))
+    let clean = normalize_reveal_target(target);
+    if clean.is_empty() {
+        return Err(format!("Không phải đường dẫn tệp: {target}"));
+    }
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+    let wide: Vec<u16> = clean.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+        if pidl.is_null() {
+            return Err(format!("Không mở được thư mục chứa: {clean}"));
+        }
+        let r = SHOpenFolderAndSelectItems(pidl, None, 0);
+        ILFree(Some(pidl));
+        r.map_err(|e| format!("Không mở được thư mục chứa: {e}"))
+    }
 }
 
 /// Chạy tệp `.exe` / `.lnk` với quyền Administrator (ShellExecuteW `runas`).
@@ -204,6 +228,18 @@ mod tests {
         let items = menu_items(HitKind::App, r"C:\a\b.exe", true, false);
         assert_eq!(items.iter().find(|i| i.action == RowAction::Unpin).unwrap().label, "Bỏ ghim");
         assert_eq!(items.iter().find(|i| i.action == RowAction::SetAlias).unwrap().label, "Đặt bí danh…");
+    }
+
+    #[test]
+    fn reveal_path_normalization_handles_separators_and_trailing_backslash() {
+        assert_eq!(normalize_reveal_target(r"  C:/Program Files/App/app.exe "), r"C:\Program Files\App\app.exe");
+        assert_eq!(normalize_reveal_target("\"C:\\Folder\\\""), r"C:\Folder");
+        assert_eq!(normalize_reveal_target(r"C:\Folder\\"), r"C:\Folder");
+        assert_eq!(normalize_reveal_target(r"C:\"), r"C:\", "gốc ổ giữ nguyên");
+        assert_eq!(normalize_reveal_target("C:/"), r"C:\");
+        assert_eq!(normalize_reveal_target(r"\\server\share\dir\"), r"\\server\share\dir");
+        assert_eq!(normalize_reveal_target("//server/share/dir/"), r"\\server\share\dir");
+        assert_eq!(normalize_reveal_target(r"C:\Folder With, Comma\file.txt"), r"C:\Folder With, Comma\file.txt");
     }
 
     #[test]

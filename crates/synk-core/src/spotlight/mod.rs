@@ -598,9 +598,9 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn load_cached_apps() -> Vec<AppEntry> {
+fn load_cached_apps_checked() -> Option<Vec<AppEntry>> {
     let raw = std::fs::read_to_string(apps_cache_path()).ok();
-    parse_cached_apps(raw.as_deref(), now_secs()).unwrap_or_default()
+    parse_cached_apps(raw.as_deref(), now_secs())
 }
 
 fn parse_cached_apps(raw: Option<&str>, now: u64) -> Option<Vec<AppEntry>> {
@@ -666,6 +666,7 @@ fn spawn_apps_scan(force: bool) {
         let paths = scan_app_paths_only();
         let merged = merge_app_sources(base, slow, paths);
         *APPS.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(merged);
+        APPS_COMPLETE.store(true, Ordering::SeqCst);
     });
 }
 
@@ -676,9 +677,14 @@ pub fn refresh_apps_if_stale() {
     }
 }
 
+/// Đánh dấu snapshot `APPS` hiện tại đã gồm đủ nguồn AppsFolder (cache còn hạn hoặc quét nền xong).
+static APPS_COMPLETE: AtomicBool = AtomicBool::new(false);
+
 static APPS: LazyLock<Mutex<Arc<Vec<AppEntry>>>> = LazyLock::new(|| {
     // nạp nhanh: Start Menu + app hệ thống + cache AppsFolder lần trước, App Paths bổ sung sau cùng
-    let fast = Arc::new(scan_apps_fast(true));
+    let (fast, complete) = scan_apps_fast(true);
+    APPS_COMPLETE.store(complete, Ordering::SeqCst);
+    let fast = Arc::new(fast);
     spawn_apps_scan(true);
     Mutex::new(fast)
 });
@@ -687,6 +693,14 @@ static APPS: LazyLock<Mutex<Arc<Vec<AppEntry>>>> = LazyLock::new(|| {
 /// Trả `Arc` rẻ để giữ ảnh chụp ổn định trong lúc Spotlight mở.
 pub fn apps() -> Arc<Vec<AppEntry>> {
     APPS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Ảnh chụp danh sách app kèm cờ đã đầy đủ nguồn AppsFolder hay chưa.
+/// Dùng cho việc dọn mục ẩn: snapshot nhanh lúc khởi động chưa có cache/quét nền xong
+/// có thể thiếu app Store/MSIX nên không được coi là đã gỡ.
+pub fn apps_snapshot() -> (Arc<Vec<AppEntry>>, bool) {
+    let a = apps();
+    (a, APPS_COMPLETE.load(Ordering::SeqCst))
 }
 
 /// Quét sẵn ở luồng nền lúc khởi động để lần mở Spotlight đầu tiên không chờ.
@@ -718,11 +732,13 @@ fn merge_app_sources(base: Vec<AppEntry>, folder: Vec<AppEntry>, paths: Vec<AppE
     out
 }
 
-fn scan_apps_fast(with_cache: bool) -> Vec<AppEntry> {
+fn scan_apps_fast(with_cache: bool) -> (Vec<AppEntry>, bool) {
     let base = scan_start_system();
-    let folder = if with_cache { load_cached_apps() } else { Vec::new() };
+    let cached = if with_cache { load_cached_apps_checked() } else { None };
+    let complete = cached.is_some();
+    let folder = cached.unwrap_or_default();
     let paths = scan_app_paths_only();
-    merge_app_sources(base, folder, paths)
+    (merge_app_sources(base, folder, paths), complete)
 }
 
 fn scan_start_system() -> Vec<AppEntry> {

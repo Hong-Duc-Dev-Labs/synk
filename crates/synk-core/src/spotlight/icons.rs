@@ -15,6 +15,8 @@ pub const ICON_SIZE: u32 = 48;
 pub const ICON_CACHE_VERSION: &str = "v1";
 /// Giới hạn số icon giữ trong thư mục cache.
 pub const ICON_CACHE_MAX: usize = 400;
+/// Kích thước tối đa chấp nhận khi giải mã PNG icon (chặn file cache hỏng khai báo ảnh khổng lồ).
+pub const ICON_MAX_DIM: u32 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconTarget {
@@ -107,6 +109,9 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         return Err("Chỉ nhận PNG RGBA 8-bit".into());
     }
     let (w, h) = (info.width, info.height);
+    if w == 0 || h == 0 || w > ICON_MAX_DIM || h > ICON_MAX_DIM {
+        return Err("Kích thước ảnh không hợp lệ".into());
+    }
     let mut buf = vec![0u8; reader.output_buffer_size().ok_or("PNG quá lớn")?];
     let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     buf.truncate(frame.buffer_size());
@@ -161,7 +166,45 @@ pub fn prune_cache_dir(dir: &Path, max: usize) {
     }
 }
 
-/// Trả PNG icon đã cache, nếu chưa có thì trích từ Windows, ghi cache và trả về.
+/// Cache chỉ hợp lệ khi giải mã được đầy đủ, đúng RGBA 8-bit và kích thước nằm trong giới hạn.
+/// Chữ ký `is_png` một mình không đủ: file hỏng/thiếu byte từng bị dùng mãi và UI gắn icon_miss.
+pub fn valid_icon_png(bytes: &[u8]) -> bool {
+    decode_png_rgba(bytes).is_ok()
+}
+
+fn read_valid_cache(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    valid_icon_png(&bytes).then_some(bytes)
+}
+
+fn write_cache_png(dir: &Path, path: &Path, png: &[u8]) -> bool {
+    let _ = std::fs::create_dir_all(dir);
+    let tmp = path.with_extension("png.tmp");
+    if std::fs::write(&tmp, png).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
+}
+
+/// Đọc cache hợp lệ; nếu thiếu/hỏng thì gọi `extract`, xác thực PNG mới rồi ghi đè cache.
+fn icon_cache_or_extract(path: &Path, dir: &Path, extract: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    if let Some(bytes) = read_valid_cache(path) {
+        return Some(bytes);
+    }
+    let png = extract()?;
+    if !valid_icon_png(&png) {
+        return None;
+    }
+    let _ = write_cache_png(dir, path, &png);
+    Some(png)
+}
+
+/// Trả PNG icon đã cache, nếu chưa có hoặc hỏng thì trích từ Windows, ghi cache và trả về.
 /// Gọi ở luồng nền; lỗi trả `None` để giao diện dùng badge chữ cái.
 pub fn load_or_extract_png(target: &str) -> Option<Vec<u8>> {
     if classify_target(target) == IconTarget::None {
@@ -169,22 +212,11 @@ pub fn load_or_extract_png(target: &str) -> Option<Vec<u8>> {
     }
     let dir = icon_cache_dir();
     let path = icon_cache_path_in(&dir, target);
-    if let Ok(bytes) = std::fs::read(&path) {
-        if is_png(&bytes) {
-            return Some(bytes);
-        }
+    let out = icon_cache_or_extract(&path, &dir, || extract_png(target, ICON_SIZE).ok());
+    if out.is_some() {
+        prune_cache_dir(&dir, ICON_CACHE_MAX);
     }
-    let png = extract_png(target, ICON_SIZE).ok()?;
-    if !is_png(&png) {
-        return None;
-    }
-    let _ = std::fs::create_dir_all(&dir);
-    let tmp = path.with_extension("png.tmp");
-    if std::fs::write(&tmp, &png).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
-    prune_cache_dir(&dir, ICON_CACHE_MAX);
-    Some(png)
+    out
 }
 
 #[cfg(windows)]
@@ -383,6 +415,60 @@ mod tests {
         assert!(decode_png_rgba(b"khong phai png").is_err());
         assert!(encode_png_rgba(2, 2, &[0u8; 3]).is_err());
         assert!(encode_png_rgba(0, 2, &[]).is_err());
+    }
+
+    #[test]
+    fn valid_cache_rejects_corrupt_header_and_oversized_png() {
+        // Header PNG hợp lệ nhưng phần dữ liệu sau là rác: is_png vẫn true nhưng giải mã phải lỗi.
+        let mut bad = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        bad.extend_from_slice(b"junk junk junk not a valid png stream");
+        assert!(is_png(&bad));
+        assert!(decode_png_rgba(&bad).is_err());
+        assert!(!valid_icon_png(&bad));
+        // PNG hợp lệ nhưng vượt kích thước tối đa cho phép cũng bị từ chối.
+        let huge = encode_png_rgba(ICON_MAX_DIM + 1, 1, &vec![0u8; (ICON_MAX_DIM as usize + 1) * 4]).unwrap();
+        assert!(is_png(&huge));
+        assert!(decode_png_rgba(&huge).is_err());
+        assert!(!valid_icon_png(&huge));
+    }
+
+    #[test]
+    fn corrupt_cache_is_re_extracted_and_overwritten() {
+        let dir = std::env::temp_dir().join(format!("synk-icon-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = icon_cache_path_in(&dir, r"C:\Demo\app.exe");
+        let valid = encode_png_rgba(2, 2, &[255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 10, 20, 30, 40]).unwrap();
+        // Cache "trông như PNG" nhưng dữ liệu rác.
+        let mut corrupt = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        corrupt.extend_from_slice(b"corrupt data");
+        std::fs::write(&path, &corrupt).unwrap();
+
+        let mut calls = 0;
+        let got = icon_cache_or_extract(&path, &dir, || {
+            calls += 1;
+            Some(valid.clone())
+        })
+        .unwrap();
+        assert_eq!(calls, 1, "cache hỏng phải buộc trích lại");
+        assert_eq!(got, valid);
+        assert_eq!(std::fs::read(&path).unwrap(), valid, "file cache hỏng phải bị ghi đè");
+
+        // Lần sau đọc cache đã sửa, không trích lại nữa.
+        let got2 = icon_cache_or_extract(&path, &dir, || {
+            calls += 1;
+            None
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(got2, valid);
+
+        // Trích lại thất bại hoặc trả PNG hỏng → None, không ghi đè cache cũ bằng rác.
+        std::fs::write(&path, &corrupt).unwrap();
+        assert!(icon_cache_or_extract(&path, &dir, || None).is_none());
+        assert!(icon_cache_or_extract(&path, &dir, || Some(b"not png".to_vec())).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
