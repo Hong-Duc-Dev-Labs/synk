@@ -148,7 +148,7 @@ pub const ACTIONS: &[ActionDef] = &[
     ActionDef { id: "logoff", title: "Đăng xuất", subtitle: "Đăng xuất tài khoản Windows", keywords: &["dang xuat", "logoff", "log off", "sign out", "logout"], icon: "anchor", destructive: true },
     ActionDef { id: "restart", title: "Khởi động lại", subtitle: "Khởi động lại máy Windows", keywords: &["khoi dong lai", "restart", "reboot", "khoi dong"], icon: "repeat", destructive: true },
     ActionDef { id: "shutdown", title: "Tắt máy", subtitle: "Tắt nguồn máy Windows", keywords: &["tat may", "shutdown", "shut down", "tat nguon", "power off"], icon: "power", destructive: true },
-    ActionDef { id: "recycle", title: "Dọn thùng rác", subtitle: "Làm trống Thùng rác Windows", keywords: &["don thung rac", "thung rac", "recycle", "recycle bin", "empty recycle bin", "don sach thung rac"], icon: "trash", destructive: false },
+    ActionDef { id: "recycle", title: "Dọn thùng rác", subtitle: "Làm trống Thùng rác Windows", keywords: &["don thung rac", "thung rac", "recycle", "recycle bin", "empty recycle bin", "don sach thung rac"], icon: "trash", destructive: true },
     ActionDef { id: "mute", title: "Bật/tắt tiếng", subtitle: "Tắt hoặc bật âm thanh hệ thống", keywords: &["tat tieng", "bat tieng", "mute", "unmute", "am thanh"], icon: "speaker", destructive: false },
     ActionDef { id: "screen-off", title: "Tắt màn hình", subtitle: "Tắt màn hình ngay (không khoá máy)", keywords: &["tat man hinh", "screen off", "turn off monitor", "monitor off", "tat man"], icon: "image", destructive: false },
     // ---- xếp cửa sổ đang dùng (H)
@@ -679,27 +679,34 @@ fn search_ctx(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, ctx:
     if q.is_empty() {
         return empty_query_hits(apps, prefs, ctx.now, ctx.clip);
     }
+    // Keyword do người dùng đặt (snippet/lệnh đúng từ khoá ở đầu hoặc quicklink `từkhoá nội dung`)
+    // được ưu tiên hơn tiền tố nội bộ `f `/`cb ` — nếu không có mới dùng tiền tố ép chế độ.
+    let snippet_hits = snippet_command_hits(raw, prefs, ctx.clip_text);
+    let user_quicklink = bangs::parse_bang(raw.trim_start(), &prefs.quicklinks);
+    let user_prio = !snippet_hits.is_empty() || user_quicklink.is_some();
     // Tiền tố ép chế độ (dùng chuỗi thô, an toàn Telex): `cb ` chỉ lịch sử bộ nhớ tạm, `f ` chỉ tệp theo tên.
-    let raw_start = raw.trim_start();
-    if let Some(rest) = strip_prefix_ci(raw_start, "cb ") {
-        let qq = rest.trim();
-        if qq.is_empty() {
-            return Vec::new();
+    if !user_prio {
+        let raw_start = raw.trim_start();
+        if let Some(rest) = strip_prefix_ci(raw_start, "cb ") {
+            let qq = rest.trim();
+            if qq.is_empty() {
+                return Vec::new();
+            }
+            return match ctx.clip {
+                Some(store) => clip_hits(store, qq, ctx.now, 8),
+                None => Vec::new(),
+            };
         }
-        return match ctx.clip {
-            Some(store) => clip_hits(store, qq, ctx.now, 8),
-            None => Vec::new(),
-        };
-    }
-    if let Some(rest) = strip_prefix_ci(raw_start, "f ") {
-        let qq = rest.trim();
-        if qq.is_empty() {
-            return Vec::new();
+        if let Some(rest) = strip_prefix_ci(raw_start, "f ") {
+            let qq = rest.trim();
+            if qq.is_empty() {
+                return Vec::new();
+            }
+            return match ctx.files_idx {
+                Some(idx) => file_hits(idx, qq, 8),
+                None => Vec::new(),
+            };
         }
-        return match ctx.files_idx {
-            Some(idx) => file_hits(idx, qq, 8),
-            None => Vec::new(),
-        };
     }
     // Biểu tượng cảm xúc `:từkhoá` — chỉ khi khớp; `:` đơn độc / lạ rơi xuống tìm kiếm thường.
     if let Some(eq) = emoji::parse_colon_query(raw) {
@@ -819,8 +826,7 @@ fn search_ctx(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, ctx:
     //   nhưng vẫn sau app khớp mạnh (đầu tên/đúng tên) để không lấn tìm app thường.
     let core = out.split_off(calc_prefix);
     let quick = quick_hits(raw, ctx.clip_text);
-    let snip = snippet_command_hits(raw, prefs, ctx.clip_text);
-    out.extend(snip);
+    out.extend(snippet_hits);
     let strong_core = core.iter().any(|h| h.score >= QUICK_CORE_PRIORITY_SCORE);
     if strong_core {
         out.extend(core);
@@ -2062,9 +2068,9 @@ mod tests {
         store.upsert(clip::entry_from_files(&[r"C:\a\bao-cao.pdf".into()], now - 120).unwrap());
         store.upsert(clip::entry_from_text("#ff00aa", now - 10).unwrap());
         let files_idx = vec![
-            files::FileEntry { name: "bao-cao-nam.docx".into(), path: r"C:\Docs\bao-cao-nam.docx".into(), dir: false, size: 1 },
-            files::FileEntry { name: "BaoCao".into(), path: r"C:\Docs\BaoCao".into(), dir: true, size: 0 },
-            files::FileEntry { name: "khac.txt".into(), path: r"C:\Docs\khac.txt".into(), dir: false, size: 0 },
+            files::FileEntry::new("bao-cao-nam.docx", r"C:\Docs\bao-cao-nam.docx", false, 1),
+            files::FileEntry::new("BaoCao", r"C:\Docs\BaoCao", true, 0),
+            files::FileEntry::new("khac.txt", r"C:\Docs\khac.txt", false, 0),
         ];
         // thường: có cả mục bộ nhớ tạm và tệp, không lấn nhóm đầu khi app khớp
         let hits = search_full("bao cao", "bao cao", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
@@ -2109,6 +2115,42 @@ mod tests {
     }
 
     #[test]
+    fn user_keywords_f_or_cb_override_builtin_prefixes() {
+        let apps = sample_apps();
+        let now = 10_000;
+        let mut store = clip::ClipStore::default();
+        store.upsert(clip::entry_from_text("xin chào", now - 5).unwrap());
+        let files_idx = vec![files::FileEntry::new("hello.txt", r"C:\Docs\hello.txt", false, 1)];
+        // không có keyword người dùng → tiền tố nội bộ `f `/`cb ` vẫn hoạt động
+        let p0 = prefs::UserPrefs::default();
+        let f0 = search_full("f hello", "f hello", &apps, None, &p0, Some(&store), Some(&files_idx), None, now);
+        assert!(f0.iter().any(|h| h.kind == HitKind::File));
+        let c0 = search_full("cb xin", "cb xin", &apps, None, &p0, Some(&store), Some(&files_idx), None, now);
+        assert!(c0.iter().any(|h| h.kind == HitKind::Clip));
+        // quicklink keyword `f` / `cb` thắng tiền tố nội bộ (không trả file/clip)
+        let mut p = prefs::UserPrefs::default();
+        p.quicklinks = "f = https://example.com/search?q=%s\ncb = https://example.org/?q=%s".into();
+        let hits = search_full("f hello", "f hello", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
+        assert!(hits.first().is_some_and(|h| h.kind == HitKind::Web && h.payload.starts_with("https://example.com/")), "{hits:?}");
+        assert!(hits.iter().all(|h| h.kind != HitKind::File));
+        let hits = search_full("cb xin", "cb xin", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
+        assert!(hits.first().is_some_and(|h| h.kind == HitKind::Web && h.payload.starts_with("https://example.org/")), "{hits:?}");
+        assert!(hits.iter().all(|h| h.kind != HitKind::Clip));
+        // snippet keyword `f` thắng tiền tố `f `
+        let mut p = prefs::UserPrefs::default();
+        p.snippets = "f = Trả lời {arg}".into();
+        let hits = search_full("f nhé", "f nhé", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
+        assert!(hits.iter().any(|h| h.kind == HitKind::Snippet && h.payload == "Trả lời nhé"), "{hits:?}");
+        assert!(hits.iter().all(|h| h.kind != HitKind::File));
+        // lệnh keyword `cb` thắng tiền tố `cb `
+        let mut p = prefs::UserPrefs::default();
+        p.commands = "cb = cmd: echo {arg}".into();
+        let hits = search_full("cb hi", "cb hi", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
+        assert!(hits.iter().any(|h| h.kind == HitKind::Command && h.payload == "cmd:echo \"hi\""), "{hits:?}");
+        assert!(hits.iter().all(|h| h.kind != HitKind::Clip));
+    }
+
+    #[test]
     fn system_and_snap_actions_are_findable_and_destructive_flagged() {
         let apps = sample_apps();
         let find_action = |q: &str| -> Vec<&ActionDef> {
@@ -2149,7 +2191,7 @@ mod tests {
             assert!(ids.insert(a.id), "id hành động trùng: {}", a.id);
             assert_eq!(a.destructive, confirm::needs_action_confirm(a.id), "{}", a.id);
         }
-        assert_eq!(ACTIONS.iter().filter(|a| a.destructive).count(), 3);
+        assert_eq!(ACTIONS.iter().filter(|a| a.destructive).count(), 4, "logoff/restart/shutdown/recycle");
         assert!(sysact::supports("lock") && sysact::supports("screen-off"));
         assert!(!sysact::supports("snap-left"));
         assert!(layout::SnapZone::ALL.iter().all(|z| ACTIONS.iter().any(|a| a.id == z.id())));

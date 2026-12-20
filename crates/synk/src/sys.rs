@@ -215,8 +215,24 @@ pub fn show_front_raw(raw: isize) {
     }
 }
 
+/// Đủ điều kiện gửi Ctrl+V: đích còn hợp lệ và vẫn đang foreground (thuần, test được).
+pub fn can_send_paste(target_valid: bool, target_foreground: bool) -> bool {
+    target_valid && target_foreground
+}
+
+/// Cửa sổ `raw` hiện có đúng là cửa sổ foreground không (để kiểm tra lại ngay trước khi dán).
+pub fn is_foreground(raw: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
+    if raw == 0 {
+        return false;
+    }
+    let h = HWND(raw as *mut core::ffi::c_void);
+    unsafe { GetForegroundWindow() == h && IsWindow(Some(h)).as_bool() }
+}
+
 /// Gửi tổ hợp Ctrl+V bằng SendInput (dán vào cửa sổ đích vừa được đưa lên trước).
-pub fn send_ctrl_v() {
+/// Trả `true` nếu gửi đủ 4 sự kiện.
+pub fn send_ctrl_v() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY};
     let ev = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -225,9 +241,8 @@ pub fn send_ctrl_v() {
     let ctrl = VIRTUAL_KEY(0x11);
     let v = VIRTUAL_KEY(0x56);
     let seq = [ev(ctrl, false), ev(v, false), ev(v, true), ev(ctrl, true)];
-    unsafe {
-        SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
-    }
+    let sent = unsafe { SendInput(&seq, std::mem::size_of::<INPUT>() as i32) };
+    sent == seq.len() as u32
 }
 
 // ---------------------------------------------------------------- cửa sổ
@@ -919,6 +934,16 @@ mod tests {
                 assert_ne!(d, spot, "không trùng phím chụp/quay của S.ynk");
             }
         }
+    }
+
+    #[test]
+    fn paste_requires_live_foreground_target() {
+        assert!(can_send_paste(true, true));
+        assert!(!can_send_paste(true, false), "mất foreground trước khi SendInput → không dán bừa");
+        assert!(!can_send_paste(false, true));
+        assert!(!can_send_paste(false, false));
+        assert!(!valid_target(0));
+        assert!(!is_foreground(0));
     }
 
     #[test]

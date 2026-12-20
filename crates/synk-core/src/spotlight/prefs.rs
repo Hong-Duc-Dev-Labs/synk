@@ -203,10 +203,10 @@ impl UserPrefs {
         self.hidden.retain(|k| k != key);
     }
 
-    /// Ghi nhận lần mở / chạy một mục (bỏ qua web dự phòng, URL mở trực tiếp, máy tính).
-    /// Trả `true` nếu có thay đổi.
+    /// Ghi nhận lần mở / chạy một mục (bỏ qua web dự phòng, URL mở trực tiếp, máy tính, tệp).
+    /// Tệp không xếp hạng bằng frecency (không trừ slot bảng của app/hành động). Trả `true` nếu đổi.
     pub fn record_use(&mut self, kind: HitKind, payload: &str, now: u64) -> bool {
-        if !matches!(kind, HitKind::App | HitKind::Action | HitKind::Path | HitKind::File) {
+        if !matches!(kind, HitKind::App | HitKind::Action | HitKind::Path) {
             return false;
         }
         let key = entry_key(kind, payload);
@@ -374,16 +374,27 @@ pub fn prefs_file() -> PathBuf {
     settings::settings_file().with_file_name("spot-user.json")
 }
 
-/// Ghi nguyên tử: ghi file tạm cùng thư mục rồi đổi tên đè lên file đích.
+static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Ghi nguyên tử: ghi file tạm duy nhất (pid + bộ đếm) cùng thư mục rồi đổi tên đè lên đích.
+/// Tên tạm duy nhất để thread/tiến trình ghi đồng thời không giẫm lên file tạm của nhau.
 pub fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let tmp = path.with_file_name(format!("{}.tmp", path.file_name().and_then(|s| s.to_str()).unwrap_or("spot-user")));
-    std::fs::write(&tmp, data.as_bytes())?;
-    std::fs::rename(&tmp, path)
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("spot-user");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()));
+    let res = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, data.as_bytes())?;
+        std::fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 static CACHE: LazyLock<Mutex<Option<(Option<SystemTime>, u64, UserPrefs)>>> = LazyLock::new(|| Mutex::new(None));
@@ -480,6 +491,7 @@ mod tests {
         assert!(!p.record_use(HitKind::Web, "https://x", 1));
         assert!(!p.record_use(HitKind::Url, "https://x", 1));
         assert!(!p.record_use(HitKind::Calc, "4", 1));
+        assert!(!p.record_use(HitKind::File, r"C:\Docs\a.txt", 1), "tệp không ghi frecency");
         assert!(p.frecency.is_empty());
 
         assert!(p.record_use(HitKind::App, r"C:\A.lnk", 100));

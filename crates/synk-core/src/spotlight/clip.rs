@@ -10,9 +10,10 @@
 //! - Ảnh lưu dạng ảnh xem trước thu nhỏ (≤ 256 px); dán lại ảnh sẽ đặt đúng ảnh xem trước đó.
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -290,26 +291,44 @@ impl ClipStore {
         std::mem::take(&mut self.entries)
     }
 
-    fn haystack(e: &ClipEntry) -> String {
+    fn haystack_len(e: &ClipEntry) -> usize {
         match e.kind {
-            ClipKind::Text => e.text.clone(),
-            ClipKind::Files => e.files.join("\n"),
+            ClipKind::Text => e.text.len(),
+            ClipKind::Files => e.files.iter().map(|f| f.len()).sum::<usize>() + e.files.len().saturating_sub(1),
             // ảnh không có văn bản: tìm được bằng tên loại (ảnh/image/picture/hình)
-            ClipKind::Image => "anh image picture hinh".to_string(),
+            ClipKind::Image => "anh image picture hinh".len(),
         }
     }
 
     /// Bản đã bỏ dấu của nội dung, đệm theo (id, thời gian, độ dài) để không fold lại mỗi lần gõ.
+    /// Kiểm tra cache trước khi dựng/fold nội dung (không clone văn bản 200 KB mỗi lần tìm).
     fn folded_haystack(e: &ClipEntry) -> Arc<str> {
         use std::collections::HashMap;
         static CACHE: LazyLock<Mutex<HashMap<(String, u64, usize), Arc<str>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-        let raw = Self::haystack(e);
-        let key = (e.id.clone(), e.time, raw.len());
-        let mut g = CACHE.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(h) = g.get(&key) {
-            return h.clone();
+        let raw_len = Self::haystack_len(e);
+        let key = (e.id.clone(), e.time, raw_len);
+        {
+            let g = CACHE.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(h) = g.get(&key) {
+                return h.clone();
+            }
         }
-        let folded: String = matcher::fold(&raw).into_iter().collect();
+        // fold trực tiếp từ &str (không clone toàn bộ văn bản / danh sách tệp trước)
+        let folded: String = match e.kind {
+            ClipKind::Text => matcher::fold(&e.text).into_iter().collect(),
+            ClipKind::Files => {
+                let mut out = String::with_capacity(raw_len);
+                for (i, f) in e.files.iter().enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    out.extend(matcher::fold(f));
+                }
+                out
+            }
+            ClipKind::Image => "anh image picture hinh".to_string(),
+        };
+        let mut g = CACHE.lock().unwrap_or_else(|err| err.into_inner());
         if g.len() > 256 {
             g.clear();
         }
@@ -385,9 +404,7 @@ pub fn parse_store(raw: &str) -> ClipStore {
         let Some(obj) = it.as_object() else { continue };
         let Some(kind) = obj.get("kind").and_then(|x| x.as_str()).and_then(ClipKind::from_id) else { continue };
         let Some(id) = obj.get("id").and_then(|x| x.as_str()).map(str::trim).filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())) else { continue };
-        if !seen.insert(id.to_ascii_lowercase()) {
-            continue;
-        }
+        let id = id.to_ascii_lowercase();
         let text = obj.get("text").and_then(|x| x.as_str()).map(|t| truncate_utf8(t, MAX_TEXT_BYTES)).unwrap_or_default();
         let files: Vec<String> = obj
             .get("files")
@@ -402,8 +419,12 @@ pub fn parse_store(raw: &str) -> ClipStore {
             ClipKind::Image if image.is_empty() => continue,
             _ => {}
         }
+        // chỉ đánh dấu trùng sau khi mục đã hợp lệ → mục hỏng cùng id không che mục tốt phía sau
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         let e = ClipEntry {
-            id: id.to_ascii_lowercase(),
+            id,
             kind,
             text: if kind == ClipKind::Text { text } else { String::new() },
             files: if kind == ClipKind::Files { files } else { Vec::new() },
@@ -445,6 +466,12 @@ pub fn save_store_to(path: &Path, s: &ClipStore) {
 }
 
 static GLOBAL: LazyLock<Mutex<Option<Arc<ClipStore>>>> = LazyLock::new(|| Mutex::new(None));
+/// Khoá chung cho mọi mutation của kho (read → clone → sửa → lưu → publish), gồm cả luồng capture.
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_store() -> MutexGuard<'static, ()> {
+    STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Ảnh chụp nhanh kho hiện tại (Arc rẻ, không đọc đĩa mỗi lần gõ).
 pub fn snapshot() -> Arc<ClipStore> {
@@ -466,12 +493,14 @@ fn replace_global(s: ClipStore) -> Arc<ClipStore> {
 
 /// Nạp lại kho từ đĩa (sau khi người dùng sửa file / xoá tay).
 pub fn invalidate_cache() {
+    let _g = lock_store();
     *GLOBAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 // ---------------------------------------------------------------- ghim / xoá / dọn (runtime)
 
 pub fn toggle_pin_runtime(id: &str) -> Option<bool> {
+    let _g = lock_store();
     let mut cur = (*snapshot()).clone();
     let res = cur.toggle_pin(id)?;
     let _ = replace_global(cur);
@@ -479,6 +508,7 @@ pub fn toggle_pin_runtime(id: &str) -> Option<bool> {
 }
 
 pub fn remove_runtime(id: &str) -> bool {
+    let _g = lock_store();
     let mut cur = (*snapshot()).clone();
     let Some(old) = cur.remove(id) else { return false };
     let dir = preview_dir();
@@ -491,6 +521,7 @@ pub fn remove_runtime(id: &str) -> bool {
 
 /// Xoá toàn bộ lịch sử S.ynk (không đụng bộ nhớ tạm hệ thống) và dọn ảnh xem trước.
 pub fn clear_runtime() {
+    let _g = lock_store();
     let mut cur = (*snapshot()).clone();
     cur.clear();
     let dir = preview_dir();
@@ -502,16 +533,47 @@ pub fn clear_runtime() {
     let _ = replace_global(cur);
 }
 
+/// Kích thước tệp xem trước nếu tồn tại, đọc được và đúng chữ ký PNG; `None` = thiếu/hỏng.
+fn preview_file_size(dir: &Path, name: &str) -> Option<u64> {
+    if !is_safe_preview_name(name) {
+        return None;
+    }
+    let path = dir.join(name);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let mut f = std::fs::File::open(&path).ok()?;
+    let mut sig = [0u8; 8];
+    f.read_exact(&mut sig).ok()?;
+    is_png(&sig).then_some(meta.len())
+}
+
 /// Dọn tệp ảnh mồ côi (không còn mục nào trỏ tới) và giới hạn số tệp / dung lượng ảnh xem trước.
-/// Trả `true` nếu kho bị sửa (đã cắt mục ảnh cũ).
+/// Loại cả mục ảnh có tệp xem trước thiếu/không đọc được (kể cả đã ghim). Trả `true` nếu kho bị sửa.
 pub fn enforce_preview_budget(store: &mut ClipStore, dir: &Path, max_files: usize, max_bytes: u64) -> bool {
     let mut changed = false;
+    // 0. mục ảnh thiếu/hỏng tệp xem trước: loại khỏi kho, không chiếm slot/dung lượng
+    let invalid: Vec<(String, String)> = store
+        .entries
+        .iter()
+        .filter(|e| e.kind == ClipKind::Image && preview_file_size(dir, &e.image).is_none())
+        .map(|e| (e.id.clone(), e.image.clone()))
+        .collect();
+    for (id, image) in invalid {
+        if store.remove(&id).is_some() {
+            changed = true;
+        }
+        if is_safe_preview_name(&image) {
+            let _ = std::fs::remove_file(dir.join(&image));
+        }
+    }
     // 1. giữ ảnh mới nhất trước; ghim luôn giữ; cắt ảnh chưa ghim vượt hạn mức
     let pin_bytes: u64 = store
         .entries
         .iter()
         .filter(|e| e.kind == ClipKind::Image && e.pinned)
-        .map(|e| std::fs::metadata(dir.join(&e.image)).map(|m| m.len()).unwrap_or(0))
+        .map(|e| preview_file_size(dir, &e.image).unwrap_or(0))
         .sum();
     let mut keep_count = store.entries.iter().filter(|e| e.kind == ClipKind::Image && e.pinned).count();
     let mut keep_bytes = pin_bytes;
@@ -520,7 +582,7 @@ pub fn enforce_preview_budget(store: &mut ClipStore, dir: &Path, max_files: usiz
         if e.kind != ClipKind::Image || e.pinned {
             continue;
         }
-        let bytes = std::fs::metadata(dir.join(&e.image)).map(|m| m.len()).unwrap_or(0);
+        let bytes = preview_file_size(dir, &e.image).unwrap_or(0);
         let over = keep_count >= max_files || keep_bytes.saturating_add(bytes) > max_bytes;
         if over {
             remove_ids.push(e.id.clone());
@@ -553,6 +615,7 @@ pub fn enforce_preview_budget(store: &mut ClipStore, dir: &Path, max_files: usiz
 
 /// Dọn ảnh mồ côi + cắt hạn mức trên kho toàn cục (gọi lúc bật / khởi động).
 pub fn maintain_previews() {
+    let _g = lock_store();
     let mut cur = (*snapshot()).clone();
     let dir = preview_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -599,6 +662,17 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         return Err("PNG thiếu dữ liệu".into());
     }
     Ok((w, h, rgba))
+}
+
+/// Header DIB có thuộc dạng `decode_dib_rgba` hỗ trợ không (40+ byte, 24/32-bit BI_RGB).
+/// Dùng để quyết định có cần sao chép CF_BITMAP dự phòng không (vd DIB BI_BITFIELDS của .NET).
+fn dib_header_usable(bytes: &[u8]) -> bool {
+    if bytes.len() < 40 {
+        return false;
+    }
+    let u32_at = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+    let bpp = u16::from_le_bytes([bytes[14], bytes[15]]);
+    u32_at(0) >= 40 && u32_at(16) == 0 && (bpp == 24 || bpp == 32)
 }
 
 /// Giải mã `CF_DIB` (BITMAPINFOHEADER, 24/32-bit BI_RGB, không nén) → RGBA8.
@@ -667,6 +741,7 @@ pub fn downscale_rgba(w: u32, h: u32, rgba: &[u8], max_dim: u32) -> (u32, u32, V
 }
 
 /// RGBA → DIB 32-bit BI_RGB (dưới lên, alpha 255 như clipboard ảnh thông thường).
+/// Header BITMAPINFOHEADER đủ 40 byte (kể cả 4 trường 0: X/Y PelsPerMeter, ClrUsed, ClrImportant).
 fn encode_dib_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let mut dib = Vec::with_capacity(40 + rgba.len());
     let hdr = [
@@ -677,6 +752,10 @@ fn encode_dib_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
         &32u16.to_le_bytes(),
         &0u32.to_le_bytes(),
         &(rgba.len() as u32).to_le_bytes(),
+        &0u32.to_le_bytes(), // biXPelsPerMeter
+        &0u32.to_le_bytes(), // biYPelsPerMeter
+        &0u32.to_le_bytes(), // biClrUsed
+        &0u32.to_le_bytes(), // biClrImportant
     ]
     .concat();
     dib.extend_from_slice(&hdr);
@@ -750,8 +829,9 @@ enum Captured {
     Image(Vec<u8>),
 }
 
-/// Ảnh xem trước PNG ≤ 256 px từ `HBITMAP` (CF_BITMAP) qua `GetDIBits`.
-fn preview_png_from_hbitmap(h: windows::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
+/// Copy pixel RGBA từ `HBITMAP` (CF_BITMAP) qua `GetDIBits` (gọi khi clipboard còn mở);
+/// việc thu nhỏ/mã hoá PNG làm sau khi đã đóng clipboard.
+fn rgba_from_hbitmap(h: windows::Win32::Foundation::HANDLE) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Graphics::Gdi::{GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ};
     unsafe {
         let hb = HBITMAP(h.0);
@@ -790,37 +870,95 @@ fn preview_png_from_hbitmap(h: windows::Win32::Foundation::HANDLE) -> Option<Vec
                 rgba[d + 3] = 255;
             }
         }
-        preview_png_from_rgba(w as u32, hh as u32, &rgba).ok()
+        Some((w as u32, hh as u32, rgba))
     }
 }
 
-/// Đọc clipboard hiện tại (một lần mở, kiểm tra loại trừ). Trả `None` nếu bị loại trừ / rỗng / lỗi.
-fn read_clipboard_once() -> Option<Captured> {
-    use windows::Win32::System::DataExchange::CloseClipboard;
-    open_clipboard_retry().ok()?;
-    let res = unsafe { read_clipboard_inner() };
-    unsafe {
-        let _ = CloseClipboard();
-    }
-    res
+/// Kết quả một lần đọc clipboard: `Busy` là lỗi tạm thời (Open/GetClipboardData) → giữ `last_seq`
+/// để nhịp sau thử lại; `Skipped` (rỗng / bị loại trừ / không hỗ trợ) thì bỏ qua và tiến seq.
+enum ClipboardRead {
+    Captured(Captured),
+    Skipped,
+    Busy,
 }
 
-unsafe fn read_clipboard_inner() -> Option<Captured> {
+/// Chỉ cập nhật `last_seq` khi không phải `Busy` (thuần, test được).
+fn advance_seq(last_seq: u32, seq: u32, res: &ClipboardRead) -> u32 {
+    match res {
+        ClipboardRead::Busy => last_seq,
+        ClipboardRead::Captured(_) | ClipboardRead::Skipped => seq,
+    }
+}
+
+enum RawClipboard {
+    Text(String),
+    Files(Vec<String>),
+    ImageCandidates { png: Option<Vec<u8>>, dib: Option<Vec<u8>>, bitmap: Option<(u32, u32, Vec<u8>)> },
+}
+
+fn preview_from_raw(raw: RawClipboard) -> Option<Captured> {
+    match raw {
+        RawClipboard::Text(s) => (!s.is_empty()).then_some(Captured::Text(s)),
+        RawClipboard::Files(f) => (!f.is_empty()).then_some(Captured::Files(f)),
+        RawClipboard::ImageCandidates { png, dib, bitmap } => {
+            if let Some(bytes) = png {
+                if let Ok((w, h, rgba)) = decode_png_rgba(&bytes) {
+                    if let Ok(p) = preview_png_from_rgba(w, h, &rgba) {
+                        return Some(Captured::Image(p));
+                    }
+                }
+            }
+            if let Some(bytes) = dib {
+                if let Some(p) = read_dib_bytes(&bytes) {
+                    return Some(Captured::Image(p));
+                }
+            }
+            if let Some((w, h, rgba)) = bitmap {
+                if let Ok(p) = preview_png_from_rgba(w, h, &rgba) {
+                    return Some(Captured::Image(p));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Đọc clipboard hiện tại: sao chép dữ liệu thô (bytes/pixel) trong lúc clipboard mở, đóng clipboard
+/// NGAY rồi mới giải mã PNG/DIB, thu nhỏ và mã hoá PNG xem trước (không giữ khoá clipboard lâu).
+fn read_clipboard_once() -> ClipboardRead {
+    if open_clipboard_retry().is_err() {
+        return ClipboardRead::Busy;
+    }
+    let raw = {
+        let _guard = ClipboardGuard;
+        unsafe { read_clipboard_raw_inner() }
+    };
+    match raw {
+        Err(()) => ClipboardRead::Busy,
+        Ok(None) => ClipboardRead::Skipped,
+        Ok(Some(raw)) => match preview_from_raw(raw) {
+            Some(c) => ClipboardRead::Captured(c),
+            None => ClipboardRead::Skipped,
+        },
+    }
+}
+
+unsafe fn read_clipboard_raw_inner() -> Result<Option<RawClipboard>, ()> {
     use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
     unsafe {
         let f_excl = format_registered(EXCLUDE_MONITOR_FORMAT);
         let f_view = format_registered(VIEWER_IGNORE_FORMAT);
         let f_can = format_registered(CAN_INCLUDE_FORMAT);
         let has = |f: u32| f != 0 && IsClipboardFormatAvailable(f).is_ok();
-        let can = if has(f_can) { read_format(f_can).and_then(|b| dword_from_bytes(&b)) } else { None };
+        let can = if has(f_can) { read_format_res(f_can)?.and_then(|b| dword_from_bytes(&b)) } else { None };
         let info = ExcludeInfo { exclude_monitor: has(f_excl), viewer_ignore: has(f_view), can_include_history: can };
         if is_excluded(&info) {
-            return None;
+            return Ok(None);
         }
         if has(15) {
             // CF_HDROP
             use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
-            let h = windows::Win32::System::DataExchange::GetClipboardData(15).ok()?;
+            let h = windows::Win32::System::DataExchange::GetClipboardData(15).map_err(|_| ())?;
             let hd = HDROP(h.0);
             let count = DragQueryFileW(hd, u32::MAX, None);
             let mut files: Vec<String> = Vec::new();
@@ -839,59 +977,76 @@ unsafe fn read_clipboard_inner() -> Option<Captured> {
                     files.push(s);
                 }
             }
-            return (!files.is_empty()).then_some(Captured::Files(files));
+            return Ok((!files.is_empty()).then_some(RawClipboard::Files(files)));
         }
         if IsClipboardFormatAvailable(13).is_ok() {
-            let b = read_format(13)?;
+            let b = read_format_res(13)?.ok_or(())?;
             let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             let n = u.iter().position(|&c| c == 0).unwrap_or(u.len());
             let s = String::from_utf16_lossy(&u[..n]);
-            return (!s.is_empty()).then_some(Captured::Text(s));
+            return Ok((!s.is_empty()).then_some(RawClipboard::Text(s)));
         }
-        // ảnh: ưu tiên PNG gốc nếu có, rồi CF_DIB, cuối cùng CF_BITMAP
+        // ảnh: sao chép thô PNG gốc / CF_DIB / pixel CF_BITMAP trong lúc mở; giải mã sau khi đóng
         let png_fmt = format_registered("PNG");
-        if png_fmt != 0 && IsClipboardFormatAvailable(png_fmt).is_ok() {
-            if let Some(bytes) = read_format(png_fmt) {
-                if let Ok((w, h, rgba)) = decode_png_rgba(&bytes) {
-                    if let Ok(png) = preview_png_from_rgba(w, h, &rgba) {
-                        return Some(Captured::Image(png));
-                    }
-                }
-            }
+        let png = if png_fmt != 0 && IsClipboardFormatAvailable(png_fmt).is_ok() { read_format_res(png_fmt)? } else { None };
+        let dib = if IsClipboardFormatAvailable(8).is_ok() { read_format_res(8)? } else { None };
+        // DIB không hỗ trợ (vd BI_BITFIELDS) → vẫn sao chép CF_BITMAP dự phòng trong lúc mở
+        let need_bitmap = png.is_none() && dib.as_deref().is_none_or(|b| !dib_header_usable(b));
+        let bitmap = if need_bitmap && IsClipboardFormatAvailable(2).is_ok() {
+            let h = windows::Win32::System::DataExchange::GetClipboardData(2).map_err(|_| ())?;
+            rgba_from_hbitmap(h)
+        } else {
+            None
+        };
+        if png.is_none() && dib.is_none() && bitmap.is_none() {
+            return Ok(None);
         }
-        if IsClipboardFormatAvailable(8).is_ok() {
-            if let Some(bytes) = read_format(8) {
-                if let Some(png) = read_dib_bytes(&bytes) {
-                    return Some(Captured::Image(png));
-                }
-            }
-        }
-        if IsClipboardFormatAvailable(2).is_ok() {
-            if let Ok(h) = windows::Win32::System::DataExchange::GetClipboardData(2) {
-                if let Some(png) = preview_png_from_hbitmap(h) {
-                    return Some(Captured::Image(png));
-                }
-            }
-        }
-        None
+        Ok(Some(RawClipboard::ImageCandidates { png, dib, bitmap }))
     }
 }
 
-fn put_global(fmt: u32, data: &[u8]) {
-    use windows::Win32::Foundation::HANDLE;
+unsafe fn read_format_res(fmt: u32) -> Result<Option<Vec<u8>>, ()> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::GetClipboardData;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    unsafe {
+        let h = GetClipboardData(fmt).map_err(|_| ())?;
+        let g = HGLOBAL(h.0);
+        let size = GlobalSize(g);
+        if size == 0 || size > MAX_CLIPBOARD_BLOB {
+            return Ok(None);
+        }
+        let p = GlobalLock(g);
+        if p.is_null() {
+            return Err(());
+        }
+        let out = std::slice::from_raw_parts(p as *const u8, size).to_vec();
+        let _ = GlobalUnlock(g);
+        Ok(Some(out))
+    }
+}
+
+fn put_global(fmt: u32, data: &[u8]) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
     use windows::Win32::System::DataExchange::SetClipboardData;
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     unsafe {
-        let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)) else { return };
+        let g = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)).map_err(|e| format!("Không cấp bộ nhớ clipboard: {e}"))?;
         let p = GlobalLock(g);
         if p.is_null() {
-            return;
+            let _ = GlobalFree(Some(g));
+            return Err("Không khoá được bộ nhớ clipboard".into());
         }
         if !data.is_empty() {
             std::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len());
         }
         let _ = GlobalUnlock(g);
-        let _ = SetClipboardData(fmt, Some(HANDLE(g.0)));
+        // Thành công thì hệ thống sở hữu HGLOBAL; lỗi phải tự GlobalFree để không rò
+        if let Err(e) = SetClipboardData(fmt, Some(HANDLE(g.0))) {
+            let _ = GlobalFree(Some(g));
+            return Err(format!("Không đặt được dữ liệu clipboard: {e}"));
+        }
+        Ok(())
     }
 }
 
@@ -915,52 +1070,88 @@ fn clear_suppress() {
     *SUPPRESS_ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// Đóng clipboard chắc chắn trên mọi đường thoát sau khi đã mở.
+struct ClipboardGuard;
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::DataExchange::CloseClipboard();
+        }
+    }
+}
+
+/// Dữ liệu clipboard đã chuẩn bị xong (mọi đọc file/giải mã PNG/encode DIB xong trước khi mở khoá).
+enum ClipboardPayload {
+    Text(Vec<u8>),
+    Files(Vec<u8>),
+    Image { dib: Vec<u8>, png: Vec<u8> },
+}
+
+/// Chuẩn bị payload thuần (không mở clipboard): lỗi đọc/giải mã trả `Err` trước khi khoá clipboard.
+fn prepare_clipboard_payload(entry: &ClipEntry, preview: &Path) -> Result<ClipboardPayload, String> {
+    match entry.kind {
+        ClipKind::Text => {
+            let w: Vec<u16> = entry.text.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut bytes = Vec::with_capacity(w.len() * 2);
+            for u in w {
+                bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            Ok(ClipboardPayload::Text(bytes))
+        }
+        ClipKind::Files => {
+            let mut wide: Vec<u16> = Vec::new();
+            for f in entry.files.iter().take(MAX_FILES) {
+                wide.extend(f.encode_utf16());
+                wide.push(0);
+            }
+            wide.push(0);
+            let mut buf = Vec::with_capacity(20 + wide.len() * 2);
+            buf.extend_from_slice(&20u32.to_le_bytes()); // pFiles
+            buf.extend_from_slice(&0i32.to_le_bytes()); // pt.x
+            buf.extend_from_slice(&0i32.to_le_bytes()); // pt.y
+            buf.extend_from_slice(&0i32.to_le_bytes()); // fNC
+            buf.extend_from_slice(&1i32.to_le_bytes()); // fWide
+            for u in wide {
+                buf.extend_from_slice(&u.to_le_bytes());
+            }
+            Ok(ClipboardPayload::Files(buf))
+        }
+        ClipKind::Image => {
+            if !is_safe_preview_name(&entry.image) {
+                return Err("Tên tệp ảnh xem trước không hợp lệ".into());
+            }
+            let path = preview.join(&entry.image);
+            let png = std::fs::read(&path).map_err(|e| format!("Không đọc được ảnh xem trước: {e}"))?;
+            let (w, h, rgba) = decode_png_rgba(&png)?;
+            let dib = encode_dib_rgba(w, h, &rgba);
+            Ok(ClipboardPayload::Image { dib, png })
+        }
+    }
+}
+
 /// Đặt lại một mục lịch sử lên clipboard (văn bản / tệp / ảnh xem trước PNG+DIB).
+/// Chuẩn bị đủ dữ liệu TRƯỚC khi mở clipboard; `ClipboardGuard` luôn đóng khoá; lỗi lan ra ngoài.
 /// Ghi nhớ mã băm để luồng theo dõi bỏ qua đúng lần này (tránh vòng lặp).
 pub fn write_entry_to_clipboard(entry: &ClipEntry) -> Result<(), String> {
-    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard};
+    use windows::Win32::System::DataExchange::EmptyClipboard;
+    let payload = prepare_clipboard_payload(entry, &preview_dir())?;
     suppress_next(&entry.id);
     let r = (|| -> Result<(), String> {
         open_clipboard_retry()?;
+        let _guard = ClipboardGuard;
         unsafe {
-            let _ = EmptyClipboard();
-            match entry.kind {
-                ClipKind::Text => {
-                    let w: Vec<u16> = entry.text.encode_utf16().chain(std::iter::once(0)).collect();
-                    let bytes = std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2);
-                    put_global(13, bytes);
-                }
-                ClipKind::Files => {
-                    let mut wide: Vec<u16> = Vec::new();
-                    for f in entry.files.iter().take(MAX_FILES) {
-                        wide.extend(f.encode_utf16());
-                        wide.push(0);
-                    }
-                    wide.push(0);
-                    let mut buf = Vec::with_capacity(20 + wide.len() * 2);
-                    buf.extend_from_slice(&20u32.to_le_bytes()); // pFiles
-                    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.x
-                    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.y
-                    buf.extend_from_slice(&0i32.to_le_bytes()); // fNC
-                    buf.extend_from_slice(&1i32.to_le_bytes()); // fWide
-                    for u in wide {
-                        buf.extend_from_slice(&u.to_le_bytes());
-                    }
-                    put_global(15, &buf);
-                }
-                ClipKind::Image => {
-                    let path = preview_dir().join(&entry.image);
-                    let png = std::fs::read(&path).map_err(|e| format!("Không đọc được ảnh xem trước: {e}"))?;
-                    let (w, h, rgba) = decode_png_rgba(&png)?;
-                    let dib = encode_dib_rgba(w, h, &rgba);
-                    put_global(8, &dib);
-                    let f = format_registered("PNG");
-                    if f != 0 {
-                        put_global(f, &png);
-                    }
+            EmptyClipboard().map_err(|e| format!("Không xoá được clipboard cũ: {e}"))?;
+        }
+        match payload {
+            ClipboardPayload::Text(bytes) => put_global(13, &bytes)?,
+            ClipboardPayload::Files(bytes) => put_global(15, &bytes)?,
+            ClipboardPayload::Image { dib, png } => {
+                put_global(8, &dib)?;
+                let f = format_registered("PNG");
+                if f != 0 {
+                    put_global(f, &png)?;
                 }
             }
-            let _ = CloseClipboard();
         }
         Ok(())
     })();
@@ -972,8 +1163,9 @@ pub fn write_entry_to_clipboard(entry: &ClipEntry) -> Result<(), String> {
 
 /// Đọc nhanh văn bản clipboard hiện tại (dùng cho Ctrl+V trong ô tìm kiếm nếu cần).
 pub fn read_text_now() -> Option<String> {
-    use windows::Win32::System::DataExchange::{CloseClipboard, IsClipboardFormatAvailable};
+    use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
     open_clipboard_retry().ok()?;
+    let _guard = ClipboardGuard;
     let res = unsafe {
         if IsClipboardFormatAvailable(13).is_ok() {
             read_format(13).and_then(|b| {
@@ -985,9 +1177,6 @@ pub fn read_text_now() -> Option<String> {
             None
         }
     };
-    unsafe {
-        let _ = CloseClipboard();
-    }
     res
 }
 
@@ -1009,13 +1198,41 @@ pub fn configure(enabled: bool) {
     }
 }
 
+/// Ghi tệp PNG xem trước bằng file tạm duy nhất + rename; chỉ trả `Ok` sau khi tệp tồn tại đọc được.
+/// Trả `(entry, created)` — `created = true` nếu tệp do lần này ghi (dùng dọn nếu bị huỷ giữa chừng).
+fn write_preview_file(dir: &Path, png: &[u8], now: u64) -> Result<(ClipEntry, bool), String> {
+    static PREVIEW_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let e = entry_from_preview_png(png, now).ok_or("PNG xem trước rỗng")?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("Không tạo được thư mục ảnh xem trước: {err}"))?;
+    let want_len = png.len() as u64;
+    if preview_file_size(dir, &e.image) == Some(want_len) {
+        return Ok((e, false));
+    }
+    let seq = PREVIEW_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{}.{}.{seq}.tmp", e.image, std::process::id()));
+    let res = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, png)?;
+        std::fs::rename(&tmp, dir.join(&e.image))
+    })();
+    if let Err(err) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Không ghi được ảnh xem trước: {err}"));
+    }
+    // xác nhận lại sau khi ghi: tệp phải tồn tại, đúng PNG và đủ kích thước
+    if preview_file_size(dir, &e.image) != Some(want_len) {
+        let _ = std::fs::remove_file(dir.join(&e.image));
+        return Err("Ảnh xem trước ghi xong nhưng không đọc lại được".into());
+    }
+    Ok((e, true))
+}
+
 pub fn start_capture() {
     if RUNNING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return;
     }
     let gen = RUN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = snapshot(); // nạp sẵn kho
-    let _ = std::thread::Builder::new().name("synk-clip".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("synk-clip".into()).spawn(move || {
         use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
         let mut last_seq = unsafe { GetClipboardSequenceNumber() };
         let alive = || RUNNING.load(Ordering::SeqCst) && RUN_GEN.load(Ordering::SeqCst) == gen;
@@ -1033,52 +1250,82 @@ pub fn start_capture() {
             if seq == last_seq {
                 continue;
             }
-            last_seq = seq;
-            let Some(cap) = read_clipboard_once() else { continue };
+            let outcome = read_clipboard_once();
+            // Busy (clipboard bận / GetClipboardData lỗi tạm thời) → giữ last_seq để nhịp sau thử lại
+            last_seq = advance_seq(last_seq, seq, &outcome);
+            let ClipboardRead::Captured(cap) = outcome else { continue };
+            if !alive() {
+                return;
+            }
             let now = prefs::now_secs();
-            let mut entry = match cap {
-                Captured::Text(t) => entry_from_text(&t, now),
-                Captured::Files(f) => entry_from_files(&f, now),
+            let (mut e, image_created) = match cap {
+                Captured::Text(t) => match entry_from_text(&t, now) {
+                    Some(e) => (e, false),
+                    None => continue,
+                },
+                Captured::Files(f) => match entry_from_files(&f, now) {
+                    Some(e) => (e, false),
+                    None => continue,
+                },
                 Captured::Image(png) => {
+                    // kiểm tra sống ngay trước khi ghi file (tắt giữa chừng → không ghi thêm)
+                    if !alive() {
+                        return;
+                    }
                     let dir = preview_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    if let Some(e) = entry_from_preview_png(&png, now) {
-                        let p = dir.join(&e.image);
-                        if !p.exists() {
-                            let _ = std::fs::write(&p, &png);
-                        }
-                        Some(e)
-                    } else {
-                        None
+                    match write_preview_file(&dir, &png, now) {
+                        Ok(pair) => pair,
+                        Err(_) => continue, // ghi ảnh lỗi → không lưu mục
                     }
                 }
             };
-            let Some(e) = entry.as_mut() else { continue };
-            // bỏ qua đúng một lần bản ghi do chính S.ynk vừa đặt lại; clipboard đã bị
-            // thay bởi nội dung khác thì bỏ dấu ức chế cũ để không nuốt nhầm lần sao chép sau
-            if take_suppress_matches(&e.id) {
-                continue;
-            }
-            clear_suppress();
             let old = snapshot();
-            let mut store = (*old).clone();
-            // giữ cờ ghim khi trùng nội dung
-            e.pinned = store.find(&e.id).is_some_and(|x| x.pinned);
-            let mut changed = store.upsert(e.clone());
-            let dir = preview_dir();
-            if enforce_preview_budget(&mut store, &dir, MAX_PREVIEW_FILES, MAX_PREVIEW_BYTES) {
-                changed = true;
-            }
-            if changed {
-                let _ = replace_global(store);
+            {
+                let _g = lock_store();
+                if !alive() {
+                    if image_created && old.find(&e.id).is_none() {
+                        let _ = std::fs::remove_file(preview_dir().join(&e.image));
+                    }
+                    return;
+                }
+                // bỏ qua đúng một lần bản ghi do chính S.ynk vừa đặt lại; clipboard đã bị
+                // thay bởi nội dung khác thì bỏ dấu ức chế cũ để không nuốt nhầm lần sao chép sau
+                if take_suppress_matches(&e.id) {
+                    continue;
+                }
+                clear_suppress();
+                let mut store = (*snapshot()).clone();
+                // giữ cờ ghim khi trùng nội dung
+                e.pinned = store.find(&e.id).is_some_and(|x| x.pinned);
+                let mut changed = store.upsert(e.clone());
+                let dir = preview_dir();
+                if enforce_preview_budget(&mut store, &dir, MAX_PREVIEW_FILES, MAX_PREVIEW_BYTES) {
+                    changed = true;
+                }
+                if changed {
+                    // kiểm tra lại ngay trước khi công bố: tắt giữa chừng thì không ghi gì thêm
+                    if !alive() {
+                        if image_created && old.find(&e.id).is_none() {
+                            let _ = std::fs::remove_file(preview_dir().join(&e.image));
+                        }
+                        return;
+                    }
+                    let _ = replace_global(store);
+                }
             }
         }
     });
+    if spawned.is_err() {
+        RUNNING.store(false, Ordering::SeqCst);
+        RUN_GEN.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 pub fn stop_capture() {
     RUNNING.store(false, Ordering::SeqCst);
     RUN_GEN.fetch_add(1, Ordering::SeqCst);
+    // chờ commit đang dở (nếu có) kết thúc dưới cùng khoá store → sau khi hàm trả về không còn ghi thêm
+    let _g = lock_store();
     clear_suppress();
 }
 
@@ -1339,5 +1586,170 @@ mod tests {
         assert_eq!((pw, ph), (256, 50));
         // kích thước lạ không panic
         assert!(preview_png_from_rgba(0, 10, &[]).is_err());
+    }
+
+    #[test]
+    fn dib_header_40_bytes_and_roundtrip_sizes() {
+        for (w, h) in [(1u32, 1u32), (2, 2), (3, 2), (5, 7), (17, 3)] {
+            let rgba: Vec<u8> = (0..(w * h) as usize).flat_map(|i| [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, (i * 53) as u8]).collect();
+            let dib = encode_dib_rgba(w, h, &rgba);
+            assert_eq!(dib.len(), 40 + (w * h * 4) as usize);
+            assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40, "biSize=40");
+            assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()) as u32, w);
+            assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()) as u32, h);
+            assert_eq!(u32::from_le_bytes(dib[20..24].try_into().unwrap()) as usize, (w * h * 4) as usize, "biSizeImage");
+            assert_eq!(&dib[24..40], &[0u8; 16], "4 trường PelsPerMeter/ClrUsed/ClrImportant = 0");
+            let (dw, dh, back) = decode_dib_rgba(&dib).expect("DIB hợp lệ phải giải lại được");
+            assert_eq!((dw, dh), (w, h));
+            assert_eq!(back.len(), rgba.len());
+            for (a, b) in rgba.chunks_exact(4).zip(back.chunks_exact(4)) {
+                assert_eq!(&b[..3], &a[..3], "màu RGB giữ nguyên");
+                assert_eq!(b[3], 255, "alpha DIB ghi 255");
+            }
+        }
+    }
+
+    #[test]
+    fn prepare_payload_errors_before_clipboard_and_missing_preview_not_suppressed() {
+        let dir = tmp_dir("payload");
+        let mut bad = ClipEntry { id: "deadbeefdeadbeef".into(), kind: ClipKind::Image, text: String::new(), files: Vec::new(), image: "deadbeefdeadbeef.png".into(), pinned: false, time: 1 };
+        assert!(matches!(prepare_clipboard_payload(&bad, &dir), Err(_)), "thiếu tệp phải lỗi trước khi mở clipboard");
+        std::fs::write(dir.join(&bad.image), b"not a png").unwrap();
+        assert!(matches!(prepare_clipboard_payload(&bad, &dir), Err(_)), "PNG hỏng phải lỗi");
+        bad.image = "../evil.png".into();
+        assert!(matches!(prepare_clipboard_payload(&bad, &dir), Err(_)), "tên tệp không an toàn bị từ chối");
+        // entry ảnh thiếu file: write_entry trả Err, không đặt suppress và không giữ khoá clipboard
+        let missing = ClipEntry { id: "0123456789abcdef".into(), kind: ClipKind::Image, text: String::new(), files: Vec::new(), image: "0123456789abcdef.png".into(), pinned: false, time: 2 };
+        assert!(write_entry_to_clipboard(&missing).is_err());
+        assert!(!take_suppress_matches(&missing.id), "lỗi chuẩn bị không để dấu ức chế");
+        assert!(open_clipboard_retry().is_ok(), "clipboard phải đóng, mở lại được ngay");
+        {
+            let _guard = ClipboardGuard;
+        }
+        // payload văn bản UTF-16LE có NUL cuối
+        let e = entry_from_text("Chào", 3).unwrap();
+        match prepare_clipboard_payload(&e, &dir).unwrap() {
+            ClipboardPayload::Text(bytes) => {
+                assert_eq!(bytes.len(), ("Chào".encode_utf16().count() + 1) * 2);
+                assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
+            }
+            _ => panic!("phải là Text"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dib_header_usable_detects_bitfields_and_preview_falls_back_to_bitmap() {
+        let mut standard = vec![0u8; 44];
+        standard[0..4].copy_from_slice(&40u32.to_le_bytes());
+        standard[14..16].copy_from_slice(&32u16.to_le_bytes());
+        assert!(dib_header_usable(&standard));
+        let mut bitfields = standard.clone();
+        bitfields[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS (.NET Clipboard.SetImage)
+        assert!(!dib_header_usable(&bitfields));
+        let mut rgb24 = standard.clone();
+        rgb24[14..16].copy_from_slice(&24u16.to_le_bytes());
+        assert!(dib_header_usable(&rgb24));
+        // ảnh từ CF_DIB bitfields + CF_BITMAP dự phòng vẫn tạo được preview
+        let bitmap_rgba = vec![255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+        let raw = RawClipboard::ImageCandidates { png: None, dib: Some(bitfields), bitmap: Some((2, 2, bitmap_rgba)) };
+        let cap = preview_from_raw(raw).expect("fallback bitmap phải tạo preview");
+        match cap {
+            Captured::Image(png) => {
+                let (w, h, _) = decode_png_rgba(&png).unwrap();
+                assert_eq!((w, h), (2, 2));
+            }
+            _ => panic!("phải là Image"),
+        }
+    }
+
+    #[test]
+    fn capture_outcome_seq_updates_only_when_not_busy() {
+        assert_eq!(advance_seq(10, 99, &ClipboardRead::Busy), 10, "Busy giữ last_seq để thử lại");
+        assert_eq!(advance_seq(10, 99, &ClipboardRead::Skipped), 99, "bị loại trừ/rỗng vẫn tiến seq");
+        assert_eq!(advance_seq(10, 42, &ClipboardRead::Captured(Captured::Text("x".into()))), 42);
+    }
+
+    #[test]
+    fn parse_store_skips_invalid_duplicate_id_before_valid_one() {
+        let raw = r#"{"entries":[
+            {"id":"aa","kind":"text","text":"","time":1},
+            {"id":"aa","kind":"text","text":"bản tốt","time":2},
+            {"id":"bb","kind":"files","files":[],"time":3},
+            {"id":"bb","kind":"files","files":["C:\\ok.txt"],"time":4}
+        ]}"#;
+        let s = parse_store(raw);
+        assert_eq!(s.entries.len(), 2);
+        assert!(s.entries.iter().any(|e| e.id == "aa" && e.text == "bản tốt"));
+        assert!(s.entries.iter().any(|e| e.id == "bb" && e.files.len() == 1));
+    }
+
+    #[test]
+    fn preview_budget_drops_missing_or_corrupt_image_entries() {
+        let dir = tmp_dir("badpreview");
+        let mut s = ClipStore::default();
+        let good_png = preview_png_from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
+        let good = entry_from_preview_png(&good_png, 10).unwrap();
+        std::fs::write(dir.join(&good.image), &good_png).unwrap();
+        let missing = ClipEntry { id: "aaaabbbbccccdddd".into(), kind: ClipKind::Image, text: String::new(), files: Vec::new(), image: "aaaabbbbccccdddd.png".into(), pinned: true, time: 11 };
+        let corrupt = ClipEntry { id: "bbbbccccddddeeee".into(), kind: ClipKind::Image, text: String::new(), files: Vec::new(), image: "bbbbccccddddeeee.png".into(), pinned: false, time: 12 };
+        std::fs::write(dir.join(&corrupt.image), b"khong phai png").unwrap();
+        let zero = ClipEntry { id: "ccccddddeeeeffff".into(), kind: ClipKind::Image, text: String::new(), files: Vec::new(), image: "ccccddddeeeeffff.png".into(), pinned: false, time: 13 };
+        std::fs::write(dir.join(&zero.image), b"").unwrap();
+        s.upsert(good.clone());
+        s.upsert(missing.clone());
+        s.upsert(corrupt.clone());
+        s.upsert(zero.clone());
+        assert!(enforce_preview_budget(&mut s, &dir, 10, u64::MAX));
+        assert_eq!(s.entries.len(), 1);
+        assert!(s.find(&good.id).is_some());
+        for bad in [&missing, &corrupt, &zero] {
+            assert!(s.find(&bad.id).is_none(), "ảnh thiếu/hỏng bị loại kể cả đã ghim");
+            assert!(!dir.join(&bad.image).exists(), "tệp hỏng bị dọn");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_preview_file_only_reports_success_after_verified_write() {
+        let dir = tmp_dir("writeprev");
+        let png = preview_png_from_rgba(2, 1, &[9, 8, 7, 255, 6, 5, 4, 255]).unwrap();
+        let (e, created) = write_preview_file(&dir, &png, 5).unwrap();
+        assert!(created && preview_file_size(&dir, &e.image).is_some());
+        assert!(!dir.join(format!("{}.tmp", e.image)).exists());
+        let (e2, created2) = write_preview_file(&dir, &png, 6).unwrap();
+        assert_eq!(e2.id, e.id);
+        assert!(!created2, "tệp hợp lệ sẵn có được dùng lại");
+        // dữ liệu không phải PNG: return Err và không để lại tệp rác
+        assert!(write_preview_file(&dir, b"khong-phai-png", 7).is_err());
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|f| f.path().file_name().unwrap().to_string_lossy().ends_with(".tmp") == false));
+        // thư mục đích là một tệp → lỗi, không panic
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        assert!(write_preview_file(&blocker, &png, 8).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_mutation_lock_serializes_read_modify_write() {
+        let cell = Arc::new(Mutex::new(Some(ClipStore::default())));
+        let mut hs = Vec::new();
+        for i in 0..2u64 {
+            let cell = cell.clone();
+            hs.push(std::thread::spawn(move || {
+                for n in 0..25u64 {
+                    let _g = lock_store();
+                    let mut s = cell.lock().unwrap_or_else(|e| e.into_inner()).take().expect("kho tạm bị mất khi đang giữ khoá");
+                    std::thread::yield_now();
+                    s.upsert(entry_from_text(&format!("th-{i}-{n}"), i * 100 + n).unwrap());
+                    *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+                }
+            }));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+        let s = cell.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
+        assert_eq!(s.entries.len(), 50, "không mất cập nhật nào khi hai luồng cùng sửa kho");
     }
 }

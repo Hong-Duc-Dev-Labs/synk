@@ -3,6 +3,8 @@
 //! Chỉ kích hoạt khi truy vấn bắt đầu bằng `:` và có ít nhất một ký tự sau đó; `:` đứng một mình
 //! hoặc từ khoá lạ trả về rỗng để không ảnh hưởng truy vấn thường (giờ, URL, đường dẫn ổ C:).
 
+use std::sync::LazyLock;
+
 use super::matcher;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,6 +526,9 @@ fn score_key(q: &str, key: &str) -> Option<i32> {
     None
 }
 
+/// Từ khoá đã bỏ dấu/viết thường của toàn bộ bảng, tính một lần (cùng thứ tự với `EMOJIS`).
+static FOLDED_KEYS: LazyLock<Vec<Vec<String>>> = LazyLock::new(|| EMOJIS.iter().map(|e| e.keys.iter().map(|k| fold_str(k)).collect()).collect());
+
 /// Tìm emoji theo từ khoá `:...` (đã bỏ dấu, không phân biệt hoa thường).
 /// Xếp hạng: khớp đúng từ khoá > đầu từ khoá > đầu từ > chuỗi con; giữ thứ tự bảng khi hoà.
 pub fn search(query: &str, limit: usize) -> Vec<(&'static Emoji, i32)> {
@@ -532,10 +537,11 @@ pub fn search(query: &str, limit: usize) -> Vec<(&'static Emoji, i32)> {
         return Vec::new();
     }
     let mut scored: Vec<(usize, &'static Emoji, i32)> = Vec::new();
-    for (idx, e) in EMOJIS.iter().enumerate() {
+    for (idx, keys) in FOLDED_KEYS.iter().enumerate() {
+        let e = &EMOJIS[idx];
         let mut best: Option<i32> = None;
-        for k in e.keys {
-            if let Some(s) = score_key(&fq, &fold_str(k)) {
+        for key in keys {
+            if let Some(s) = score_key(&fq, key) {
                 best = Some(best.map_or(s, |b| b.max(s)));
             }
         }
@@ -601,6 +607,15 @@ mod tests {
         assert!(search("", 8).is_empty());
         // nhiều từ: khớp cả cụm đầu từ
         assert!(search("trai tim", 8).iter().any(|(e, _)| e.ch == "❤️"));
+    }
+
+    #[test]
+    fn folded_keys_precomputed_matches_table() {
+        assert_eq!(FOLDED_KEYS.len(), EMOJIS.len());
+        for (e, keys) in EMOJIS.iter().zip(FOLDED_KEYS.iter()) {
+            assert_eq!(keys.len(), e.keys.len());
+            assert!(keys.iter().all(|k| !k.is_empty() && *k == fold_str(k)));
+        }
     }
 
     #[test]

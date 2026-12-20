@@ -221,8 +221,17 @@ pub fn local_date_time() -> (String, String) {
 }
 
 /// Trích dẫn giá trị cho PowerShell: bọc nháy đơn, nhân đôi `'` bên trong; bỏ NUL.
+/// PowerShell coi các dấu nháy đơn kiểu chữ (U+2018…U+201B) cũng là `'` → quy về `'` ASCII
+/// trước khi nhân đôi để không thoát khỏi chuỗi literal.
 pub fn ps_quote(s: &str) -> String {
-    let cleaned: String = s.chars().filter(|c| *c != '\0').collect();
+    let cleaned: String = s
+        .chars()
+        .filter(|c| *c != '\0')
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+            c => c,
+        })
+        .collect();
     format!("'{}'", cleaned.replace('\'', "''"))
 }
 
@@ -299,19 +308,22 @@ pub fn expand_command(cmd: &CustomCommand, arg: &str, clip: &str) -> String {
 pub struct SpawnPlan {
     pub shell: Shell,
     pub program: String,
-    pub args: Vec<String>,
+    /// đối số dòng lệnh thô truyền qua `CommandExt::raw_arg` (không để CRT quote lại)
+    pub raw_args: String,
     /// thư mục làm việc mong muốn: `%USERPROFILE%` (nơi chạy tự giải)
     pub cwd_userprofile: bool,
 }
 
 /// Kế hoạch chạy lệnh đã mở rộng (không tự chạy trong unit test).
+/// - cmd: `/S /C "<lệnh>"` — `/S` bảo cmd bỏ đúng cặp nháy ngoài, giữ nguyên mọi nháy/ký tự bên trong.
+/// - PowerShell: `-NoProfile -Command <lệnh>`.
 pub fn plan_for_expanded(shell: Shell, expanded: &str) -> SpawnPlan {
     match shell {
-        Shell::Cmd => SpawnPlan { shell, program: "cmd.exe".into(), args: vec!["/C".into(), expanded.to_string()], cwd_userprofile: true },
+        Shell::Cmd => SpawnPlan { shell, program: "cmd.exe".into(), raw_args: format!("/S /C \"{expanded}\""), cwd_userprofile: true },
         Shell::PowerShell => SpawnPlan {
             shell,
             program: "powershell.exe".into(),
-            args: vec!["-NoProfile".into(), "-Command".into(), expanded.to_string()],
+            raw_args: format!("-NoProfile -Command {expanded}"),
             cwd_userprofile: true,
         },
     }
@@ -344,7 +356,7 @@ pub fn run_expanded(shell: Shell, expanded: &str) -> Result<(), String> {
     let plan = plan_for_expanded(shell, expanded);
     let cwd = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
     let mut c = Command::new(&plan.program);
-    c.args(&plan.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+    c.raw_arg(&plan.raw_args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
     if let Some(d) = cwd {
         if d.is_dir() {
             c.current_dir(d);
@@ -397,6 +409,12 @@ mod tests {
     fn shell_quoting_and_expansion() {
         assert_eq!(ps_quote("a'b"), "'a''b'");
         assert_eq!(ps_quote("xin chào"), "'xin chào'");
+        // dấu nháy đơn kiểu chữ bị quy về ASCII rồi nhân đôi, không thoát khỏi literal
+        assert_eq!(ps_quote("x\u{2019}; Write-Output PWN; #"), "'x''; Write-Output PWN; #'");
+        assert_eq!(ps_quote("a\u{2018}b\u{201A}c\u{201B}d"), "'a''b''c''d'");
+        let q = ps_quote("a\u{2018}b'c\0d");
+        assert!(!q.contains('\u{2018}') && !q.contains('\u{2019}') && !q.contains('\0'));
+        assert_eq!(q, "'a''b''cd'");
         assert_eq!(cmd_quote("abc & echo pwned"), "\"abc & echo pwned\"");
         assert_eq!(cmd_quote("a\"b %PATH% !x!"), "\"a b  PATH   x \"");
         assert_eq!(cmd_quote("dòng\r\nmới"), "\"dòng  mới\"");
@@ -416,12 +434,19 @@ mod tests {
         let c = CustomCommand { keyword: "hi".into(), shell: Shell::Cmd, command: "echo %s".into() };
         let plan = spawn_plan(&c, "xin chào", "");
         assert_eq!(plan.program, "cmd.exe");
-        assert_eq!(plan.args, vec!["/C".to_string(), "echo \"xin chào\"".to_string()]);
+        assert_eq!(plan.raw_args, "/S /C \"echo \"xin chào\"\"");
         assert!(plan.cwd_userprofile);
         let c = CustomCommand { keyword: "hi".into(), shell: Shell::PowerShell, command: "echo {arg}".into() };
         let plan = spawn_plan(&c, "a'b", "");
         assert_eq!(plan.program, "powershell.exe");
-        assert_eq!(plan.args, vec!["-NoProfile".to_string(), "-Command".to_string(), "echo 'a''b'".to_string()]);
+        assert_eq!(plan.raw_args, "-NoProfile -Command echo 'a''b'");
+        // dòng lệnh thô giữ nguyên payload kể cả nháy kép, &, ngoặc, %s (không bị CRT quote lại)
+        let tricky = "echo \"a b\" & echo (x) %PATH% {arg}";
+        let cp = plan_for_expanded(Shell::Cmd, tricky);
+        assert_eq!(cp.raw_args, format!("/S /C \"{tricky}\""));
+        assert_eq!(&cp.raw_args[7..cp.raw_args.len() - 1], tricky);
+        let pp = plan_for_expanded(Shell::PowerShell, "Write-Output 'x'; Get-Item \"C:\\a b\"");
+        assert_eq!(pp.raw_args, "-NoProfile -Command Write-Output 'x'; Get-Item \"C:\\a b\"");
         let payload = encode_command_payload(Shell::PowerShell, "echo 'x'");
         assert_eq!(decode_command_payload(&payload), Some((Shell::PowerShell, "echo 'x'".into())));
         assert!(decode_command_payload("wat:x").is_none());

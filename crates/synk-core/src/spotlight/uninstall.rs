@@ -1,8 +1,9 @@
 //! Gỡ cài đặt ứng dụng từ menu Spotlight (chỉ đọc registry, không tự xoá file/khoá):
 //! - Chỉ hiện với mục `HitKind::App` có đích là tệp `.exe`/`.lnk` hoặc `shell:AppsFolder\…`;
 //!   ẩn với URI game (`steam://`, `com.epicgames…`), liên kết web, đích lạ.
-//! - Đối chiếu mục trong registry Uninstall (HKLM/HKCU, 32/64-bit) theo đích thật (giải `.lnk`),
-//!   rồi thư mục cài / icon, cuối cùng theo tên hiển thị (bỏ dấu, không phân biệt hoa thường).
+//! - Đối chiếu mục trong registry Uninstall (HKLM/HKCU, 32/64-bit): có đích thật (giải `.lnk`)
+//!   thì CHỈ khớp đường dẫn lệnh gỡ / thư mục cài / icon; không có đích (AppsFolder/AUMID) thì
+//!   chỉ khớp tên hiển thị chính xác sau bỏ dấu (không prefix/substring → không gỡ nhầm Paint.NET).
 //! - Chạy `UninstallString` (không thêm cờ im lặng) bằng `ShellExecuteW open`; không chờ, không chặn UI.
 //! - Không tìm thấy → mở `ms-settings:appsfeatures` và báo người dùng gỡ tại đó.
 //! Phần chọn/khớp/phân tích dòng lệnh là hàm thuần có test; test không đụng registry hay gỡ thật.
@@ -88,16 +89,19 @@ fn fold_norm(s: &str) -> String {
     f.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Điểm khớp một mục registry với ứng dụng:
-/// khớp đích thật (đường dẫn trong lệnh gỡ / thư mục cài / icon) > tên hiển thị đúng > đầu tên > chứa.
+/// Điểm khớp một mục registry với ứng dụng — bảo thủ để không gỡ nhầm app:
+/// - Có đích thật: CHỈ khớp đường dẫn (lệnh gỡ / thư mục cài / icon), không khớp tên mờ.
+/// - Không có đích (AppsFolder/Store/AUMID): tên hiển thị phải bằng nhau sau khi bỏ dấu/hoa-thường/
+///   khoảng trắng; không dùng prefix hay substring ("Paint" không được khớp "Paint.NET").
 pub fn match_score(app_name: &str, target_path: &str, e: &UninstallEntry) -> Option<i32> {
     if e.uninstall_string.trim().is_empty() {
         return None;
     }
     let target = norm_path(target_path);
-    let mut best: Option<i32> = None;
-    let mut upd = |s: i32| best = Some(best.map_or(s, |b| b.max(s)));
-    if !target.is_empty() && !target.starts_with("shell:") {
+    let has_target = !target.is_empty() && !target.starts_with("shell:");
+    if has_target {
+        let mut best: Option<i32> = None;
+        let mut upd = |s: i32| best = Some(best.map_or(s, |b| b.max(s)));
         let un = e.uninstall_string.to_lowercase().replace('/', "\\");
         let il = norm_path(&e.install_location);
         let icon = display_icon_path(&e.display_icon);
@@ -114,19 +118,11 @@ pub fn match_score(app_name: &str, target_path: &str, e: &UninstallEntry) -> Opt
         if !icon.is_empty() && (!tparent.is_empty() && icon == tparent || icon.starts_with(&format!("{}\\", target))) {
             upd(4000);
         }
+        return best;
     }
     let an = fold_norm(app_name);
     let dn = fold_norm(&e.display_name);
-    if !an.is_empty() && !dn.is_empty() {
-        if dn == an {
-            upd(3200);
-        } else if dn.starts_with(&an) || (dn.len() >= 3 && an.starts_with(&dn)) {
-            upd(2200);
-        } else if dn.contains(&an) || (an.contains(&dn) && dn.len() >= 4) {
-            upd(1600);
-        }
-    }
-    best
+    (!an.is_empty() && dn == an).then_some(3200)
 }
 
 /// Chọn mục registry tốt nhất (điểm cao nhất; hoà → tên ngắn hơn rồi key ổn định).
@@ -567,10 +563,20 @@ mod tests {
         let pick = pick_uninstall("Example Studio", target, &entries).unwrap();
         assert_eq!(pick.uninstall_string, by_target.uninstall_string, "khớp đích thật thắng khớp tên");
         assert!(match_score("Example Studio", target, &by_target).unwrap() > match_score("Example Studio", target, &by_loc).unwrap());
-        assert!(match_score("Example Studio", target, &by_loc).unwrap() > match_score("Example Studio", target, &by_name).unwrap());
-        // không có đích (AppsFolder) → khớp theo tên
+        // có đích thật thì KHÔNG fallback theo tên: entry chỉ trùng tên mà sai đường dẫn bị bỏ
+        assert!(match_score("Example Studio", target, &by_name).is_none());
+        // không có đích (AppsFolder) → chỉ khớp tên CHÍNH XÁC sau chuẩn hoá
         let pick = pick_uninstall("example studio", "", &entries).unwrap();
         assert_eq!(pick.uninstall_string, by_name.uninstall_string);
+        // "Paint" không được khớp nhầm "Paint.NET" (prefix/substring), kể cả khi không có đích
+        let paint_net = entry("Paint.NET", r"D:\PaintNet", "", r"D:\PaintNet\unins.exe");
+        assert!(pick_uninstall("Paint", "", &[paint_net.clone()]).is_none(), "prefix tên không được gỡ nhầm");
+        assert!(pick_uninstall("Paint", r"C:\MyPaint\paint.exe", &[paint_net.clone()]).is_none());
+        assert!(pick_uninstall("Paint.NET", "", &[paint_net.clone()]).is_some());
+        assert_eq!(pick_uninstall("  paint.net  ", "", &[paint_net]).unwrap().display_name, "Paint.NET");
+        // đích thật đúng nhưng tên khác hẳn vẫn khớp; entry trùng tên đúng mà đường dẫn khác thì không
+        let only_name = entry("Example Studio", r"D:\Other", "", r"D:\Other\unins.exe");
+        assert!(pick_uninstall("Example Studio", target, &[only_name]).is_none());
         // bỏ dấu, hoa thường
         let ve = entry("Ứng dụng Mẫu", "", "", r"C:\Mau\unins.exe");
         assert!(pick_uninstall("ung dung mau", "", &[unrelated.clone(), ve]).is_some());

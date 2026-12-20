@@ -29,7 +29,7 @@ impl ConfirmState {
 
 /// Các hành động hệ thống phá huỷ cần xác nhận trước khi chạy.
 pub fn needs_action_confirm(id: &str) -> bool {
-    matches!(id, "logoff" | "restart" | "shutdown")
+    matches!(id, "logoff" | "restart" | "shutdown" | "recycle")
 }
 
 pub fn action_confirm_prompt(title: &str) -> String {
@@ -38,6 +38,41 @@ pub fn action_confirm_prompt(title: &str) -> String {
 
 pub fn uninstall_confirm_prompt(app_name: &str) -> String {
     format!("Nhấn Enter lần nữa để gỡ {app_name}… (Esc huỷ)")
+}
+
+/// Quyết định khi kích hoạt một mục cần xác nhận: lần đầu (hoặc hết hạn / khác khoá) → bật chờ;
+/// lần nữa đúng khoá còn hạn → cho phép thực thi.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfirmDecision {
+    Start(ConfirmState),
+    Execute,
+}
+
+pub fn decide_confirm(existing: Option<&ConfirmState>, key: &str, prompt: &str, now_ms: u64, timeout_ms: u64) -> ConfirmDecision {
+    match existing {
+        Some(c) if c.for_key(key) && c.alive(now_ms) => ConfirmDecision::Execute,
+        _ => ConfirmDecision::Start(ConfirmState::start(key, prompt, now_ms, timeout_ms)),
+    }
+}
+
+/// Khoá của mục đích đang chờ xác nhận (nếu còn hạn và đúng khoá) — dùng để kiểm tra
+/// `confirm_hit` thay vì dòng đang chọn.
+pub fn pending_target<'a>(state: Option<&ConfirmState>, target_key: Option<&'a str>, now_ms: u64) -> Option<&'a str> {
+    let c = state?;
+    let k = target_key?;
+    (c.alive(now_ms) && c.for_key(k)).then_some(k)
+}
+
+/// Sự kiện lặp phím (giữ phím) không được xác nhận / bắt đầu xác nhận phá huỷ:
+/// đang chờ xác nhận thì bỏ mọi repeat; Enter / Ctrl+số repeat luôn bị bỏ.
+pub fn should_ignore_repeat(is_held: bool, awaiting_confirm: bool, key: &str, ctrl: bool) -> bool {
+    if !is_held {
+        return false;
+    }
+    if awaiting_confirm {
+        return true;
+    }
+    key == "enter" || (ctrl && key.len() == 1 && key.chars().all(|c| c.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -64,9 +99,35 @@ mod tests {
         assert!(needs_action_confirm("logoff"));
         assert!(needs_action_confirm("restart"));
         assert!(needs_action_confirm("shutdown"));
-        for id in ["lock", "sleep", "recycle", "mute", "screen-off", "snap-left", "cap-region", "snap-center"] {
+        assert!(needs_action_confirm("recycle"), "dọn thùng rác là hành động phá huỷ, phải xác nhận");
+        for id in ["lock", "sleep", "mute", "screen-off", "snap-left", "cap-region", "snap-center"] {
             assert!(!needs_action_confirm(id), "{id} không cần xác nhận");
         }
+    }
+
+    #[test]
+    fn confirm_decision_timeout_key_and_repeat_rules() {
+        let d1 = decide_confirm(None, "action:shutdown", "p", 1000, 4500);
+        let ConfirmDecision::Start(c) = d1 else { panic!("lần đầu phải hỏi") };
+        assert_eq!(c.key, "action:shutdown");
+        assert_eq!(decide_confirm(Some(&c), "action:shutdown", "p", 2000, 4500), ConfirmDecision::Execute);
+        assert!(matches!(decide_confirm(Some(&c), "action:restart", "p", 2000, 4500), ConfirmDecision::Start(_)), "khác khoá phải hỏi lại");
+        let late = 1000 + 4500;
+        assert!(matches!(decide_confirm(Some(&c), "action:shutdown", "p", late, 4500), ConfirmDecision::Start(_)), "hết hạn phải hỏi lại");
+        // mục đích phải đúng khoá đã lưu, không lấy dòng đang chọn
+        assert_eq!(pending_target(Some(&c), Some("action:shutdown"), 2000), Some("action:shutdown"));
+        assert_eq!(pending_target(Some(&c), Some("action:restart"), 2000), None);
+        assert_eq!(pending_target(Some(&c), Some("action:shutdown"), late), None);
+        assert_eq!(pending_target(None, Some("action:shutdown"), 2000), None);
+        assert_eq!(pending_target(Some(&c), None, 2000), None);
+        // repeat: Enter / Ctrl+số luôn bỏ; đang chờ xác nhận bỏ mọi repeat; mũi tên repeat vẫn dùng được
+        assert!(should_ignore_repeat(true, false, "enter", false));
+        assert!(should_ignore_repeat(true, true, "enter", false));
+        assert!(should_ignore_repeat(true, true, "down", false));
+        assert!(should_ignore_repeat(true, false, "1", true));
+        assert!(!should_ignore_repeat(false, true, "enter", false), "nhấn mới (không repeat) mới xác nhận");
+        assert!(!should_ignore_repeat(true, false, "down", false));
+        assert!(!should_ignore_repeat(true, false, "1", false));
     }
 
     #[test]

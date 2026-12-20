@@ -355,7 +355,7 @@ pub fn sort_lines(s: &str, desc: bool) -> String {
         return String::new();
     }
     let norm = norm_lines(s);
-    let mut lines: Vec<&str> = norm.split('\n').collect();
+    let mut lines: Vec<&str> = norm.split_terminator('\n').collect();
     let key = |l: &str| -> (String, String) { (matcher::fold(l).into_iter().collect(), l.to_string()) };
     lines.sort_by(|a, b| key(a).cmp(&key(b)));
     if desc {
@@ -383,7 +383,8 @@ pub fn dedupe_lines(s: &str) -> String {
 pub fn count_stats(s: &str) -> String {
     let words = s.split_whitespace().count();
     let chars = s.chars().filter(|c| *c != '\r').count();
-    let lines = if s.is_empty() { 0 } else { norm_lines(s).split('\n').count() };
+    // `lines()` không sinh dòng ảo cho newline cuối ("a\n" → 1; rỗng → 0)
+    let lines = norm_lines(s).lines().count();
     format!("{words} từ · {chars} ký tự · {lines} dòng")
 }
 
@@ -747,6 +748,14 @@ mod tests {
         assert_eq!(sort_lines(inp, true), "b\nB\ná\na\nA");
         assert_eq!(sort_lines("", false), "");
         assert_eq!(sort_lines("b\r\na", false), "a\nb");
+        // newline cuối không tạo dòng rỗng ảo đứng đầu
+        assert_eq!(sort_lines("b\na\n", false), "a\nb");
+        assert_eq!(sort_lines("b\na\n", true), "b\na");
+        // đếm dòng: kết thúc bằng xuống dòng không dư 1
+        assert_eq!(count_stats("a\n"), "1 từ · 2 ký tự · 1 dòng");
+        assert_eq!(count_stats("a\r\nb\r\n"), "2 từ · 4 ký tự · 2 dòng");
+        assert_eq!(count_stats(""), "0 từ · 0 ký tự · 0 dòng");
+        assert_eq!(count_stats("  "), "0 từ · 2 ký tự · 1 dòng");
         assert_eq!(dedupe_lines("a\nb\na\nc\nb"), "a\nb\nc");
         assert_eq!(dedupe_lines(""), "");
         assert_eq!(apply(QuickKind::Trim, "  xin   chào \n\t bạn  ").unwrap(), "xin chào bạn");

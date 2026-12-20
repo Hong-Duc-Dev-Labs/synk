@@ -26,6 +26,27 @@ pub struct FileEntry {
     pub path: String,
     pub dir: bool,
     pub size: u64,
+    /// Tên/phần tên/đuôi đã bỏ dấu + viết thường sẵn — tìm kiếm chỉ fold truy vấn một lần.
+    pub folded_name: String,
+    pub folded_stem: String,
+    pub folded_ext: String,
+}
+
+impl FileEntry {
+    pub fn new(name: impl Into<String>, path: impl Into<String>, dir: bool, size: u64) -> Self {
+        let name = name.into();
+        let (folded_name, folded_stem, folded_ext) = folded_parts(&name);
+        Self { name, path: path.into(), dir, size, folded_name, folded_stem, folded_ext }
+    }
+}
+
+/// (tên đã fold, stem đã fold, đuôi đã fold hoặc rỗng) — dùng chung lúc tạo entry/lúc tìm.
+fn folded_parts(name: &str) -> (String, String, String) {
+    let n = fold_string(name);
+    match n.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (n.clone(), s.to_string(), e.to_string()),
+        _ => (n.clone(), n, String::new()),
+    }
 }
 
 // ---------------------------------------------------------------- thư mục gốc: mặc định / kiểm tra (thuần)
@@ -43,16 +64,41 @@ fn is_drive_root(s: &str) -> bool {
     b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
-fn norm_slashes(raw: &str) -> String {
-    let mut s = raw.trim().trim_matches('"').replace('/', "\\");
-    while s.len() > 3 && s.ends_with('\\') {
-        s.pop();
+/// Chuẩn hoá cú pháp: gộp `\\` lặp, bỏ đoạn `.`, chặn `..`, bỏ `\` cuối (trừ gốc ổ); trả `C:\`
+/// cho gốc ổ để bước kiểm tra phía sau từ chối. Không chạm đĩa.
+fn norm_slashes(raw: &str) -> Result<String, String> {
+    let t = raw.trim().trim_matches('"').replace('/', "\\");
+    if t.is_empty() {
+        return Err("Thư mục trống".into());
     }
-    if s.len() >= 2 && s.as_bytes()[0].is_ascii_lowercase() && s.as_bytes()[1] == b':' {
-        let up = (s.as_bytes()[0] - 32) as char;
-        s.replace_range(..1, &up.to_string());
+    if t.starts_with(r"\\") {
+        return Err("Không hỗ trợ đường dẫn mạng (UNC)".into());
     }
-    s
+    let b = t.as_bytes();
+    let abs = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    if !abs {
+        return Err("Cần đường dẫn tuyệt đối (vd D:\\TaiLieu)".into());
+    }
+    let drive = (b[0] as char).to_ascii_uppercase();
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in t[3..].split('\\') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err("Đường dẫn không được chứa ..".into());
+        }
+        // Windows tự cắt dấu chấm/khoảng trắng cuối đoạn → dễ lách kiểm tra hệ thống ("Windows.")
+        if seg.ends_with(' ') || seg.ends_with('.') {
+            return Err("Đường dẫn chứa đoạn kết thúc bằng dấu chấm hoặc khoảng trắng".into());
+        }
+        segs.push(seg);
+    }
+    if segs.is_empty() {
+        Ok(format!("{drive}:\\"))
+    } else {
+        Ok(format!("{drive}:\\{}", segs.join("\\")))
+    }
 }
 
 fn starts_with_dir_ci(path: &str, dir: &str) -> bool {
@@ -66,18 +112,7 @@ fn starts_with_dir_ci(path: &str, dir: &str) -> bool {
 /// Kiểm tra cú pháp + an toàn (không cần đĩa): đường dẫn tuyệt đối ổ cục bộ, không phải gốc ổ,
 /// không chứa `..`/ký tự cấm, không nằm trong thư mục hệ thống. Trả đường dẫn đã chuẩn hoá.
 pub fn validate_root_with(raw: &str, sys_dirs: &[String]) -> Result<String, String> {
-    let s = norm_slashes(raw);
-    if s.is_empty() {
-        return Err("Thư mục trống".into());
-    }
-    if s.starts_with(r"\\") {
-        return Err("Không hỗ trợ đường dẫn mạng (UNC)".into());
-    }
-    let b = s.as_bytes();
-    let abs = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
-    if !abs {
-        return Err("Cần đường dẫn tuyệt đối (vd D:\\TaiLieu)".into());
-    }
+    let s = norm_slashes(raw)?;
     if is_drive_root(&s) {
         return Err("Không quét cả ổ — chọn thư mục con cụ thể".into());
     }
@@ -86,9 +121,6 @@ pub fn validate_root_with(raw: &str, sys_dirs: &[String]) -> Result<String, Stri
     }
     if s.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')) {
         return Err("Đường dẫn chứa ký tự không hợp lệ".into());
-    }
-    if s.split('\\').any(|seg| seg == "..") {
-        return Err("Đường dẫn không được chứa ..".into());
     }
     // thư mục hệ thống / dữ liệu ứng dụng: từ chối dù người dùng gõ tay
     let low = s.to_lowercase();
@@ -109,8 +141,32 @@ pub fn validate_root_with(raw: &str, sys_dirs: &[String]) -> Result<String, Stri
     Ok(s)
 }
 
+/// Bỏ tiền tố `\\?\` của đường dẫn canonical Windows; `\\?\UNC\…` → `\\…`.
+fn strip_verbatim(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Giải đường dẫn thật trên đĩa (canonicalize → bỏ `\\?\`) rồi kiểm tra lại an toàn:
+/// junction/symlink trỏ vào `C:\`, `C:\Windows`, AppData… bị từ chối.
+pub fn resolve_existing_root(raw: &str, sys_dirs: &[String]) -> Option<String> {
+    let p = validate_root_with(raw, sys_dirs).ok()?;
+    if !Path::new(&p).is_dir() {
+        return None;
+    }
+    let canon = std::fs::canonicalize(&p).ok()?;
+    let resolved = strip_verbatim(&canon.to_string_lossy());
+    validate_root_with(&resolved, sys_dirs).ok()
+}
+
 /// Danh sách thư mục gốc từ chuỗi cài đặt (phân tách `;` hoặc xuống dòng). Trống → 6 mặc định.
-/// Dòng sai bị bỏ qua; khử trùng; tối đa 12. `require_exists` kiểm tra thư mục có thật trên đĩa.
+/// Dòng sai bị bỏ qua; khử trùng; tối đa 12. `require_exists` kiểm tra thư mục có thật trên đĩa
+/// và dùng đường dẫn đã giải thật (canonical) để không bị junction trỏ vào thư mục hệ thống.
 pub fn normalize_root_list(raw: &str, userprofile: &Path, sys_dirs: &[String], require_exists: bool) -> Vec<String> {
     let items: Vec<String> = if raw.trim().is_empty() {
         default_roots(userprofile)
@@ -119,10 +175,17 @@ pub fn normalize_root_list(raw: &str, userprofile: &Path, sys_dirs: &[String], r
     };
     let mut out: Vec<String> = Vec::new();
     for it in items {
-        let Ok(p) = validate_root_with(&it, sys_dirs) else { continue };
-        if require_exists && !Path::new(&p).is_dir() {
-            continue;
-        }
+        let p = if require_exists {
+            match resolve_existing_root(&it, sys_dirs) {
+                Some(p) => p,
+                None => continue,
+            }
+        } else {
+            match validate_root_with(&it, sys_dirs) {
+                Ok(p) => p,
+                Err(_) => continue,
+            }
+        };
         if out.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
             continue;
         }
@@ -209,13 +272,13 @@ pub fn scan_roots_capped(roots: &[String], max_entries: usize) -> Vec<FileEntry>
                     if should_skip_dir(&name) {
                         continue;
                     }
-                    out.push(FileEntry { name, path: p.display().to_string(), dir: true, size: 0 });
+                    out.push(FileEntry::new(name, p.display().to_string(), true, 0));
                     if out.len() >= max_entries {
                         break 'roots;
                     }
                     stack.push((p, depth + 1));
                 } else if md.file_type().is_file() {
-                    out.push(FileEntry { name, path: p.display().to_string(), dir: false, size: md.len() });
+                    out.push(FileEntry::new(name, p.display().to_string(), false, md.len()));
                     if out.len() >= max_entries {
                         break 'roots;
                     }
@@ -278,23 +341,13 @@ fn token_score(tok: &str, name: &str, stem: &str, ext: Option<&str>) -> Option<i
     None
 }
 
-/// Điểm khớp tên tệp/thư mục: đúng cả tên > đúng phần tên (stem) > đầu tên > đầu stem >
-/// đầu từ > đuôi (extension) > chuỗi con. Nhiều từ: ưu tiên cả cụm, nếu không thì mọi từ phải khớp.
-pub fn score_name(query: &str, name: &str, _dir: bool) -> Option<i32> {
-    let q = fold_string(query);
-    let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
-    if q.is_empty() {
+/// Điểm khớp với tên/stem/đuôi đã fold sẵn (thuần): đúng cả tên > đúng stem > đầu tên > đầu stem >
+/// đầu từ > đuôi > chuỗi con. Nhiều từ: ưu tiên cả cụm, nếu không thì mọi từ phải khớp.
+fn score_folded(q: &str, n: &str, stem: &str, ext: Option<&str>) -> Option<i32> {
+    if q.is_empty() || n.is_empty() {
         return None;
     }
-    let n = fold_string(name);
-    if n.is_empty() {
-        return None;
-    }
-    let (stem, ext) = match n.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, Some(e)),
-        _ => (n.as_str(), None),
-    };
-    if let Some(s) = token_score(&q, &n, stem, ext) {
+    if let Some(s) = token_score(q, n, stem, ext) {
         return Some(s);
     }
     let tokens: Vec<&str> = q.split(' ').collect();
@@ -302,7 +355,7 @@ pub fn score_name(query: &str, name: &str, _dir: bool) -> Option<i32> {
         let mut min = i32::MAX;
         let mut all = true;
         for t in &tokens {
-            match token_score(t, &n, stem, ext) {
+            match token_score(t, n, stem, ext) {
                 Some(s) => min = min.min(s),
                 None => {
                     all = false;
@@ -317,18 +370,34 @@ pub fn score_name(query: &str, name: &str, _dir: bool) -> Option<i32> {
     None
 }
 
+/// Điểm khớp một tên đơn lẻ (tiện cho test/công cụ ngoài); tìm kiếm hàng loạt dùng field đã fold sẵn.
+pub fn score_name(query: &str, name: &str, _dir: bool) -> Option<i32> {
+    let q = fold_string(query);
+    let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if q.is_empty() {
+        return None;
+    }
+    let (n, stem, ext) = folded_parts(name);
+    score_folded(&q, &n, &stem, (!ext.is_empty()).then_some(ext.as_str()))
+}
+
 pub fn search_entries<'a>(entries: &'a [FileEntry], query: &str, limit: usize) -> Vec<&'a FileEntry> {
+    let mut q = fold_string(query);
+    q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if q.is_empty() {
+        return Vec::new();
+    }
     let mut hits: Vec<(i32, &FileEntry)> = Vec::new();
     for e in entries {
-        if let Some(s) = score_name(query, &e.name, e.dir) {
+        if let Some(s) = score_folded(&q, &e.folded_name, &e.folded_stem, (!e.folded_ext.is_empty()).then_some(e.folded_ext.as_str())) {
             hits.push((s, e));
         }
     }
     hits.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| a.1.name.chars().count().cmp(&b.1.name.chars().count()))
-            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
-            .then_with(|| a.1.path.to_lowercase().cmp(&b.1.path.to_lowercase()))
+            .then_with(|| a.1.folded_name.cmp(&b.1.folded_name))
+            .then_with(|| a.1.path.cmp(&b.1.path))
     });
     hits.into_iter().take(limit).map(|(_, e)| e).collect()
 }
@@ -379,7 +448,8 @@ pub fn parse_cache(raw: &str) -> Option<(u64, Vec<FileEntry>)> {
         let Some(path) = it.get("path").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()) else { continue };
         let dir = it.get("dir").and_then(|x| x.as_bool()).unwrap_or(false);
         let size = it.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
-        out.push(FileEntry { name: name.to_string(), path: path.to_string(), dir, size });
+        // cache không lưu field đã fold: tính lại một lần lúc nạp (index cũ vẫn hợp lệ)
+        out.push(FileEntry::new(name, path, dir, size));
     }
     Some((saved_at, out))
 }
@@ -426,8 +496,17 @@ pub fn rescan() {
     spawn_worker(true);
 }
 
+/// Khoá chung cho clear_cache và lúc worker công bố cache/kết quả (tránh race ghi stale).
+static COMMIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Chỉ công bố cache/kết quả nếu generation khớp (chưa bị clear/đổi gốc) và tính năng còn bật.
+fn commit_allowed(scan_gen: u64, current_gen: u64, files_enabled: bool) -> bool {
+    scan_gen == current_gen && files_enabled
+}
+
 /// Tắt / đổi danh sách gốc: xoá cache + ảnh chụp, huỷ kết quả lần quét đang chạy.
 pub fn clear_cache() {
+    let _g = COMMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     PENDING_SCAN.store(false, Ordering::SeqCst);
     GEN.fetch_add(1, Ordering::SeqCst);
     *SNAP.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(Vec::new());
@@ -443,6 +522,14 @@ fn finish_scan() {
     }
 }
 
+/// Guard reset khi worker thoát bình thường hoặc panic; có yêu cầu quét dồn thì chạy tiếp.
+struct WorkerGuard;
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        finish_scan();
+    }
+}
+
 fn spawn_worker(force: bool) {
     if SCANNING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         if force {
@@ -450,42 +537,55 @@ fn spawn_worker(force: bool) {
         }
         return;
     }
-    let _ = std::thread::Builder::new().name("synk-files".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("synk-files".into()).spawn(move || {
+        let _guard = WorkerGuard;
         let gen = GEN.load(Ordering::SeqCst);
         let p = prefs::load_prefs();
         if !p.files_enabled {
-            finish_scan();
+            // tắt giữa chừng: không để cache cũ được nạp lại ở lần mở sau
+            let _g = COMMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if !prefs::load_prefs().files_enabled {
+                *SNAP.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(Vec::new());
+                LOADED.store(true, Ordering::SeqCst);
+                LAST_SCAN.store(0, Ordering::SeqCst);
+                let _ = std::fs::remove_file(cache_file());
+            }
             return;
         }
-        // 1. nạp cache cũ (nếu chưa nạp) để tìm được ngay
+        // 1. nạp cache cũ (nếu chưa nạp) để tìm được ngay — dưới lock, kiểm tra generation
         if !LOADED.load(Ordering::SeqCst) {
-            if let Some((saved, entries)) = load_cache_from(&cache_file()) {
-                if GEN.load(Ordering::SeqCst) == gen {
+            let loaded = load_cache_from(&cache_file());
+            let _g = COMMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if GEN.load(Ordering::SeqCst) == gen && prefs::load_prefs().files_enabled {
+                if let Some((saved, entries)) = loaded {
                     *SNAP.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(entries);
                     LAST_SCAN.store(saved, Ordering::SeqCst);
                 }
             }
-            LOADED.store(true, Ordering::SeqCst);
+            if GEN.load(Ordering::SeqCst) == gen {
+                LOADED.store(true, Ordering::SeqCst);
+            }
         }
         let now = prefs::now_secs();
         let last = LAST_SCAN.load(Ordering::SeqCst);
         if !force && last > 0 && now.saturating_sub(last) < CACHE_TTL_SECS {
-            finish_scan();
             return;
         }
-        // 2. quét lại
+        // 2. quét lại (đọc đĩa ngoài lock; commit kiểm tra lại dưới lock)
         let roots = effective_roots(&p);
         let entries = scan_roots(&roots);
-        if GEN.load(Ordering::SeqCst) != gen || !prefs::load_prefs().files_enabled {
-            finish_scan();
+        let now = prefs::now_secs();
+        let _g = COMMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !commit_allowed(gen, GEN.load(Ordering::SeqCst), prefs::load_prefs().files_enabled) {
             return;
         }
-        let now = prefs::now_secs();
         save_cache_to(&cache_file(), now, &entries);
         *SNAP.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(entries);
         LAST_SCAN.store(now, Ordering::SeqCst);
-        finish_scan();
     });
+    if spawned.is_err() {
+        finish_scan();
+    }
 }
 
 #[cfg(test)]
@@ -503,12 +603,71 @@ mod tests {
         let sys = vec![r"C:\Windows".to_string(), r"C:\Program Files".to_string(), r"C:\Users\me\AppData".to_string()];
         assert_eq!(validate_root_with(r"D:\TaiLieu", &sys).unwrap(), r"D:\TaiLieu");
         assert_eq!(validate_root_with("  \"D:/Tai Lieu/\" ", &sys).unwrap(), r"D:\Tai Lieu");
-        for bad in ["", r"C:\", "D:/", r"tai lieu", r"\\server\share", r"D:\a\..\b", r"C:\Windows\System32", r"C:\Program Files\App", r"C:\Users\me\AppData\Roaming", r"D:\x\AppData\y", r"C:\a\b*c"] {
+        for bad in [
+            "",
+            r"C:\",
+            "D:/",
+            r"tai lieu",
+            r"\\server\share",
+            r"D:\a\..\b",
+            r"C:\Windows\System32",
+            r"C:\Program Files\App",
+            r"C:\Users\me\AppData\Roaming",
+            r"D:\x\AppData\y",
+            r"C:\a\b*c",
+            r"C:\.",
+            r"C:\.\Windows",
+            r"C:\\Windows",
+            r"C:\\",
+            r"C:\Windows\.\System32",
+            r"C:\Users\me\AppData\.\Roaming",
+            r"D:\a\.\..\b",
+            r"C:\Windows.",
+            r"C:\Windows \System32",
+            r"C:\Program Files.\App",
+        ] {
             assert!(validate_root_with(bad, &sys).is_err(), "phải từ chối: {bad:?}");
         }
-        // không chặn nhầm thư mục tên giống phần đầu
+        // không chặn nhầm thư mục tên giống phần đầu; gộp `\\` và bỏ đoạn `.` an toàn
         assert!(validate_root_with(r"D:\WindowsBackup", &sys).is_ok());
+        assert_eq!(validate_root_with(r"D:\a\.\b\\c\", &sys).unwrap(), r"D:\a\b\c");
         // không cần tồn tại khi chỉ kiểm tra cú pháp
+    }
+
+    #[test]
+    fn file_entry_precomputes_folded_parts_and_worker_commit_guard() {
+        let e = FileEntry::new("Báo Cáo.PDF", r"C:\Docs\Báo Cáo.PDF", false, 12);
+        assert_eq!(e.folded_name, "bao cao.pdf");
+        assert_eq!(e.folded_stem, "bao cao");
+        assert_eq!(e.folded_ext, "pdf");
+        let d = FileEntry::new("BaoCao", r"C:\Docs\BaoCao", true, 0);
+        assert_eq!(d.folded_ext, "");
+        assert_eq!(d.folded_stem, "baocao");
+        // cache không lưu folded → nạp lại vẫn tính đủ
+        let p = tmp_dir("folded");
+        let pth = p.join("cache.json");
+        let entries = vec![e.clone(), d.clone()];
+        save_cache_to(&pth, 9, &entries);
+        assert_eq!(load_cache_from(&pth).unwrap().1, entries);
+        let _ = std::fs::remove_dir_all(&p);
+        // chỉ commit khi chưa clear/đổi gốc và còn bật
+        assert!(commit_allowed(7, 7, true));
+        assert!(!commit_allowed(7, 8, true), "clear_cache tăng generation → bỏ kết quả cũ");
+        assert!(!commit_allowed(7, 7, false), "đã tắt tìm tệp → không ghi cache");
+    }
+
+    #[test]
+    fn canonical_root_resolves_and_rejects_system_verbatim() {
+        assert_eq!(strip_verbatim(r"\\?\C:\Users\me\Docs"), r"C:\Users\me\Docs");
+        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share"), r"\\srv\share");
+        assert_eq!(strip_verbatim(r"C:\plain"), r"C:\plain");
+        let sys = system_dirs();
+        let cur = std::env::current_dir().unwrap();
+        let got = resolve_existing_root(&cur.display().to_string(), &sys).unwrap();
+        let want = strip_verbatim(&std::fs::canonicalize(&cur).unwrap().to_string_lossy());
+        assert_eq!(got.to_lowercase(), want.to_lowercase());
+        assert!(resolve_existing_root(r"C:\Windows", &sys).is_none());
+        assert!(resolve_existing_root("khong-ton-tai-xyz", &sys).is_none());
     }
 
     #[test]
@@ -529,7 +688,8 @@ mod tests {
         let raw = format!("{}\n{}", existing.display(), missing.display());
         let got = normalize_root_list(&raw, home, &[], true);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].to_lowercase(), existing.display().to_string().to_lowercase());
+        let canon = strip_verbatim(&std::fs::canonicalize(&existing).unwrap().to_string_lossy());
+        assert_eq!(got[0].to_lowercase(), canon.to_lowercase());
     }
 
     #[test]
@@ -587,7 +747,7 @@ mod tests {
 
     #[test]
     fn search_orders_and_limits_folders_too() {
-        let mk = |name: &str, path: &str, dir: bool| FileEntry { name: name.into(), path: path.into(), dir, size: 0 };
+        let mk = |name: &str, path: &str, dir: bool| FileEntry::new(name, path, dir, 0);
         let entries = vec![
             mk("Báo cáo cuối năm.docx", r"C:\D\Báo cáo cuối năm.docx", false),
             mk("bao-cao.pdf", r"C:\D\bao-cao.pdf", false),
@@ -612,8 +772,8 @@ mod tests {
         let d = tmp_dir("cache");
         let p = d.join("spot-files-index.json");
         let entries = vec![
-            FileEntry { name: "a.txt".into(), path: r"C:\a.txt".into(), dir: false, size: 3 },
-            FileEntry { name: "Sub".into(), path: r"C:\Sub".into(), dir: true, size: 0 },
+            FileEntry::new("a.txt", r"C:\a.txt", false, 3),
+            FileEntry::new("Sub", r"C:\Sub", true, 0),
         ];
         save_cache_to(&p, 1234, &entries);
         let (t, back) = load_cache_from(&p).unwrap();
