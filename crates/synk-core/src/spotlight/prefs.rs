@@ -41,6 +41,12 @@ fn kind_slug(kind: HitKind) -> &'static str {
         HitKind::Url => "url",
         HitKind::Path => "path",
         HitKind::Web => "web",
+        HitKind::Clip => "clip",
+        HitKind::Quick => "quick",
+        HitKind::Snippet => "snippet",
+        HitKind::Command => "command",
+        HitKind::File => "file",
+        HitKind::Emoji => "emoji",
     }
 }
 
@@ -112,6 +118,18 @@ pub struct UserPrefs {
     pub engine: SearchEngine,
     /// văn bản quicklink thô (mỗi dòng `từkhoá = https://…%s`)
     pub quicklinks: String,
+    /// bật lịch sử bộ nhớ tạm của Spotlight (mặc định TẮT)
+    pub clip_enabled: bool,
+    /// cửa sổ Spotlight gọn (680×360, dòng thấp hơn, ẩn hàng widget)
+    pub compact: bool,
+    /// tìm tệp theo tên trong các thư mục người dùng (mặc định BẬT, chỉ 6 thư mục cá nhân)
+    pub files_enabled: bool,
+    /// danh sách thư mục gốc thô (phân tách `;` / xuống dòng; trống = 6 thư mục mặc định)
+    pub file_roots: String,
+    /// văn bản đoạn ghi nhanh thô (mỗi dòng `từkhoá = văn bản`)
+    pub snippets: String,
+    /// văn bản lệnh tùy chỉnh thô (mỗi dòng `từkhoá = [cmd:|ps:]lệnh`)
+    pub commands: String,
 }
 
 impl Default for UserPrefs {
@@ -124,6 +142,12 @@ impl Default for UserPrefs {
             frecency: BTreeMap::new(),
             engine: SearchEngine::Google,
             quicklinks: String::new(),
+            clip_enabled: false,
+            compact: false,
+            files_enabled: true,
+            file_roots: String::new(),
+            snippets: String::new(),
+            commands: String::new(),
         }
     }
 }
@@ -182,7 +206,7 @@ impl UserPrefs {
     /// Ghi nhận lần mở / chạy một mục (bỏ qua web dự phòng, URL mở trực tiếp, máy tính).
     /// Trả `true` nếu có thay đổi.
     pub fn record_use(&mut self, kind: HitKind, payload: &str, now: u64) -> bool {
-        if matches!(kind, HitKind::Calc | HitKind::Web | HitKind::Url) {
+        if !matches!(kind, HitKind::App | HitKind::Action | HitKind::Path | HitKind::File) {
             return false;
         }
         let key = entry_key(kind, payload);
@@ -243,6 +267,12 @@ impl UserPrefs {
             "frecency": frec,
             "engine": self.engine.id(),
             "quicklinks": self.quicklinks,
+            "clip_enabled": self.clip_enabled,
+            "compact": self.compact,
+            "files_enabled": self.files_enabled,
+            "file_roots": self.file_roots,
+            "snippets": self.snippets,
+            "commands": self.commands,
         });
         v.to_string()
     }
@@ -324,6 +354,18 @@ pub fn parse_prefs(raw: &str) -> UserPrefs {
             out.quicklinks = arr.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n");
         }
         _ => {}
+    }
+    out.clip_enabled = obj.get("clip_enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+    out.compact = obj.get("compact").and_then(|x| x.as_bool()).unwrap_or(false);
+    out.files_enabled = obj.get("files_enabled").and_then(|x| x.as_bool()).unwrap_or(true);
+    for (key, slot) in [("file_roots", &mut out.file_roots), ("snippets", &mut out.snippets), ("commands", &mut out.commands)] {
+        match obj.get(key) {
+            Some(serde_json::Value::String(s)) => *slot = s.clone(),
+            Some(serde_json::Value::Array(arr)) => {
+                *slot = arr.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n");
+            }
+            _ => {}
+        }
     }
     out
 }

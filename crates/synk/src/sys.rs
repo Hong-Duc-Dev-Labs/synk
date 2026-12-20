@@ -6,7 +6,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::core::w;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::ProcessStatus::{EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{AttachThreadInput, CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, SetEvent, WaitForSingleObject, INFINITE};
@@ -129,6 +129,105 @@ pub fn cursor() -> (i32, i32) {
 
 pub fn lbutton_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+/// Danh sách mọi màn hình (vùng toàn màn + vùng làm việc, px vật lý, tỉ lệ DPI).
+pub fn monitors() -> Vec<Mon> {
+    unsafe extern "system" fn enum_cb(hm: windows::Win32::Graphics::Gdi::HMONITOR, _: windows::Win32::Graphics::Gdi::HDC, _: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+        let v = &mut *(lp.0 as *mut Vec<windows::Win32::Graphics::Gdi::HMONITOR>);
+        v.push(hm);
+        windows::core::BOOL(1)
+    }
+    let mut v: Vec<windows::Win32::Graphics::Gdi::HMONITOR> = Vec::new();
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::EnumDisplayMonitors(None, None, Some(enum_cb), LPARAM(&mut v as *mut _ as isize));
+    }
+    let mut out = Vec::new();
+    for hm in v {
+        unsafe {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+                continue;
+            }
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let scale = if GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() { dx as f32 / 96. } else { 1. };
+            out.push(Mon { full: mi.rcMonitor, work: mi.rcWork, scale });
+        }
+    }
+    out
+}
+
+fn class_is_shell(h: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetShellWindow};
+    unsafe {
+        if h == GetShellWindow() {
+            return true;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(h, &mut buf);
+        if n <= 0 {
+            return false;
+        }
+        let c = String::from_utf16_lossy(&buf[..n as usize]);
+        matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    }
+}
+
+/// Cửa sổ đang focus TRƯỚC khi Spotlight mở (bỏ qua desktop / taskbar / cửa sổ của chính S.ynk).
+pub fn foreground_hwnd() -> Option<isize> {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.0.is_null() || !IsWindow(Some(h)).as_bool() || class_is_shell(h) {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return None;
+        }
+        Some(h.0 as isize)
+    }
+}
+
+/// Cửa sổ đích còn hợp lệ để dán / xếp không (còn sống, không phải desktop/taskbar/của S.ynk).
+pub fn valid_target(raw: isize) -> bool {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+    if raw == 0 {
+        return false;
+    }
+    let h = HWND(raw as *mut core::ffi::c_void);
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() || !IsWindowVisible(h).as_bool() || class_is_shell(h) {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        pid != 0 && pid != GetCurrentProcessId()
+    }
+}
+
+pub fn show_front_raw(raw: isize) {
+    if raw != 0 {
+        show_front(HWND(raw as *mut core::ffi::c_void));
+    }
+}
+
+/// Gửi tổ hợp Ctrl+V bằng SendInput (dán vào cửa sổ đích vừa được đưa lên trước).
+pub fn send_ctrl_v() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY};
+    let ev = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    let ctrl = VIRTUAL_KEY(0x11);
+    let v = VIRTUAL_KEY(0x56);
+    let seq = [ev(ctrl, false), ev(v, false), ev(v, true), ev(ctrl, true)];
+    unsafe {
+        SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+    }
 }
 
 // ---------------------------------------------------------------- cửa sổ

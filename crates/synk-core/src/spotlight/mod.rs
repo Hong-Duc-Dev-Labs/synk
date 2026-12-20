@@ -7,11 +7,22 @@
 
 pub mod bangs;
 pub mod calc;
+pub mod clip;
+pub mod confirm;
+pub mod emoji;
+pub mod files;
+pub mod hash;
 pub mod icons;
+pub mod layout;
 pub mod matcher;
 pub mod menu;
 pub mod prefs;
+pub mod quick;
+pub mod snippets;
+pub mod sysact;
+pub mod uninstall;
 pub mod widgets;
+pub mod window;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -24,6 +35,8 @@ pub use bangs::SearchEngine;
 pub use menu::{MenuItem, RowAction};
 
 const MAX_ACTIONS: usize = 8;
+/// Điểm lõi tối thiểu để một app/hành động khớp mạnh đứng trước thao tác nhanh trùng từ khoá.
+const QUICK_CORE_PRIORITY_SCORE: i32 = 500;
 const MAX_APPS: usize = 8;
 
 /// Khoá cài đặt bật bộ gõ Telex trong ô tìm kiếm Spotlight (mặc định tắt).
@@ -45,6 +58,18 @@ pub enum HitKind {
     Url,
     Path,
     Web,
+    /// mục lịch sử bộ nhớ tạm (payload = id mục)
+    Clip,
+    /// kết quả thao tác nhanh trên văn bản (payload = kết quả)
+    Quick,
+    /// đoạn ghi nhanh đã mở rộng (payload = văn bản)
+    Snippet,
+    /// lệnh tùy chỉnh đã mở rộng (payload = `cmd:`/`ps:` + lệnh)
+    Command,
+    /// tệp / thư mục từ chỉ mục tên (payload = đường dẫn đầy đủ)
+    File,
+    /// biểu tượng cảm xúc (payload = ký tự emoji)
+    Emoji,
 }
 
 impl HitKind {
@@ -56,6 +81,12 @@ impl HitKind {
             Self::Url => "Liên kết",
             Self::Path => "Đường dẫn",
             Self::Web => "Tìm trên web",
+            Self::Clip => "Bộ nhớ tạm",
+            Self::Quick => "Thao tác nhanh",
+            Self::Snippet => "Đoạn ghi nhanh",
+            Self::Command => "Lệnh tùy chỉnh",
+            Self::File => "Tệp & thư mục",
+            Self::Emoji => "Biểu tượng cảm xúc",
         }
     }
 }
@@ -91,24 +122,48 @@ pub struct ActionDef {
     pub subtitle: &'static str,
     pub keywords: &'static [&'static str],
     pub icon: &'static str,
+    /// hành động phá huỷ (đăng xuất / khởi động lại / tắt máy) — phải xác nhận Enter lần nữa
+    pub destructive: bool,
 }
 
 /// Hành động có sẵn của S.ynk (id được `crates/synk/src/spotlight.rs` thực thi).
 pub const ACTIONS: &[ActionDef] = &[
-    ActionDef { id: "cap-region", title: "Chụp vùng / cửa sổ", subtitle: "Chụp màn hình rồi vẽ chú thích, OCR", keywords: &["chup", "vung", "cua so", "screenshot", "capture", "region"], icon: "image" },
-    ActionDef { id: "cap-full", title: "Chụp toàn màn hình", subtitle: "Chụp màn đang có con trỏ, lưu & chép ngay", keywords: &["chup", "toan man", "full", "screenshot"], icon: "image" },
-    ActionDef { id: "rec", title: "Quay / dừng quay màn hình", subtitle: "Ghi video màn hình đang có con trỏ", keywords: &["quay", "video", "record", "screen"], icon: "pulse" },
-    ActionDef { id: "pick", title: "Hút màu màn hình", subtitle: "Chọn điểm, chép mã HEX", keywords: &["hut mau", "color", "pick", "hex"], icon: "palette" },
-    ActionDef { id: "home", title: "Mở Trang chủ S.ynk", subtitle: "Ổ USB, sức khoẻ ổ, chỉ số", keywords: &["trang chu", "home", "synk", "mo"], icon: "sparkle" },
-    ActionDef { id: "eject", title: "Tháo ổ an toàn", subtitle: "Màn tháo ổ & app đang giữ ổ", keywords: &["thao o", "eject", "usb", "an toan"], icon: "layers" },
-    ActionDef { id: "clean", title: "Dọn dẹp ổ C", subtitle: "Rác, bộ nhớ đệm, tự khởi động", keywords: &["don dep", "clean", "rac", "boost"], icon: "trash" },
-    ActionDef { id: "keys", title: "Hiện phím / chuột", subtitle: "Lớp phủ hiện phím tắt khi quay", keywords: &["hien phim", "keys", "keyboard", "mouse"], icon: "keyboard" },
-    ActionDef { id: "fonts", title: "Quản lý font", subtitle: "Font đã cài, cài / gỡ font", keywords: &["font", "quan ly font", "fonts"], icon: "font" },
-    ActionDef { id: "premiere", title: "Chuyển project Premiere", subtitle: "Pr 2022 ⇄ Pr 2026 (.prproj)", keywords: &["premiere", "prproj", "chuyen", "project"], icon: "repeat" },
-    ActionDef { id: "devices", title: "Thiết bị", subtitle: "Chuột, bàn phím, DAC, tai nghe, Bluetooth", keywords: &["thiet bi", "devices", "mouse", "dac", "bluetooth"], icon: "mouse" },
-    ActionDef { id: "settings", title: "Cài đặt S.ynk", subtitle: "Chung, lưu trữ, cập nhật, phím tắt", keywords: &["cai dat", "settings", "preferences"], icon: "gear" },
-    ActionDef { id: "save-folder", title: "Mở thư mục ảnh S.ynk", subtitle: "Ảnh / video đã chụp & quay", keywords: &["thu muc", "folder", "anh", "capture"], icon: "folder" },
-    ActionDef { id: "backup", title: "Sao lưu nhanh ổ USB", subtitle: "Chép thư mục nguồn đã chọn", keywords: &["sao luu", "backup"], icon: "cloud" },
+    ActionDef { id: "cap-region", title: "Chụp vùng / cửa sổ", subtitle: "Chụp màn hình rồi vẽ chú thích, OCR", keywords: &["chup", "vung", "cua so", "screenshot", "capture", "region"], icon: "image", destructive: false },
+    ActionDef { id: "cap-full", title: "Chụp toàn màn hình", subtitle: "Chụp màn đang có con trỏ, lưu & chép ngay", keywords: &["chup", "toan man", "full", "screenshot"], icon: "image", destructive: false },
+    ActionDef { id: "rec", title: "Quay / dừng quay màn hình", subtitle: "Ghi video màn hình đang có con trỏ", keywords: &["quay", "video", "record", "screen"], icon: "pulse", destructive: false },
+    ActionDef { id: "pick", title: "Hút màu màn hình", subtitle: "Chọn điểm, chép mã HEX", keywords: &["hut mau", "color", "pick", "hex"], icon: "palette", destructive: false },
+    ActionDef { id: "home", title: "Mở Trang chủ S.ynk", subtitle: "Ổ USB, sức khoẻ ổ, chỉ số", keywords: &["trang chu", "home", "synk", "mo"], icon: "sparkle", destructive: false },
+    ActionDef { id: "eject", title: "Tháo ổ an toàn", subtitle: "Màn tháo ổ & app đang giữ ổ", keywords: &["thao o", "eject", "usb", "an toan"], icon: "layers", destructive: false },
+    ActionDef { id: "clean", title: "Dọn dẹp ổ C", subtitle: "Rác, bộ nhớ đệm, tự khởi động", keywords: &["don dep", "clean", "rac", "boost"], icon: "trash", destructive: false },
+    ActionDef { id: "keys", title: "Hiện phím / chuột", subtitle: "Lớp phủ hiện phím tắt khi quay", keywords: &["hien phim", "keys", "keyboard", "mouse"], icon: "keyboard", destructive: false },
+    ActionDef { id: "fonts", title: "Quản lý font", subtitle: "Font đã cài, cài / gỡ font", keywords: &["font", "quan ly font", "fonts"], icon: "font", destructive: false },
+    ActionDef { id: "premiere", title: "Chuyển project Premiere", subtitle: "Pr 2022 ⇄ Pr 2026 (.prproj)", keywords: &["premiere", "prproj", "chuyen", "project"], icon: "repeat", destructive: false },
+    ActionDef { id: "devices", title: "Thiết bị", subtitle: "Chuột, bàn phím, DAC, tai nghe, Bluetooth", keywords: &["thiet bi", "devices", "mouse", "dac", "bluetooth"], icon: "mouse", destructive: false },
+    ActionDef { id: "settings", title: "Cài đặt S.ynk", subtitle: "Chung, lưu trữ, cập nhật, phím tắt", keywords: &["cai dat", "settings", "preferences"], icon: "gear", destructive: false },
+    ActionDef { id: "save-folder", title: "Mở thư mục ảnh S.ynk", subtitle: "Ảnh / video đã chụp & quay", keywords: &["thu muc", "folder", "anh", "capture"], icon: "folder", destructive: false },
+    ActionDef { id: "backup", title: "Sao lưu nhanh ổ USB", subtitle: "Chép thư mục nguồn đã chọn", keywords: &["sao luu", "backup"], icon: "cloud", destructive: false },
+    // ---- hành động hệ thống (E)
+    ActionDef { id: "lock", title: "Khoá máy", subtitle: "Khoá màn hình Windows (Win+L)", keywords: &["khoa may", "khoa man hinh", "lock", "lock screen", "khoa"], icon: "power", destructive: false },
+    ActionDef { id: "sleep", title: "Ngủ máy", subtitle: "Đưa máy vào chế độ ngủ (standby)", keywords: &["ngu", "ngu may", "sleep", "standby", "suspend"], icon: "clock", destructive: false },
+    ActionDef { id: "logoff", title: "Đăng xuất", subtitle: "Đăng xuất tài khoản Windows", keywords: &["dang xuat", "logoff", "log off", "sign out", "logout"], icon: "anchor", destructive: true },
+    ActionDef { id: "restart", title: "Khởi động lại", subtitle: "Khởi động lại máy Windows", keywords: &["khoi dong lai", "restart", "reboot", "khoi dong"], icon: "repeat", destructive: true },
+    ActionDef { id: "shutdown", title: "Tắt máy", subtitle: "Tắt nguồn máy Windows", keywords: &["tat may", "shutdown", "shut down", "tat nguon", "power off"], icon: "power", destructive: true },
+    ActionDef { id: "recycle", title: "Dọn thùng rác", subtitle: "Làm trống Thùng rác Windows", keywords: &["don thung rac", "thung rac", "recycle", "recycle bin", "empty recycle bin", "don sach thung rac"], icon: "trash", destructive: false },
+    ActionDef { id: "mute", title: "Bật/tắt tiếng", subtitle: "Tắt hoặc bật âm thanh hệ thống", keywords: &["tat tieng", "bat tieng", "mute", "unmute", "am thanh"], icon: "speaker", destructive: false },
+    ActionDef { id: "screen-off", title: "Tắt màn hình", subtitle: "Tắt màn hình ngay (không khoá máy)", keywords: &["tat man hinh", "screen off", "turn off monitor", "monitor off", "tat man"], icon: "image", destructive: false },
+    // ---- xếp cửa sổ đang dùng (H)
+    ActionDef { id: "snap-left", title: "Xếp cửa sổ: nửa trái", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["trai", "left", "nua trai", "snap", "snap left", "snap trai", "chia doi", "1/2", "xep cua so", "xep trai", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-right", title: "Xếp cửa sổ: nửa phải", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["phai", "right", "nua phai", "snap", "snap right", "snap phai", "chia doi", "1/2", "xep cua so", "xep phai", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-top", title: "Xếp cửa sổ: nửa trên", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["tren", "top", "nua tren", "snap", "snap top", "snap tren", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-bottom", title: "Xếp cửa sổ: nửa dưới", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["duoi", "bottom", "nua duoi", "snap", "snap bottom", "snap duoi", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-tl", title: "Xếp cửa sổ: góc trên-trái", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["goc", "goc tren trai", "top left", "trai tren", "snap", "snap top left", "snap goc tren trai", "1/4", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-tr", title: "Xếp cửa sổ: góc trên-phải", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["goc", "goc tren phai", "top right", "phai tren", "snap", "snap top right", "snap goc tren phai", "1/4", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-bl", title: "Xếp cửa sổ: góc dưới-trái", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["goc", "goc duoi trai", "bottom left", "trai duoi", "snap", "snap bottom left", "snap goc duoi trai", "1/4", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-br", title: "Xếp cửa sổ: góc dưới-phải", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["goc", "goc duoi phai", "bottom right", "phai duoi", "snap", "snap bottom right", "snap goc duoi phai", "1/4", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-third-left", title: "Xếp cửa sổ: 1/3 trái", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["1/3", "1/3 trai", "trai", "left third", "phan ba trai", "snap", "snap 1/3 trai", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-third-center", title: "Xếp cửa sổ: 1/3 giữa", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["1/3", "1/3 giua", "giua", "center third", "phan ba giua", "snap", "snap 1/3 giua", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-third-right", title: "Xếp cửa sổ: 1/3 phải", subtitle: "Chia cửa sổ đang dùng trước khi mở Spotlight", keywords: &["1/3", "1/3 phai", "phai", "right third", "phan ba phai", "snap", "snap 1/3 phai", "xep cua so", "cua so"], icon: "expand", destructive: false },
+    ActionDef { id: "snap-center", title: "Xếp cửa sổ: giữa (80%)", subtitle: "Đưa cửa sổ đang dùng về giữa màn hình, cỡ 80%", keywords: &["giua", "center", "centre", "chinh giua", "snap", "snap center", "snap giua", "xep cua so", "cua so"], icon: "expand", destructive: false },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,11 +310,15 @@ fn path_title(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// Bối cảnh tìm kiếm: tuỳ chọn người dùng + mốc thời gian cho frecency (rỗng = hành vi cũ).
+/// Bối cảnh tìm kiếm: tuỳ chọn người dùng + mốc thời gian cho frecency + kho bộ nhớ tạm + chỉ mục tệp
+/// + văn bản clipboard (cho thao tác nhanh / snippet dùng từ khoá đứng một mình). Mặc định rỗng = hành vi cũ.
 #[derive(Clone, Copy, Default)]
 pub struct SearchCtx<'a> {
     pub prefs: Option<&'a prefs::UserPrefs>,
     pub now: u64,
+    pub clip: Option<&'a clip::ClipStore>,
+    pub files_idx: Option<&'a [files::FileEntry]>,
+    pub clip_text: Option<&'a str>,
 }
 
 static EMPTY_PREFS: LazyLock<prefs::UserPrefs> = LazyLock::new(prefs::UserPrefs::default);
@@ -282,7 +341,41 @@ pub fn search_with_telex(raw: &str, typed: &str, apps: &[AppEntry], path: Option
 
 /// Tìm kiếm kèm tuỳ chọn người dùng (bí danh, yêu thích, ẩn, frecency, bangs, công cụ tìm web).
 pub fn search_with_prefs(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, prefs: &prefs::UserPrefs, now: u64) -> Vec<Hit> {
-    search_ctx(raw, typed, apps, path, SearchCtx { prefs: Some(prefs), now })
+    search_ctx(raw, typed, apps, path, SearchCtx { prefs: Some(prefs), now, ..Default::default() })
+}
+
+/// Tìm kiếm đầy đủ cho giao diện: thêm lịch sử bộ nhớ tạm, chỉ mục tệp và văn bản clipboard.
+pub fn search_full(
+    raw: &str,
+    typed: &str,
+    apps: &[AppEntry],
+    path: Option<Hit>,
+    prefs: &prefs::UserPrefs,
+    clip: Option<&clip::ClipStore>,
+    files_idx: Option<&[files::FileEntry]>,
+    clip_text: Option<&str>,
+    now: u64,
+) -> Vec<Hit> {
+    search_ctx(raw, typed, apps, path, SearchCtx { prefs: Some(prefs), now, clip, files_idx, clip_text })
+}
+
+/// Truy vấn có cần đọc clipboard để dựng kết quả không (thao tác nhanh từ khoá đứng một mình,
+/// snippet/lệnh dùng `{clip}`) — để giao diện chỉ đọc clipboard khi thật sự cần.
+pub fn query_needs_clipboard(raw: &str, prefs: &prefs::UserPrefs) -> bool {
+    if quick::needs_clipboard(raw) {
+        return true;
+    }
+    for s in snippets::parse_snippets(&prefs.snippets) {
+        if snippets::keyword_arg(raw, &s.keyword).is_some() && s.text.contains("{clip}") {
+            return true;
+        }
+    }
+    for c in snippets::parse_commands(&prefs.commands) {
+        if snippets::keyword_arg(raw, &c.keyword).is_some() && c.command.contains("{clip}") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Tra mục yêu thích theo khoá (dùng cho phím tắt Ctrl+1…9/0).
@@ -345,8 +438,9 @@ fn decorate_hit(mut hit: Hit, prefs: &prefs::UserPrefs, now: u64) -> Option<Hit>
     Some(hit)
 }
 
-/// Kết quả khi ô tìm kiếm trống: phần "Yêu thích" (ghim) trước, rồi tới hành động S.ynk chưa ghim.
-fn empty_query_hits(apps: &[AppEntry], prefs: &prefs::UserPrefs, now: u64) -> Vec<Hit> {
+/// Kết quả khi ô tìm kiếm trống: phần "Yêu thích" (ghim) trước, rồi tới hành động S.ynk chưa ghim,
+/// cuối cùng là mục bộ nhớ tạm đã ghim (nếu có).
+fn empty_query_hits(apps: &[AppEntry], prefs: &prefs::UserPrefs, now: u64, clip: Option<&clip::ClipStore>) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::new();
     for key in &prefs.favorites {
         if prefs.is_hidden_key(key) {
@@ -368,6 +462,197 @@ fn empty_query_hits(apps: &[AppEntry], prefs: &prefs::UserPrefs, now: u64) -> Ve
             break;
         }
     }
+    if let Some(store) = clip {
+        out.extend(clip_hits(store, "", now, 5));
+    }
+    out
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
+}
+
+fn file_stem_name(path: &str) -> String {
+    Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| path.to_string())
+}
+
+fn clip_hit(e: &clip::ClipEntry, now: u64) -> Hit {
+    let color = if e.kind == clip::ClipKind::Text { clip::detect_color_hex(&e.text) } else { None };
+    let (icon, kind_txt) = match e.kind {
+        clip::ClipKind::Text if color.is_some() => ("clip-color", "Màu"),
+        clip::ClipKind::Text => ("clip-text", "Văn bản"),
+        clip::ClipKind::Files => ("clip-files", "Tệp"),
+        clip::ClipKind::Image => ("clip-image", "Ảnh"),
+    };
+    let title = match e.kind {
+        clip::ClipKind::Text => quick::one_line_preview(&e.text, 80),
+        clip::ClipKind::Files => {
+            let first = e.files.first().map(|p| file_stem_name(p)).unwrap_or_default();
+            if e.files.len() > 1 {
+                format!("{first} (+{})", e.files.len() - 1)
+            } else {
+                first
+            }
+        }
+        clip::ClipKind::Image => "Ảnh xem trước".to_string(),
+    };
+    let mut sub = String::new();
+    if e.pinned {
+        sub.push_str("★ Đã ghim · ");
+    }
+    sub.push_str(kind_txt);
+    if e.kind == clip::ClipKind::Files {
+        sub.push_str(&format!(" ({} tệp)", e.files.len()));
+    }
+    if let Some(_c) = color {
+        // mã màu chính là tiêu đề; phụ đề ghi rõ để dễ nhận biết
+        sub.push_str(&format!(" {}", title));
+    }
+    sub.push_str(" · ");
+    sub.push_str(&clip::fmt_relative_time(e.time, now));
+    sub.push_str(" · Enter để dán");
+    Hit {
+        kind: HitKind::Clip,
+        title,
+        subtitle: sub,
+        icon: icon.to_string(),
+        payload: e.id.clone(),
+        score: 6000,
+        favorite: e.pinned,
+        alias: None,
+    }
+}
+
+fn clip_hits(store: &clip::ClipStore, query: &str, now: u64, limit: usize) -> Vec<Hit> {
+    store.search(query, limit).into_iter().map(|e| clip_hit(e, now)).collect()
+}
+
+fn file_hit(f: &files::FileEntry) -> Hit {
+    let parent = files::parent_display(&f.path);
+    let sub = if parent.is_empty() { if f.dir { "Thư mục".to_string() } else { "Tệp".to_string() } } else { format!("{} · {}", if f.dir { "Thư mục" } else { "Tệp" }, files::truncate_middle(&parent, 64)) };
+    Hit { kind: HitKind::File, title: f.name.clone(), subtitle: sub, icon: if f.dir { "folder".into() } else { "file".into() }, payload: f.path.clone(), score: 100, favorite: false, alias: None }
+}
+
+fn file_hits(entries: &[files::FileEntry], query: &str, limit: usize) -> Vec<Hit> {
+    files::search_entries(entries, query, limit).into_iter().map(file_hit).collect()
+}
+
+fn emoji_hits_from_query(q: &str, limit: usize) -> Vec<Hit> {
+    emoji::search(q, limit)
+        .into_iter()
+        .map(|(e, s)| Hit {
+            kind: HitKind::Emoji,
+            title: emoji::alias_preview(e, 3),
+            subtitle: "Biểu tượng cảm xúc · Enter để dán".to_string(),
+            icon: String::new(),
+            payload: e.ch.to_string(),
+            score: 6000 + s,
+            favorite: false,
+            alias: None,
+        })
+        .collect()
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// Kết quả thao tác nhanh nếu truy vấn khớp từ khoá. Đối số gõ tay hiểu `\n`/`\t`/`\\`;
+/// từ khoá đứng một mình dùng `clip_text` (rỗng/không có → không có kết quả). Kết quả rỗng bị bỏ.
+fn quick_hits(raw: &str, clip_text: Option<&str>) -> Vec<Hit> {
+    let Some((kind, arg)) = quick::detect(raw) else { return Vec::new() };
+    let input = match arg {
+        Some(a) => truncate_utf8(&quick::unescape_arg(&a), quick::MAX_INPUT_BYTES),
+        None => match clip_text {
+            Some(c) if !c.is_empty() => truncate_utf8(c, quick::MAX_INPUT_BYTES),
+            _ => return Vec::new(),
+        },
+    };
+    if input.is_empty() {
+        return Vec::new();
+    }
+    let Ok(result) = quick::apply(kind, &input) else { return Vec::new() };
+    if result.is_empty() {
+        return Vec::new();
+    }
+    let preview = quick::one_line_preview(&result, 80);
+    vec![Hit {
+        kind: HitKind::Quick,
+        title: preview,
+        subtitle: format!("{} · Enter để chép / dán kết quả", kind.label()),
+        icon: String::new(),
+        payload: result,
+        score: 5500,
+        favorite: false,
+        alias: None,
+    }]
+}
+
+/// Đoạn ghi nhanh + lệnh tùy chỉnh khớp đúng từ khoá ở đầu truy vấn (tối đa 3 mỗi loại; trùng đúng từ khoá trước).
+fn snippet_command_hits(raw: &str, prefs: &prefs::UserPrefs, clip_text: Option<&str>) -> Vec<Hit> {
+    let clip = clip_text.unwrap_or("");
+    let mut sn: Vec<(bool, usize, Hit)> = Vec::new();
+    for (i, s) in snippets::parse_snippets(&prefs.snippets).into_iter().enumerate() {
+        let Some(arg_opt) = snippets::keyword_arg(raw, &s.keyword) else { continue };
+        let exact = arg_opt.is_none();
+        let arg = arg_opt.unwrap_or_default();
+        let expanded = snippets::expand_snippet(&s.text, &arg, clip);
+        if expanded.is_empty() {
+            continue;
+        }
+        let preview = quick::one_line_preview(&expanded.replace('\n', " ⏎ "), 72);
+        sn.push((
+            exact,
+            i,
+            Hit {
+                kind: HitKind::Snippet,
+                title: preview,
+                subtitle: format!("Đoạn ghi nhanh «{}» · Enter để dán", s.keyword),
+                icon: String::new(),
+                payload: expanded,
+                score: if exact { 8200 } else { 8000 },
+                favorite: false,
+                alias: None,
+            },
+        ));
+    }
+    sn.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut cm: Vec<(bool, usize, Hit)> = Vec::new();
+    for (i, c) in snippets::parse_commands(&prefs.commands).into_iter().enumerate() {
+        let Some(arg_opt) = snippets::keyword_arg(raw, &c.keyword) else { continue };
+        let exact = arg_opt.is_none();
+        let arg = arg_opt.unwrap_or_default();
+        let expanded = snippets::expand_command(&c, &arg, clip);
+        if expanded.is_empty() {
+            continue;
+        }
+        let preview = quick::one_line_preview(&expanded, 64);
+        cm.push((
+            exact,
+            i,
+            Hit {
+                kind: HitKind::Command,
+                title: format!("Lệnh: {preview}"),
+                subtitle: format!("{} · {} · Enter để chạy", c.shell.label(), if exact { "đúng từ khoá" } else { "có đối số" }),
+                icon: String::new(),
+                payload: snippets::encode_command_payload(c.shell, &expanded),
+                score: if exact { 8100 } else { 7900 },
+                favorite: false,
+                alias: None,
+            },
+        ));
+    }
+    cm.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out: Vec<Hit> = sn.into_iter().take(3).map(|(_, _, h)| h).collect();
+    out.extend(cm.into_iter().take(3).map(|(_, _, h)| h));
     out
 }
 
@@ -392,7 +677,36 @@ fn search_ctx(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, ctx:
     }
     let q = parsed.body.as_str();
     if q.is_empty() {
-        return empty_query_hits(apps, prefs, ctx.now);
+        return empty_query_hits(apps, prefs, ctx.now, ctx.clip);
+    }
+    // Tiền tố ép chế độ (dùng chuỗi thô, an toàn Telex): `cb ` chỉ lịch sử bộ nhớ tạm, `f ` chỉ tệp theo tên.
+    let raw_start = raw.trim_start();
+    if let Some(rest) = strip_prefix_ci(raw_start, "cb ") {
+        let qq = rest.trim();
+        if qq.is_empty() {
+            return Vec::new();
+        }
+        return match ctx.clip {
+            Some(store) => clip_hits(store, qq, ctx.now, 8),
+            None => Vec::new(),
+        };
+    }
+    if let Some(rest) = strip_prefix_ci(raw_start, "f ") {
+        let qq = rest.trim();
+        if qq.is_empty() {
+            return Vec::new();
+        }
+        return match ctx.files_idx {
+            Some(idx) => file_hits(idx, qq, 8),
+            None => Vec::new(),
+        };
+    }
+    // Biểu tượng cảm xúc `:từkhoá` — chỉ khi khớp; `:` đơn độc / lạ rơi xuống tìm kiếm thường.
+    if let Some(eq) = emoji::parse_colon_query(raw) {
+        let eh = emoji_hits_from_query(eq, 8);
+        if !eh.is_empty() {
+            return eh;
+        }
     }
     // Bang / quicklink ở đầu truy vấn: một kết quả Web rõ ràng, Enter mở thẳng URL tìm kiếm.
     if let Some(b) = bangs::parse_bang(q, &prefs.quicklinks) {
@@ -407,6 +721,7 @@ fn search_ctx(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, ctx:
     if let Some(c) = calc::query(q) {
         out.push(calc_hit(c));
     }
+    let calc_prefix = out.len();
 
     let best2 = |title: &str, extras: &[&str]| -> Option<i32> {
         let a = matcher::score_fields(q, title, extras);
@@ -496,6 +811,33 @@ fn search_ctx(raw: &str, typed: &str, apps: &[AppEntry], path: Option<Hit>, ctx:
     } else {
         out.extend(acts);
         out.extend(apps);
+    }
+
+    // 3b. thao tác nhanh + đoạn ghi nhanh + lệnh tùy chỉnh (chỉ theo đúng từ khoá ở đầu):
+    // - snippet/lệnh do người dùng đặt đúng từ khoá đứng đầu (sau calc) để Enter luôn chạy được;
+    // - thao tác nhanh đứng trước app/hành động khớp mờ yếu (vd "hoa" không bị "Khoá máy" cướp),
+    //   nhưng vẫn sau app khớp mạnh (đầu tên/đúng tên) để không lấn tìm app thường.
+    let core = out.split_off(calc_prefix);
+    let quick = quick_hits(raw, ctx.clip_text);
+    let snip = snippet_command_hits(raw, prefs, ctx.clip_text);
+    out.extend(snip);
+    let strong_core = core.iter().any(|h| h.score >= QUICK_CORE_PRIORITY_SCORE);
+    if strong_core {
+        out.extend(core);
+        out.extend(quick);
+    } else {
+        out.extend(quick);
+        out.extend(core);
+    }
+    // 3c. lịch sử bộ nhớ tạm (nội dung / tên tệp, bỏ dấu, ghim trước)
+    if let Some(store) = ctx.clip {
+        out.extend(clip_hits(store, q, ctx.now, 6));
+    }
+    // 3d. tệp / thư mục theo tên (tối đa 5, không lấn app / hành động / máy tính)
+    if let Some(idx) = ctx.files_idx {
+        if !idx.is_empty() {
+            out.extend(file_hits(idx, q, files::MAX_SEARCH_HITS));
+        }
     }
 
     // 4. đường dẫn có thật (nếu có) hoặc URL gõ nhanh — luôn dùng chuỗi thô
@@ -1607,6 +1949,210 @@ mod tests {
         let hits = search_with_prefs("?chrome", "?chrome", &apps, None, &p, now);
         assert_eq!(hits[0].kind, HitKind::Web);
         assert_eq!(hits[0].payload, "https://www.bing.com/search?q=chrome");
+    }
+
+    #[test]
+    fn emoji_colon_trigger_and_normal_queries_unaffected() {
+        let apps = sample_apps();
+        let hits = search(":smile", &apps);
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| h.kind == HitKind::Emoji), "chỉ emoji khi khớp");
+        assert_eq!(hits[0].payload, "😀");
+        assert!(search(":trai tim", &apps).iter().any(|h| h.kind == HitKind::Emoji && h.payload == "❤️"));
+        // thiếu dấu / hoa thường
+        assert!(search(":CƯỜI", &apps).iter().any(|h| h.kind == HitKind::Emoji));
+        // `:` trần / lạ không phải emoji; không can thiệp giờ, đường dẫn
+        assert!(search(":", &apps).iter().all(|h| h.kind != HitKind::Emoji));
+        assert!(search(":khongcoemoji", &apps).iter().all(|h| h.kind != HitKind::Emoji));
+        let hits = search("10:30", &apps);
+        assert!(hits.iter().all(|h| h.kind != HitKind::Emoji));
+    }
+
+    #[test]
+    fn quick_actions_trigger_only_on_keyword_and_use_raw_argument_or_clipboard() {
+        let apps = sample_apps();
+        let p = prefs::UserPrefs::default();
+        let now = 1000;
+        let hits = search_full("upper abc", "upper abc", &apps, None, &p, None, None, None, now);
+        let q = hits.iter().find(|h| h.kind == HitKind::Quick).expect("có thao tác nhanh");
+        assert_eq!(q.payload, "ABC");
+        assert!(q.subtitle.contains("VIẾT HOA"));
+        // đối số thô sau khoảng trắng đầu, an toàn Telex
+        let hits = search_full("base64 xin chào", "base64 xin chào", &apps, None, &p, None, None, None, now);
+        assert_eq!(hits.iter().find(|h| h.kind == HitKind::Quick).unwrap().payload, "eGluIGNow6Bv");
+        // sort hiểu \n
+        let hits = search_full(r"sort b\na", r"sort b\na", &apps, None, &p, None, None, None, now);
+        assert_eq!(hits.iter().find(|h| h.kind == HitKind::Quick).unwrap().payload, "a\nb");
+        // không kích hoạt từ dính liền / sai cú pháp → không có Quick
+        assert!(search_full("base64x", "base64x", &apps, None, &p, None, None, None, now).iter().all(|h| h.kind != HitKind::Quick));
+        assert!(search_full("decode64 !!!", "decode64 !!!", &apps, None, &p, None, None, None, now).iter().all(|h| h.kind != HitKind::Quick));
+        assert!(search_full(r"json {bad}", r"json {bad}", &apps, None, &p, None, None, None, now).iter().all(|h| h.kind != HitKind::Quick));
+        // từ khoá đứng một mình dùng clipboard truyền vào; không có clipboard / rỗng → không hit
+        let hits = search_full("hoa", "hoa", &apps, None, &p, None, None, Some("xin chào"), now);
+        let q = hits.iter().find(|h| h.kind == HitKind::Quick).expect("dùng clipboard");
+        assert_eq!(q.payload, "XIN CHÀO");
+        assert!(search_full("hoa", "hoa", &apps, None, &p, None, None, None, now).iter().all(|h| h.kind != HitKind::Quick));
+        assert!(search_full("hoa", "hoa", &apps, None, &p, None, None, Some(""), now).iter().all(|h| h.kind != HitKind::Quick));
+        // không chiếm app: gõ "uppercase" vẫn có app nếu tên app khớp, Quick nằm sau nhóm app/hành động
+        let apps2 = vec![app("Upper Case", r"C:\Start\Upper Case.lnk", "Upper Case")];
+        let hits = search_full("upper", "upper", &apps2, None, &p, None, None, Some("abc"), now);
+        let app_idx = hits.iter().position(|h| h.kind == HitKind::App).unwrap();
+        let q_idx = hits.iter().position(|h| h.kind == HitKind::Quick).unwrap();
+        assert!(app_idx < q_idx, "app khớp mạnh đứng trước thao tác nhanh");
+        // từ khoá chỉ khớp mờ với hành động ("hoa" ~ "Khoá máy") → thao tác nhanh phải đứng trước,
+        // tránh Enter vô tình chạy Khoá máy; hành động yếu vẫn còn trong danh sách phía sau.
+        let hits = search_full("hoa", "hoa", &apps, None, &p, None, None, Some("xin chào"), now);
+        let q_idx = hits.iter().position(|h| h.kind == HitKind::Quick).unwrap();
+        let lock_idx = hits.iter().position(|h| h.kind == HitKind::Action && h.payload == "lock").unwrap();
+        assert!(q_idx < lock_idx, "thao tác nhanh trước hành động khớp mờ: {q_idx} vs {lock_idx}");
+        assert_eq!(hits[q_idx].payload, "XIN CHÀO");
+    }
+
+    #[test]
+    fn snippets_and_commands_search_no_false_trigger_and_clipboard_fallback() {
+        let apps = sample_apps();
+        let mut p = prefs::UserPrefs::default();
+        p.snippets = "sig = Chào {arg} lúc {time}\nmail = {clip}\n".into();
+        p.commands = "ping = cmd: echo {arg}\npsdate = ps: Get-Date\n".into();
+        let now = 1000;
+        let hits = search_full("sig", "sig", &apps, None, &p, None, None, None, now);
+        let sn = hits.iter().find(|h| h.kind == HitKind::Snippet).expect("snippet");
+        assert!(sn.payload.starts_with("Chào  lúc "), "{}", sn.payload);
+        let hits = search_full("sig Lan", "sig Lan", &apps, None, &p, None, None, None, now);
+        assert!(hits.iter().find(|h| h.kind == HitKind::Snippet).unwrap().payload.starts_with("Chào Lan lúc "));
+        // không kích hoạt từ dính liền
+        assert!(search_full("signal", "signal", &apps, None, &p, None, None, None, now).iter().all(|h| h.kind != HitKind::Snippet));
+        // snippet dùng {clip} (clipboard truyền vào)
+        let hits = search_full("mail", "mail", &apps, None, &p, None, None, Some("Nội dung"), now);
+        assert_eq!(hits.iter().find(|h| h.kind == HitKind::Snippet).unwrap().payload, "Nội dung");
+        // lệnh: hit kèm payload cmd:/ps: đã mở rộng, đối số được trích dẫn an toàn
+        let hits = search_full("ping a & b", "ping a & b", &apps, None, &p, None, None, None, now);
+        let cm = hits.iter().find(|h| h.kind == HitKind::Command).expect("lệnh");
+        assert!(cm.title.starts_with("Lệnh: "));
+        assert_eq!(cm.payload, "cmd:echo \"a & b\"");
+        let hits = search_full("psdate", "psdate", &apps, None, &p, None, None, None, now);
+        assert_eq!(hits.iter().find(|h| h.kind == HitKind::Command).unwrap().payload, "ps:Get-Date");
+        assert!(search_full("pingx", "pingx", &apps, None, &p, None, None, None, now).iter().all(|h| h.kind != HitKind::Command));
+        // snippet/lệnh đúng từ khoá đứng trước hành động khớp mờ (vd "mk" ~ "Mở Trang chủ S.ynk")
+        let mut p2 = prefs::UserPrefs::default();
+        p2.commands = "mk = cmd: echo ok".into();
+        let hits = search_full("mk", "mk", &apps, None, &p2, None, None, None, now);
+        let cmd_idx = hits.iter().position(|h| h.kind == HitKind::Command).unwrap();
+        if let Some(act_idx) = hits.iter().position(|h| h.kind == HitKind::Action) {
+            assert!(cmd_idx < act_idx, "lệnh đúng từ khoá trước hành động mờ: {cmd_idx} vs {act_idx}");
+        }
+        // nhu cầu đọc clipboard
+        assert!(query_needs_clipboard("hoa", &p));
+        assert!(query_needs_clipboard("mail", &p));
+        assert!(!query_needs_clipboard("sig", &p));
+        assert!(!query_needs_clipboard("signal", &p));
+        assert_eq!(prefs::parse_prefs(&p.to_json()).snippets, p.snippets);
+        assert_eq!(prefs::parse_prefs(&p.to_json()).commands, p.commands);
+    }
+
+    #[test]
+    fn clipboard_and_file_providers_and_forced_prefixes() {
+        let apps = sample_apps();
+        let p = prefs::UserPrefs::default();
+        let now = 10_000;
+        let mut store = clip::ClipStore::default();
+        store.upsert(clip::entry_from_text("Báo cáo quý 3", now - 600).unwrap());
+        let pinned_id = store.entries[0].id.clone();
+        store.set_pinned(&pinned_id, true);
+        store.upsert(clip::entry_from_files(&[r"C:\a\bao-cao.pdf".into()], now - 120).unwrap());
+        store.upsert(clip::entry_from_text("#ff00aa", now - 10).unwrap());
+        let files_idx = vec![
+            files::FileEntry { name: "bao-cao-nam.docx".into(), path: r"C:\Docs\bao-cao-nam.docx".into(), dir: false, size: 1 },
+            files::FileEntry { name: "BaoCao".into(), path: r"C:\Docs\BaoCao".into(), dir: true, size: 0 },
+            files::FileEntry { name: "khac.txt".into(), path: r"C:\Docs\khac.txt".into(), dir: false, size: 0 },
+        ];
+        // thường: có cả mục bộ nhớ tạm và tệp, không lấn nhóm đầu khi app khớp
+        let hits = search_full("bao cao", "bao cao", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
+        let clips: Vec<&Hit> = hits.iter().filter(|h| h.kind == HitKind::Clip).collect();
+        assert_eq!(clips.len(), 2, "văn bản + tệp");
+        assert!(clips[0].favorite, "mục ghim đứng trước");
+        assert_eq!(clips[0].title, "Báo cáo quý 3");
+        assert!(clips[0].subtitle.contains("Đã ghim"));
+        let fh: Vec<&Hit> = hits.iter().filter(|h| h.kind == HitKind::File).collect();
+        assert_eq!(fh.len(), 2);
+        assert_eq!(fh[0].title, "bao-cao-nam.docx", "khớp đầu từ đứng trên khớp chuỗi con");
+        assert_eq!(fh[1].title, "BaoCao");
+        assert!(fh[1].icon == "folder");
+        assert!(fh[0].subtitle.contains(r"C:\Docs"));
+        // tiền tố `cb ` ép chỉ bộ nhớ tạm, dùng chuỗi thô
+        let hits = search_full("cb bao cao", "cb bao cao", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.kind == HitKind::Clip));
+        // `f ` ép chỉ tệp
+        let hits = search_full("f bao cao", "f bao cao", &apps, None, &p, Some(&store), Some(&files_idx), None, now);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.kind == HitKind::File));
+        // `f` trần vẫn tìm thường; `f ` rỗng không kết quả
+        assert!(search_full("f", "f", &apps, None, &p, Some(&store), Some(&files_idx), None, now).iter().all(|h| h.kind != HitKind::File));
+        assert!(search_full("f ", "f ", &apps, None, &p, Some(&store), Some(&files_idx), None, now).is_empty());
+        // màu #RRGGBB → icon clip-color
+        let hits = search_full("cb ff00aa", "cb ff00aa", &apps, None, &p, Some(&store), None, None, now);
+        assert_eq!(hits[0].icon, "clip-color");
+        assert!(hits[0].subtitle.contains("Màu"));
+        // \u{1}: mục ghim hiện khi truy vấn trống (cuối danh sách)
+        let hits = search_full("", "", &apps, None, &p, Some(&store), None, None, now);
+        assert!(hits.iter().any(|h| h.kind == HitKind::Clip && h.favorite && h.payload == pinned_id));
+        // ảnh không khớp nội dung chữ, nhưng tìm được theo tên loại; tiêu đề ảnh xem trước
+        let png = clip::preview_png_from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
+        store.upsert(clip::entry_from_preview_png(&png, now).unwrap());
+        assert!(search_full("cb bao cao", "cb bao cao", &apps, None, &p, Some(&store), None, None, now).iter().all(|h| h.title != "Ảnh xem trước"));
+        let hits = search_full("cb anh", "cb anh", &apps, None, &p, Some(&store), None, None, now);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, HitKind::Clip);
+        assert_eq!(hits[0].icon, "clip-image");
+        assert_eq!(hits[0].title, "Ảnh xem trước");
+    }
+
+    #[test]
+    fn system_and_snap_actions_are_findable_and_destructive_flagged() {
+        let apps = sample_apps();
+        let find_action = |q: &str| -> Vec<&ActionDef> {
+            let hits = search(q, &apps);
+            hits.iter().filter(|h| h.kind == HitKind::Action).map(|h| ACTIONS.iter().find(|a| a.id == h.payload).unwrap()).collect()
+        };
+        // hành động cũ giữ nguyên
+        assert_eq!(find_action("chup").iter().filter(|a| a.id == "cap-region").count(), 1);
+        assert!(find_action("backup").iter().any(|a| a.id == "backup"));
+        // hành động hệ thống mới, tìm bằng cả tiếng Việt không dấu và tiếng Anh
+        for (q, id) in [
+            ("khoa may", "lock"),
+            ("lock", "lock"),
+            ("ngu may", "sleep"),
+            ("sleep", "sleep"),
+            ("dang xuat", "logoff"),
+            ("logoff", "logoff"),
+            ("khoi dong lai", "restart"),
+            ("restart", "restart"),
+            ("tat may", "shutdown"),
+            ("shutdown", "shutdown"),
+            ("don thung rac", "recycle"),
+            ("mute", "mute"),
+            ("tat man hinh", "screen-off"),
+        ] {
+            let found = find_action(q);
+            assert!(found.iter().any(|a| a.id == id), "gõ {q:?} phải thấy {id}: {found:?}");
+        }
+        // xếp cửa sổ
+        assert!(find_action("nua trai").iter().any(|a| a.id == "snap-left"));
+        assert!(find_action("snap right").iter().any(|a| a.id == "snap-right"));
+        assert!(find_action("goc tren phai").iter().any(|a| a.id == "snap-tr"));
+        assert!(find_action("1/3 giua").iter().any(|a| a.id == "snap-third-center"));
+        assert!(find_action("chinh giua").iter().any(|a| a.id == "snap-center"));
+        // phân loại phá huỷ khớp cờ trong ACTIONS + bảng confirm
+        let mut ids = HashSet::new();
+        for a in ACTIONS {
+            assert!(ids.insert(a.id), "id hành động trùng: {}", a.id);
+            assert_eq!(a.destructive, confirm::needs_action_confirm(a.id), "{}", a.id);
+        }
+        assert_eq!(ACTIONS.iter().filter(|a| a.destructive).count(), 3);
+        assert!(sysact::supports("lock") && sysact::supports("screen-off"));
+        assert!(!sysact::supports("snap-left"));
+        assert!(layout::SnapZone::ALL.iter().all(|z| ACTIONS.iter().any(|a| a.id == z.id())));
     }
 
     #[test]

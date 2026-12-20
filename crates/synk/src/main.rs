@@ -109,6 +109,7 @@ fn handle(m: Msg, cx: &mut App) {
 
 fn quit(cx: &mut App) {
     khay::close(cx, "thoat");
+    synk_core::spotlight::clip::stop_capture();
     let n = synk_core::fonts::unload_all(); // font đi theo ổ đã nạp → gỡ (như RunEvent::Exit của 0.9.0)
     synk_core::history::flush();
     log(format!("thoat (go {n} font)"));

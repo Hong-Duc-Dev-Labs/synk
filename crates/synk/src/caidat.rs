@@ -34,12 +34,74 @@ pub struct Cd {
     w_secs: usize,
     w_field: u8,
     w_focus: Option<FocusHandle>,
-    // Spotlight: sửa quicklink nhiều dòng
+    // Spotlight: sửa nhiều dòng (quicklink / snippet / lệnh / thư mục gốc tìm tệp)
     sp_open: bool,
+    sp_kind: EdKind,
     sp_raw: String,
     sp_focus: Option<FocusHandle>,
 }
 impl Global for Cd {}
+
+/// Loại ô sửa nhiều dòng trong thẻ Spotlight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum EdKind {
+    #[default]
+    Quicklinks,
+    Snippets,
+    Commands,
+    FileRoots,
+}
+
+fn ed_field(p: &mut synk_core::spotlight::prefs::UserPrefs, kind: EdKind) -> &mut String {
+    match kind {
+        EdKind::Quicklinks => &mut p.quicklinks,
+        EdKind::Snippets => &mut p.snippets,
+        EdKind::Commands => &mut p.commands,
+        EdKind::FileRoots => &mut p.file_roots,
+    }
+}
+
+fn ed_raw(p: &synk_core::spotlight::prefs::UserPrefs, kind: EdKind) -> String {
+    match kind {
+        EdKind::Quicklinks => p.quicklinks.clone(),
+        EdKind::Snippets => p.snippets.clone(),
+        EdKind::Commands => p.commands.clone(),
+        EdKind::FileRoots => p.file_roots.clone(),
+    }
+}
+
+/// Nút mở/đóng ô sửa nhiều dòng (chỉ mở một ô tại một thời điểm).
+fn editor_toggle_btn(id: &'static str, kind: EdKind, open_kind: Option<(bool, EdKind)>) -> Btn {
+    let is_open = matches!(open_kind, Some((true, k)) if k == kind);
+    Btn::new(id, if is_open { "Đóng" } else { "Sửa…" }).on_click(move |_, window, cx| {
+        let now_open = {
+            let c = cd_mut(cx);
+            if c.sp_open && c.sp_kind == kind {
+                c.sp_open = false;
+                false
+            } else {
+                let p = synk_core::spotlight::prefs::load_prefs();
+                c.sp_open = true;
+                c.sp_kind = kind;
+                c.sp_raw = ed_raw(&p, kind);
+                true
+            }
+        };
+        if !now_open {
+            crate::chinh::focus_root(window, cx);
+        }
+        crate::chinh::redraw(cx);
+        if now_open && cd(cx).sp_focus.is_some() {
+            window.on_next_frame(move |window, cx| {
+                if cd(cx).sp_open && cd(cx).sp_kind == kind {
+                    if let Some(fh) = cd(cx).sp_focus.clone() {
+                        window.focus(&fh, cx);
+                    }
+                }
+            });
+        }
+    })
+}
 
 fn cd(cx: &App) -> &Cd {
     static DEF: std::sync::OnceLock<Cd> = std::sync::OnceLock::new();
@@ -1260,7 +1322,10 @@ fn quicklink_key_action(key: &str, key_char: Option<&str>, control: bool, alt: b
 /// Thẻ "Spotlight": công cụ tìm web mặc định, quicklink tự định nghĩa, yêu thích / bí danh / mục đã ẩn.
 fn spot_card(cx: &mut App, window: &mut Window) -> Div {
     use synk_core::spotlight::bangs::{parse_quicklinks, SearchEngine};
+    use synk_core::spotlight::clip as sclip;
+    use synk_core::spotlight::files as sfiles;
     use synk_core::spotlight::prefs::{self as sprefs};
+    use synk_core::spotlight::snippets as ssnippets;
     let p = &theme(cx).css;
     let mut prefs = sprefs::load_prefs();
     // dọn mục ẩn trỏ tới app đã gỡ / hành động không còn tồn tại — chỉ dọn app khi danh sách
@@ -1279,14 +1344,20 @@ fn spot_card(cx: &mut App, window: &mut Window) -> Div {
         }
     };
     let focused = fh.is_focused(window);
-    let (sp_open, sp_raw) = {
+    let (sp_open, sp_kind, sp_raw) = {
         let c = cd(cx);
-        (c.sp_open, c.sp_raw.clone())
+        (c.sp_open, c.sp_kind, c.sp_raw.clone())
     };
+    let open_kind = sp_open.then_some((true, sp_kind));
 
     let eng_labels = ["Google", "Bing", "DuckDuckGo", "Cốc Cốc"];
     let eng_cur = SearchEngine::ALL.iter().position(|e| *e == prefs.engine).unwrap_or(0);
     let n_ql = parse_quicklinks(&prefs.quicklinks).len();
+    let n_sn = ssnippets::parse_snippets(&prefs.snippets).len();
+    let n_cmd = ssnippets::parse_commands(&prefs.commands).len();
+    let clip_count = if prefs.clip_enabled || sclip::store_file().exists() { sclip::snapshot().len() } else { 0 };
+    let (files_enabled, files_count, files_scanning, _) = sfiles::status();
+    let roots_now = sfiles::effective_roots(&prefs);
     let mut rows: Vec<AnyElement> = Vec::new();
     rows.push(row(
         cx,
@@ -1305,28 +1376,98 @@ fn spot_card(cx: &mut App, window: &mut Window) -> Div {
         format!(
             "Mỗi dòng: từkhoá = https://…%s (hoặc {{q}}) cho phần cần tìm. Dòng sai bị bỏ qua, # là chú thích. Hiện có {n_ql} quicklink."
         ),
-        Btn::new("sp-q-edit", if sp_open { "Đóng" } else { "Sửa…" }).on_click(move |_, window, cx| {
-            let open = {
-                let c = cd_mut(cx);
-                c.sp_open = !c.sp_open;
-                if c.sp_open {
-                    c.sp_raw = sprefs::load_prefs().quicklinks;
-                }
-                c.sp_open
-            };
-            if !open {
-                crate::chinh::focus_root(window, cx);
+        editor_toggle_btn("sp-q-edit", EdKind::Quicklinks, open_kind),
+    ));
+    rows.push(row(
+        cx,
+        "Đoạn ghi nhanh (snippet)",
+        format!(
+            "Mỗi dòng: từkhoá = văn bản · hỗ trợ \\n \\t \\\\ và {{date}} (dd/mm/yyyy), {{time}} (HH:MM), {{clip}}, {{arg}}/%s · # chú thích · trùng từ khoá: dòng đầu thắng. Hiện có {n_sn} đoạn. Gõ đúng từ khoá (hoặc từ khoá + đối số) trong Spotlight rồi Enter để dán."
+        ),
+        editor_toggle_btn("sp-sn-edit", EdKind::Snippets, open_kind),
+    ));
+    rows.push(row(
+        cx,
+        "Lệnh tùy chỉnh",
+        format!(
+            "Mỗi dòng: từkhoá = [cmd:|ps:]lệnh (mặc định cmd.exe /C; ps: dùng PowerShell -NoProfile -Command) · {{arg}}/%s và {{clip}} được trích dẫn an toàn · gõ từ khoá trong Spotlight rồi Enter để chạy ẩn tại thư mục người dùng. Hiện có {n_cmd} lệnh. Chỉ lệnh bạn tự viết mới chạy."
+        ),
+        editor_toggle_btn("sp-cmd-edit", EdKind::Commands, open_kind),
+    ));
+    rows.push(row(
+        cx,
+        "Lịch sử bộ nhớ tạm",
+        "Mặc định TẮT. Bật để ghi lại văn bản (≤ 200 KB), danh sách tệp (≤ 20) và ảnh xem trước (≤ 256 px) mỗi khi sao chép, kể cả lúc S.ynk chạy ẩn — lưu cục bộ trong %LOCALAPPDATA%\\S.ynk\\spot-clip.json (ảnh ở spot-clip\\), không ghi log nội dung. Bỏ qua mục bị Windows đánh dấu ẩn khỏi lịch sử. Tắt sẽ dừng theo dõi nhưng vẫn giữ dữ liệu đã lưu tới khi bấm Xoá. Trong Spotlight: gõ `cb ` để chỉ tìm lịch sử.",
+        Toggle::new("sp-clip", prefs.clip_enabled).on_toggle(|on, _, cx| {
+            let mut p = sprefs::load_prefs();
+            p.clip_enabled = on;
+            sprefs::save_prefs(&p);
+            sclip::configure(on);
+            if on {
+                sclip::maintain_previews();
             }
             crate::chinh::redraw(cx);
-            if open && cd(cx).sp_focus.is_some() {
-                window.on_next_frame(move |window, cx| {
-                    if cd(cx).sp_open {
-                        if let Some(fh) = cd(cx).sp_focus.clone() {
-                            window.focus(&fh, cx);
-                        }
-                    }
-                });
+        }),
+    ));
+    rows.push(row(
+        cx,
+        "Xoá lịch sử bộ nhớ tạm",
+        format!("Đang lưu {clip_count} mục (kể cả đã ghim). Xoá chỉ xoá lịch sử của S.ynk và ảnh xem trước, không đụng bộ nhớ tạm hiện tại của Windows."),
+        Btn::new("sp-clip-clear", "Xoá lịch sử").disabled(clip_count == 0).on_click(|_, _, cx| {
+            sclip::clear_runtime();
+            crate::chinh::redraw(cx);
+        }),
+    ));
+    rows.push(row(
+        cx,
+        "Tìm tệp theo tên",
+        "Bật (mặc định): lập chỉ mục tên tệp/thư mục trong 6 thư mục cá nhân (Desktop, Documents, Downloads, Pictures, Videos, Music) ở luồng nền, không quét cả ổ, không theo junction/symlink; bỏ qua mục ẩn, .git, node_modules, target, AppData… Gõ `f ` trong Spotlight để chỉ tìm tệp. Tắt sẽ xoá cache chỉ mục.",
+        Toggle::new("sp-files", prefs.files_enabled).on_toggle(|on, _, cx| {
+            let mut p = sprefs::load_prefs();
+            p.files_enabled = on;
+            sprefs::save_prefs(&p);
+            if on {
+                sfiles::clear_cache();
+                sfiles::rescan();
+            } else {
+                sfiles::clear_cache();
             }
+            crate::chinh::redraw(cx);
+        }),
+    ));
+    let roots_desc = if !files_enabled {
+        "Chỉ mục tệp đang tắt. Bật để dùng danh sách thư mục gốc.".to_string()
+    } else {
+        format!(
+            "{} · {} thư mục gốc đang dùng (tối đa 12; mỗi dòng hoặc `;` một thư mục; để trống = 6 thư mục cá nhân). Từ chối gốc ổ và thư mục hệ thống (Windows, Program Files, AppData…).",
+            if files_scanning { "Đang quét…".to_string() } else { format!("{files_count} mục đã lập chỉ mục") },
+            roots_now.len()
+        )
+    };
+    rows.push(row(
+        cx,
+        "Thư mục tìm tệp",
+        roots_desc,
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(editor_toggle_btn("sp-roots-edit", EdKind::FileRoots, open_kind))
+            .child(Btn::new("sp-files-rescan", "Quét lại").ghost().disabled(!files_enabled).on_click(|_, _, cx| {
+                sfiles::clear_cache();
+                sfiles::rescan();
+                crate::chinh::redraw(cx);
+            })),
+    ));
+    rows.push(row(
+        cx,
+        "Cửa sổ Spotlight gọn",
+        "Bật: cửa sổ thấp hơn (680×360 thay vì 680×520), thanh tìm kiếm và dòng kết quả thấp hơn, ẩn hàng widget; mọi tính năng và cuộn danh sách giữ nguyên (áp dụng lần mở Spotlight kế tiếp).",
+        Toggle::new("sp-compact", prefs.compact).on_toggle(|on, _, cx| {
+            let mut p = sprefs::load_prefs();
+            p.compact = on;
+            sprefs::save_prefs(&p);
+            crate::chinh::redraw(cx);
         }),
     ));
 
@@ -1339,7 +1480,27 @@ fn spot_card(cx: &mut App, window: &mut Window) -> Div {
             lines.push("…".to_string());
         }
         lines.extend(lines_all[start..].iter().map(|l| if l.is_empty() { " ".to_string() } else { l.to_string() }));
-        let n_valid = parse_quicklinks(&sp_raw).len();
+        let ed_title = match sp_kind {
+            EdKind::Quicklinks => "Quicklink — mỗi dòng: từkhoá = https://…%s (hoặc {q})",
+            EdKind::Snippets => "Đoạn ghi nhanh — mỗi dòng: từkhoá = văn bản  (\\n \\t \\\\ · {date} {time} {clip} {arg} / %s)",
+            EdKind::Commands => "Lệnh tùy chỉnh — mỗi dòng: từkhoá = [cmd:|ps:]lệnh  ({arg} / %s và {clip} được trích dẫn an toàn)",
+            EdKind::FileRoots => "Thư mục gốc tìm tệp — mỗi dòng hoặc ; một thư mục (trống = 6 thư mục cá nhân)",
+        };
+        let summary = match sp_kind {
+            EdKind::Quicklinks => format!("Nhận {} quicklink hợp lệ · dòng sai bị bỏ qua · lưu xong dùng ngay lần mở Spotlight kế tiếp.", parse_quicklinks(&sp_raw).len()),
+            EdKind::Snippets => format!(
+                "Nhận {} đoạn ghi nhanh hợp lệ · # chú thích · trùng từ khoá: dòng đầu thắng · lưu xong dùng ngay lần mở Spotlight kế tiếp.",
+                ssnippets::parse_snippets(&sp_raw).len()
+            ),
+            EdKind::Commands => format!(
+                "Nhận {} lệnh hợp lệ · # chú thích · trùng từ khoá: dòng đầu thắng · lệnh chạy ẩn, không chờ, không ghi log đầu ra.",
+                ssnippets::parse_commands(&sp_raw).len()
+            ),
+            EdKind::FileRoots => format!(
+                "Nhận {} thư mục gốc hợp lệ (tối đa 12) · từ chối gốc ổ và thư mục hệ thống · lưu xong xoá cache chỉ mục và quét lại ở nền.",
+                sfiles::normalize_root_list(&sp_raw, &sfiles::userprofile(), &sfiles::system_dirs(), false).len()
+            ),
+        };
         let editor = div()
             .id("sp-q-form")
             .track_focus(&fh)
@@ -1352,6 +1513,7 @@ fn spot_card(cx: &mut App, window: &mut Window) -> Div {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t2).child(ed_title))
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(move |e, window, cx| {
                 cx.stop_propagation();
@@ -1433,12 +1595,7 @@ fn spot_card(cx: &mut App, window: &mut Window) -> Div {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(p.t3)
-                            .child(format!("Nhận {n_valid} quicklink hợp lệ · dòng sai bị bỏ qua · lưu xong dùng ngay lần mở Spotlight kế tiếp.")),
-                    )
+                    .child(div().text_size(px(9.5)).text_color(p.t3).child(summary))
                     .child(
                         div()
                             .flex()
@@ -1451,9 +1608,17 @@ fn spot_card(cx: &mut App, window: &mut Window) -> Div {
                             }))
                             .child(Btn::new("sp-q-save", "Lưu").pri().on_click(|_, window, cx| {
                                 let raw = cd(cx).sp_raw.clone();
+                                let kind = cd(cx).sp_kind;
                                 let mut p = sprefs::load_prefs();
-                                p.quicklinks = raw;
+                                *ed_field(&mut p, kind) = raw;
+                                let files_on = p.files_enabled;
                                 sprefs::save_prefs(&p);
+                                if kind == EdKind::FileRoots {
+                                    sfiles::clear_cache();
+                                    if files_on {
+                                        sfiles::rescan();
+                                    }
+                                }
                                 cd_mut(cx).sp_open = false;
                                 crate::chinh::focus_root(window, cx);
                                 crate::chinh::redraw(cx);

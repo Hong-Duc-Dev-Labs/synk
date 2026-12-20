@@ -9,9 +9,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
+use synk_core::spotlight::clip as spot_clip;
+use synk_core::spotlight::confirm;
+use synk_core::spotlight::files as spot_files;
 use synk_core::spotlight::icons as spot_icons;
+use synk_core::spotlight::layout::{self, SnapZone};
 use synk_core::spotlight::prefs::{self as spot_prefs, UserPrefs};
+use synk_core::spotlight::snippets as spot_snippets;
+use synk_core::spotlight::sysact as spot_sysact;
+use synk_core::spotlight::uninstall::{self as spot_uninstall, UninstallOutcome};
 use synk_core::spotlight::widgets::{self as wcore, SpotWidgetsCfg, WidgetData};
+use synk_core::spotlight::window as spot_window;
 use synk_core::spotlight::{self as core, Hit, HitKind, RowAction};
 use synk_ui::icons::{icon, lin};
 use synk_ui::theme::{theme, FONT_MONO, FONT_UI};
@@ -19,7 +27,6 @@ use synk_ui::theme::{theme, FONT_MONO, FONT_UI};
 use crate::sys::{self, log};
 
 const W: f32 = 680.;
-const H: f32 = 520.;
 const R: f32 = 18.;
 /// Ân hạn ngay sau khi mở: Windows hay báo mất focus giả 1 nhịp.
 const GRACE: Duration = Duration::from_millis(180);
@@ -30,13 +37,34 @@ const ICON_MEM_MAX: usize = 128;
 pub struct Spot {
     win: Option<WindowHandle<SpotWin>>,
     opening: bool,
+    /// HWND cửa sổ đang focus trước khi Spotlight mở (đích để dán / xếp cửa sổ)
+    prev_hwnd: Option<isize>,
 }
 
 impl Global for Spot {}
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Ghi nhớ góc trên-trái cửa sổ (px logic, đúng dạng `WindowBounds` để mở lại không trôi):
+/// dùng `window_bounds()` của GPUI (bù viền cửa sổ từ `GetWindowPlacement`), không dùng
+/// `bounds().origin` hay `GetWindowRect` vì lệch khung bóng DWM sau mỗi lần mở/đóng.
+fn remember_window_pos(window: &Window) {
+    let o = window.window_bounds().get_bounds().origin;
+    spot_window::save_pos(spot_window::Pos { x: f32::from(o.x), y: f32::from(o.y) });
+}
+
 /// Quét sẵn danh sách ứng dụng + tiến trình ở luồng nền lúc khởi động (widget Spotlight mở là có số).
+/// Nếu lịch sử bộ nhớ tạm đang bật thì bật luồng theo dõi clipboard; nạp/ quét chỉ mục tệp ở nền.
 pub fn warm() {
     core::warm_apps();
+    let prefs = spot_prefs::load_prefs();
+    if prefs.clip_enabled || spot_clip::preview_dir().exists() {
+        spot_clip::maintain_previews();
+    }
+    spot_clip::configure(prefs.clip_enabled);
+    spot_files::refresh_if_stale();
     std::thread::spawn(|| {
         let _ = synk_core::procs::snapshot();
     });
@@ -62,31 +90,55 @@ pub fn open(cx: &mut App) {
     if is_open(cx) {
         return;
     }
+    // nhớ cửa sổ đang focus TRƯỚC khi Spotlight chiếm focus (để dán / xếp sau khi đóng)
+    let prev = sys::foreground_hwnd();
+    cx.default_global::<Spot>().prev_hwnd = prev;
+    let prefs = spot_prefs::load_prefs();
+    let (w, h) = spot_window::window_size(prefs.compact);
     let mon = sys::monitor_at(None);
-    let (display_id, origin) = match &mon {
-        Some(m) => {
+    let mons = sys::monitors();
+    let works: Vec<spot_window::WorkArea> = mons
+        .iter()
+        .map(|m| {
             let s = m.scale;
-            let (wl, wr, wt, wb) = (m.work.left as f32 / s, m.work.right as f32 / s, m.work.top as f32 / s, m.work.bottom as f32 / s);
-            let x = ((wl + wr) / 2. - W / 2.).clamp(wl + 8., (wr - W - 8.).max(wl + 8.));
-            let y = (wt + (wb - wt) * 0.16).clamp(wt + 24., (wb - H - 8.).max(wt + 24.));
-            let did = cx
-                .displays()
-                .into_iter()
-                .find(|d| {
-                    let o = d.bounds().origin;
-                    (f32::from(o.x) - m.full.left as f32 / s).abs() < 2. && (f32::from(o.y) - m.full.top as f32 / s).abs() < 2.
-                })
-                .map(|d| d.id());
-            (did, point(px(x), px(y)))
-        }
-        None => (None, point(px(100.), px(100.))),
+            spot_window::WorkArea { left: m.work.left as f32 / s, top: m.work.top as f32 / s, right: m.work.right as f32 / s, bottom: m.work.bottom as f32 / s }
+        })
+        .collect();
+    let cursor_wa = mon.as_ref().map(|m| {
+        let s = m.scale;
+        spot_window::WorkArea { left: m.work.left as f32 / s, top: m.work.top as f32 / s, right: m.work.right as f32 / s, bottom: m.work.bottom as f32 / s }
+    });
+    let display_id_for = |cx: &App, m: &sys::Mon| -> Option<gpui_kit::DisplayId> {
+        let s = m.scale;
+        cx.displays()
+            .into_iter()
+            .find(|d| {
+                let o = d.bounds().origin;
+                (f32::from(o.x) - m.full.left as f32 / s).abs() < 2. && (f32::from(o.y) - m.full.top as f32 / s).abs() < 2.
+            })
+            .map(|d| d.id())
     };
+    let (pos, display_id) = match spot_window::restore_position(spot_window::load_pos(), w, h, &works) {
+        Some(p) => {
+            // màn hình chứa tâm cửa sổ đã khôi phục
+            let cx_c = p.x + w / 2.;
+            let cy_c = p.y + h / 2.;
+            let idx = works.iter().position(|wa| cx_c >= wa.left && cx_c <= wa.right && cy_c >= wa.top && cy_c <= wa.bottom).unwrap_or(0);
+            let did = mons.get(idx).and_then(|m| display_id_for(cx, m));
+            (p, did)
+        }
+        None => match (&mon, cursor_wa) {
+            (Some(m), Some(wa)) => (spot_window::center_top(wa, w, h), display_id_for(cx, m)),
+            _ => (spot_window::Pos { x: 100., y: 100. }, None),
+        },
+    };
+    let origin = point(px(pos.x), px(pos.y));
     let opts = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size: size(px(W), px(H)) })),
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size: size(px(w), px(h)) })),
         titlebar: None,
         kind: WindowKind::PopUp,
         window_background: WindowBackgroundAppearance::Transparent,
-        is_movable: false,
+        is_movable: true,
         is_resizable: false,
         is_minimizable: false,
         focus: true,
@@ -123,34 +175,129 @@ pub fn open(cx: &mut App) {
 
 pub fn close(cx: &mut App, why: &str) {
     let Some(h) = cx.try_global::<Spot>().and_then(|s| s.win) else { return };
-    let _ = h.update(cx, |_, window, _| window.remove_window());
+    let _ = h.update(cx, |_, window, _| {
+        remember_window_pos(window);
+        window.remove_window();
+    });
     after_close(cx, why);
 }
 
 fn after_close(cx: &mut App, why: &str) {
     cx.default_global::<Spot>().win = None;
+    cx.default_global::<Spot>().prev_hwnd = None;
     wcore::set_active(false);
     log(format!("spotlight: dong ({why})"));
 }
 
-/// Thực thi kết quả đã chọn. Máy tính → chép kết quả; app/URL/tệp → mở bằng Windows; hành động → gọi S.ynk.
-fn execute(cx: &mut App, kind: HitKind, payload: String) {
+/// Dán văn bản vào cửa sổ đích (nếu còn hợp lệ): đưa cửa sổ lên trước, đặt clipboard, gửi Ctrl+V.
+/// Không có đích hợp lệ → chỉ chép vào clipboard.
+fn paste_text_to_target(target: Option<isize>, text: String) {
+    let valid = target.filter(|t| sys::valid_target(*t));
+    if let Some(t) = valid {
+        sys::show_front_raw(t);
+        std::thread::sleep(Duration::from_millis(70));
+        if let Err(e) = synk_core::capture::set_text(&text) {
+            log(format!("spotlight: dat clipboard loi: {e}"));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(70));
+        sys::send_ctrl_v();
+    } else if let Err(e) = synk_core::capture::set_text(&text) {
+        log(format!("spotlight: chep loi: {e}"));
+    }
+}
+
+/// Dán một mục lịch sử bộ nhớ tạm (văn bản / tệp / ảnh) vào cửa sổ đích; không có đích → chỉ đặt clipboard.
+fn paste_clip_entry_to_target(target: Option<isize>, entry: spot_clip::ClipEntry) {
+    let valid = target.filter(|t| sys::valid_target(*t));
+    if let Some(t) = valid {
+        sys::show_front_raw(t);
+        std::thread::sleep(Duration::from_millis(70));
+        if let Err(e) = spot_clip::write_entry_to_clipboard(&entry) {
+            log(format!("spotlight: dat clipboard loi: {e}"));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(70));
+        sys::send_ctrl_v();
+    } else if let Err(e) = spot_clip::write_entry_to_clipboard(&entry) {
+        log(format!("spotlight: dat clipboard loi: {e}"));
+    }
+}
+
+/// Thực thi kết quả đã chọn. Máy tính → chép kết quả; app/URL/tệp → mở bằng Windows; hành động → gọi S.ynk;
+/// bộ nhớ tạm / thao tác nhanh / snippet / emoji → dán vào cửa sổ trước đó; lệnh → chạy ẩn ở nền.
+fn execute(cx: &mut App, kind: HitKind, payload: String, prev: Option<isize>) {
     match kind {
         HitKind::Calc => {
             let _ = synk_core::capture::set_text(&payload);
             log(format!("spotlight: da chep ket qua {payload}"));
         }
-        HitKind::Action => run_action(cx, &payload),
-        HitKind::App | HitKind::Url | HitKind::Path | HitKind::Web => {
+        HitKind::Action => run_action(cx, &payload, prev),
+        HitKind::App | HitKind::Url | HitKind::Path | HitKind::Web | HitKind::File => {
             if let Err(e) = core::shell_open(&payload) {
                 log(format!("spotlight: mo loi: {e}"));
                 sys::tell_user(&e);
             }
         }
+        HitKind::Clip => {
+            let entry = spot_clip::snapshot().find(&payload).cloned();
+            match entry {
+                Some(e) => {
+                    std::thread::spawn(move || paste_clip_entry_to_target(prev, e));
+                }
+                None => {
+                    sys::tell_user("Mục lịch sử bộ nhớ tạm không còn tồn tại.");
+                }
+            }
+        }
+        HitKind::Quick | HitKind::Snippet | HitKind::Emoji => {
+            std::thread::spawn(move || paste_text_to_target(prev, payload));
+        }
+        HitKind::Command => {
+            match spot_snippets::decode_command_payload(&payload) {
+                Some((shell, expanded)) => {
+                    std::thread::spawn(move || {
+                        if let Err(e) = spot_snippets::run_expanded(shell, &expanded) {
+                            log(format!("spotlight: lenh loi: {e}"));
+                            sys::tell_user(&e);
+                        }
+                    });
+                }
+                None => log("spotlight: payload lenh khong hop le"),
+            }
+        }
     }
 }
 
-fn run_action(cx: &mut App, id: &str) {
+fn run_action(cx: &mut App, id: &str, prev: Option<isize>) {
+    if spot_sysact::supports(id) {
+        // không gọi Win32 hệ thống (khoá/ngủ/dọn thùng rác/…) trên luồng UI
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            if let Err(e) = spot_sysact::run(&id) {
+                log(format!("spotlight: hanh dong he thong {id} loi: {e}"));
+                sys::tell_user(&e);
+            }
+        });
+        return;
+    }
+    if let Some(zone) = SnapZone::from_id(id) {
+        let target = prev.filter(|t| sys::valid_target(*t));
+        match target {
+            Some(t) => {
+                if let Err(e) = layout::snap_window(t, zone) {
+                    log(format!("spotlight: xep cua so {id} loi: {e}"));
+                    sys::tell_user(&e);
+                }
+            }
+            None => {
+                let msg = "Không có cửa sổ để xếp — hãy bấm vào cửa sổ cần xếp trước khi mở Spotlight.";
+                log(format!("spotlight: {id}: {msg}"));
+                sys::tell_user(msg);
+            }
+        }
+        return;
+    }
     match id {
         "cap-region" => crate::chupvung::start(cx, 0, 0),
         "cap-full" => crate::chup::shoot_full(cx, 0),
@@ -206,6 +353,10 @@ struct MenuState {
     sel: usize,
     alias_edit: bool,
     alias_buf: String,
+    /// xác nhận gỡ cài đặt trong menu (Enter lần nữa mới chạy; Esc / phím khác đóng)
+    confirm: Option<confirm::ConfirmState>,
+    /// tên app để hiện trong lời nhắc xác nhận gỡ
+    app_title: String,
 }
 
 /// Tooltip nhỏ kiểu tối (giống lớp phủ chụp).
@@ -261,7 +412,14 @@ struct SpotWin {
     icons: HashMap<String, Arc<RenderImage>>,
     icon_pending: HashSet<String>,
     icon_miss: HashSet<String>,
+    /// ảnh xem trước nhỏ của mục lịch sử bộ nhớ tạm (theo id mục, tối đa vài chục ảnh)
+    clip_thumbs: HashMap<String, Arc<RenderImage>>,
+    clip_thumb_pending: HashSet<String>,
     menu: Option<MenuState>,
+    /// xác nhận trong dòng cho hành động phá huỷ (đăng xuất / khởi động lại / tắt máy)
+    confirm: Option<confirm::ConfirmState>,
+    /// chế độ cửa sổ gọn (680×360, dòng thấp hơn, ẩn hàng widget)
+    compact: bool,
     wcfg: SpotWidgetsCfg,
     wdata: WidgetData,
     /// yêu cầu thu thập widget ngay (vừa xoá hết truy vấn), gộp vào tick để không thu thập chồng nhau
@@ -277,11 +435,13 @@ impl SpotWin {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         core::refresh_apps_if_stale();
+        spot_files::refresh_if_stale();
         let apps = core::apps();
         let raw = std::env::var("SYNK_SPOT_Q").unwrap_or_default();
         let telex = core::telex_enabled();
         let query = if telex { synk_core::telex::typed_from_raw(&raw) } else { raw.clone() };
         let prefs = spot_prefs::load_prefs();
+        let compact = prefs.compact;
         let wcfg = SpotWidgetsCfg::load();
         wcore::set_active(true);
         let wdata = if raw.is_empty() && WidgetData::any_enabled(&wcfg) { wcore::collect_fast(&wcfg) } else { WidgetData::default() };
@@ -299,7 +459,11 @@ impl SpotWin {
             icons: HashMap::new(),
             icon_pending: HashSet::new(),
             icon_miss: HashSet::new(),
+            clip_thumbs: HashMap::new(),
+            clip_thumb_pending: HashSet::new(),
             menu: None,
+            confirm: None,
+            compact,
             wcfg,
             wdata,
             pending_widgets: false,
@@ -316,6 +480,20 @@ impl SpotWin {
                 let (cfg, wait_ms) = this
                     .update(cx, |t, cx| {
                         core::refresh_apps_if_stale();
+                        // hết hạn xác nhận trong dòng / trong menu gỡ cài đặt thì tự huỷ
+                        let now = now_ms();
+                        let mut expired = false;
+                        if t.confirm.as_ref().is_some_and(|c| !c.alive(now)) {
+                            t.confirm = None;
+                            expired = true;
+                        }
+                        if t.menu.as_ref().and_then(|m| m.confirm.as_ref()).is_some_and(|c| !c.alive(now)) {
+                            t.menu = None;
+                            expired = true;
+                        }
+                        if expired {
+                            cx.notify();
+                        }
                         // danh sách app nền quét xong thì cập nhật ngay và vẽ lại, giữ lựa chọn theo payload
                         let fresh = core::apps();
                         if !Arc::ptr_eq(&t.apps, &fresh) {
@@ -368,6 +546,7 @@ impl SpotWin {
                 }
                 return;
             }
+            remember_window_pos(window);
             window.remove_window();
             after_close(cx, "mat focus");
         });
@@ -375,11 +554,30 @@ impl SpotWin {
         this
     }
 
-    fn fill_hits(&mut self, keep_selection: bool) {
+    fn fill_hits(&mut self, keep_selection: bool, cx: &mut Context<Self>) {
+        self.confirm = None;
         let prev = if keep_selection { self.hits.get(self.selected).map(|h| (h.kind, h.payload.clone())) } else { None };
         let path = core::path_hit(&self.raw);
         let now = spot_prefs::now_secs();
-        self.hits = core::search_with_prefs(&self.raw, &self.query, &self.apps, path, &self.prefs, now);
+        // chỉ đọc clipboard khi truy vấn thật sự cần (thao tác nhanh từ khoá đơn / snippet, lệnh dùng {clip})
+        let clip_text: Option<String> = if core::query_needs_clipboard(&self.raw, &self.prefs) {
+            cx.read_from_clipboard().and_then(|it| it.text())
+        } else {
+            None
+        };
+        let clip_store = if self.prefs.clip_enabled { Some(spot_clip::snapshot()) } else { None };
+        let files_snap = if self.prefs.files_enabled { Some(spot_files::snapshot()) } else { None };
+        self.hits = core::search_full(
+            &self.raw,
+            &self.query,
+            &self.apps,
+            path,
+            &self.prefs,
+            clip_store.as_deref(),
+            files_snap.as_deref().map(|a| a.as_slice()),
+            clip_text.as_deref(),
+            now,
+        );
         self.selected = prev.and_then(|(k, p)| self.hits.iter().position(|h| h.kind == k && h.payload == p)).unwrap_or(0);
         // menu gắn với một dòng cụ thể — dòng biến mất/đổi thì đóng menu
         if let Some(m) = &self.menu {
@@ -393,7 +591,7 @@ impl SpotWin {
         }
     }
 
-    /// Xếp hàng trích icon app thật ở luồng nền cho các kết quả đang hiện (không chặn UI).
+    /// Xếp hàng trích icon app thật + ảnh xem trước lịch sử bộ nhớ tạm ở luồng nền (không chặn UI).
     fn request_icons(&mut self, cx: &mut Context<Self>) {
         let mut req: Vec<(String, String)> = Vec::new();
         for h in &self.hits {
@@ -430,20 +628,56 @@ impl SpotWin {
             })
             .detach();
         }
+        // ảnh xem trước cho mục bộ nhớ tạm dạng ảnh
+        let image_hits: Vec<String> = self.hits.iter().filter(|h| h.kind == HitKind::Clip && h.icon == "clip-image").map(|h| h.payload.clone()).collect();
+        if image_hits.is_empty() {
+            return;
+        }
+        let store = spot_clip::snapshot();
+        let mut treq: Vec<(String, String)> = Vec::new();
+        for id in image_hits {
+            if self.clip_thumbs.contains_key(&id) || self.clip_thumb_pending.contains(&id) {
+                continue;
+            }
+            let Some(entry) = store.find(&id) else { continue };
+            if !spot_clip::is_safe_preview_name(&entry.image) {
+                continue;
+            }
+            self.clip_thumb_pending.insert(id.clone());
+            treq.push((id, spot_clip::preview_dir().join(&entry.image).display().to_string()));
+        }
+        for (id, path) in treq {
+            cx.spawn(async move |this, cx| {
+                let bytes = cx.background_spawn(async move { std::fs::read(path).ok() }).await;
+                let _ = this.update(cx, |t, cx| {
+                    t.clip_thumb_pending.remove(&id);
+                    if let Some(img) = bytes.as_deref().and_then(decode_icon_png) {
+                        if t.clip_thumbs.len() >= 32 {
+                            if let Some(old) = t.clip_thumbs.keys().next().cloned() {
+                                t.clip_thumbs.remove(&old);
+                            }
+                        }
+                        t.clip_thumbs.insert(id, img);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn recompute(&mut self, cx: &mut Context<Self>) {
-        // đọc lại ảnh chụp mới nhất (rẻ: chỉ clone Arc) để thấy kết quả quét nền AppsFolder
+        // đọc lại ảnh chụp mới nhất (rẻ: chỉ clone Arc) để thấy kết quả quét nền AppsFolder + chỉ mục tệp
         let fresh = core::apps();
         if !Arc::ptr_eq(&self.apps, &fresh) {
             self.apps = fresh;
         }
-        self.fill_hits(false);
+        self.fill_hits(false, cx);
         self.request_icons(cx);
     }
 
     fn reload_apps_keep_selection(&mut self, cx: &mut Context<Self>) {
-        self.fill_hits(true);
+        self.fill_hits(true, cx);
         self.request_icons(cx);
     }
 
@@ -451,6 +685,7 @@ impl SpotWin {
         self.raw.clear();
         self.query.clear();
         self.menu = None;
+        self.confirm = None;
         self.pending_widgets = true;
         self.recompute(cx);
         self.scroll.scroll_to_item(0);
@@ -462,6 +697,7 @@ impl SpotWin {
         if n == 0 {
             return;
         }
+        self.confirm = None;
         self.selected = ((self.selected as isize + delta).rem_euclid(n as isize)) as usize;
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
@@ -474,26 +710,56 @@ impl SpotWin {
         }
     }
 
-    fn run_hit(hit: Hit, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_hit(&mut self, hit: Hit, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = cx.try_global::<Spot>().and_then(|s| s.prev_hwnd);
+        remember_window_pos(window);
+        self.menu = None;
+        self.confirm = None;
         window.remove_window();
         after_close(cx, "chon");
-        // hoãn 1 nhịp để cửa sổ ẩn hẳn rồi mới mở app / chụp / hiện cửa sổ chính
+        // hoãn 1 nhịp để cửa sổ ẩn hẳn rồi mới mở app / chụp / dán / hiện cửa sổ chính
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_millis(40)).await;
-            cx.update(|cx| execute(cx, hit.kind, hit.payload));
+            cx.update(|cx| execute(cx, hit.kind, hit.payload, prev));
         })
         .detach();
     }
 
     fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hit) = self.hits.get(self.selected).cloned() else { return };
+        self.activate_hit(hit, window, cx);
+    }
+
+    /// Kích hoạt một kết quả (Enter / menu / phím tắt yêu thích). Hành động phá huỷ luôn phải
+    /// qua xác nhận: lần kích hoạt đầu chỉ bật trạng thái chờ, lần nữa trong thời hạn mới chạy.
+    fn activate_hit(&mut self, hit: Hit, window: &mut Window, cx: &mut Context<Self>) {
+        if hit.kind == HitKind::Action {
+            if let Some(a) = core::ACTIONS.iter().find(|a| a.id == hit.payload) {
+                if a.destructive || confirm::needs_action_confirm(a.id) {
+                    let key = spot_prefs::entry_key(hit.kind, &hit.payload);
+                    let now = now_ms();
+                    if self.confirm.as_ref().is_some_and(|c| c.for_key(&key) && c.alive(now)) {
+                        self.confirm = None;
+                    } else {
+                        let prompt = confirm::action_confirm_prompt(a.title);
+                        self.confirm = Some(confirm::ConfirmState::start(&key, &prompt, now, confirm::ACTION_CONFIRM_MS));
+                        self.menu = None;
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
         self.menu = None;
+        self.confirm = None;
         self.record_use(&hit);
-        Self::run_hit(hit, window, cx);
+        self.run_hit(hit, window, cx);
     }
 
     fn close_with(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut App) + 'static) {
         self.menu = None;
+        self.confirm = None;
+        remember_window_pos(window);
         window.remove_window();
         after_close(cx, "chon");
         cx.spawn(async move |_, cx| {
@@ -507,13 +773,15 @@ impl SpotWin {
         let Some(hit) = self.hits.get(idx).cloned() else { return };
         let key = spot_prefs::entry_key(hit.kind, &hit.payload);
         let has_alias = self.prefs.alias_for_key(&key).is_some();
-        let favorite = self.prefs.is_favorite_key(&key);
+        let favorite = if hit.kind == HitKind::Clip { spot_clip::snapshot().find(&hit.payload).is_some_and(|e| e.pinned) } else { self.prefs.is_favorite_key(&key) };
         let items = core::menu::menu_items(hit.kind, &hit.payload, favorite, has_alias);
         if items.is_empty() {
             return;
         }
+        let app_title = hit.title.clone();
         self.selected = idx;
-        self.menu = Some(MenuState { hit_key: key, items, sel: 0, alias_edit: false, alias_buf: String::new() });
+        self.confirm = None;
+        self.menu = Some(MenuState { hit_key: key, items, sel: 0, alias_edit: false, alias_buf: String::new(), confirm: None, app_title });
         self.scroll.scroll_to_item(idx);
         cx.notify();
     }
@@ -535,7 +803,7 @@ impl SpotWin {
         self.prefs.set_alias_key(&key, &buf);
         spot_prefs::save_prefs(&self.prefs);
         self.menu = None;
-        self.fill_hits(true);
+        self.fill_hits(true, cx);
         self.request_icons(cx);
         cx.notify();
     }
@@ -544,10 +812,9 @@ impl SpotWin {
         let Some(hit) = self.hits.get(self.selected).cloned() else { return };
         let key = spot_prefs::entry_key(hit.kind, &hit.payload);
         match action {
-            RowAction::Open => {
+            RowAction::Open | RowAction::Paste => {
                 self.menu = None;
-                self.record_use(&hit);
-                Self::run_hit(hit, window, cx);
+                self.activate_hit(hit, window, cx);
             }
             RowAction::Reveal => {
                 let payload = hit.payload.clone();
@@ -570,10 +837,26 @@ impl SpotWin {
                 let text = hit.payload.clone();
                 self.copy_and_close(text, window, cx);
             }
-            RowAction::CopyResult => {
-                let text = hit.payload.clone();
-                self.copy_and_close(text, window, cx);
-            }
+            RowAction::CopyResult => match hit.kind {
+                HitKind::Clip => {
+                    let id = hit.payload.clone();
+                    self.close_with(window, cx, move |_| {
+                        if let Some(e) = spot_clip::snapshot().find(&id).cloned() {
+                            if let Err(err) = spot_clip::write_entry_to_clipboard(&e) {
+                                log(format!("spotlight: chep lai clip loi: {err}"));
+                            }
+                        }
+                    });
+                }
+                HitKind::Command => {
+                    let text = spot_snippets::decode_command_payload(&hit.payload).map(|(_, c)| c).unwrap_or_else(|| hit.payload.clone());
+                    self.copy_and_close(text, window, cx);
+                }
+                _ => {
+                    let text = hit.payload.clone();
+                    self.copy_and_close(text, window, cx);
+                }
+            },
             RowAction::RunAsAdmin => {
                 let payload = hit.payload.clone();
                 self.close_with(window, cx, move |_| {
@@ -588,7 +871,7 @@ impl SpotWin {
                 let _ = on;
                 spot_prefs::save_prefs(&self.prefs);
                 self.menu = None;
-                self.fill_hits(true);
+                self.fill_hits(true, cx);
                 self.request_icons(cx);
                 cx.notify();
             }
@@ -596,7 +879,7 @@ impl SpotWin {
                 self.prefs.hide_key(&key);
                 spot_prefs::save_prefs(&self.prefs);
                 self.menu = None;
-                self.fill_hits(false);
+                self.fill_hits(false, cx);
                 self.request_icons(cx);
                 cx.notify();
             }
@@ -611,11 +894,62 @@ impl SpotWin {
                 self.prefs.clear_alias_key(&key);
                 spot_prefs::save_prefs(&self.prefs);
                 self.menu = None;
-                self.fill_hits(true);
+                self.fill_hits(true, cx);
                 self.request_icons(cx);
                 cx.notify();
             }
+            RowAction::ClipPin | RowAction::ClipUnpin => {
+                let id = hit.payload.clone();
+                let _ = spot_clip::toggle_pin_runtime(&id);
+                self.menu = None;
+                self.fill_hits(true, cx);
+                self.request_icons(cx);
+                cx.notify();
+            }
+            RowAction::ClipDelete => {
+                let id = hit.payload.clone();
+                let _ = spot_clip::remove_runtime(&id);
+                self.menu = None;
+                self.fill_hits(false, cx);
+                self.request_icons(cx);
+                cx.notify();
+            }
+            RowAction::Uninstall => {
+                // bật xác nhận trong menu; Enter lần nữa mới gỡ, Esc / phím khác đóng
+                let prompt = confirm::uninstall_confirm_prompt(&hit.title);
+                let ckey = format!("uninstall:{}", hit.payload);
+                if let Some(m) = self.menu.as_mut() {
+                    m.confirm = Some(confirm::ConfirmState::start(&ckey, &prompt, now_ms(), confirm::UNINSTALL_CONFIRM_MS));
+                    m.app_title = hit.title.clone();
+                }
+                cx.notify();
+            }
         }
+    }
+
+    fn run_uninstall(&mut self, app_name: String, payload: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.confirm = None;
+        remember_window_pos(window);
+        window.remove_window();
+        after_close(cx, "go cai dat");
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(40)).await;
+            cx.update(|_| {
+                std::thread::spawn(move || match spot_uninstall::uninstall_app(&app_name, &payload) {
+                    Ok(UninstallOutcome::Launched(name)) => log(format!("spotlight: da mo trinh go cai dat cho {name}")),
+                    Ok(UninstallOutcome::OpenedSettings) => {
+                        log(format!("spotlight: khong tim thay go cai dat cho {app_name} → mo Cai dat Ung dung"));
+                        sys::tell_user("Không tìm thấy trình gỡ cài đặt cho ứng dụng này.\n\nĐã mở Cài đặt › Ứng dụng — hãy gỡ tại đó.");
+                    }
+                    Err(e) => {
+                        log(format!("spotlight: go cai dat loi: {e}"));
+                        sys::tell_user(&e);
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     fn copy_and_close(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -636,6 +970,34 @@ impl SpotWin {
         let k = &e.keystroke;
         let ctrl = k.modifiers.control || k.modifiers.platform;
         let alt = k.modifiers.alt;
+
+        // 0. xác nhận gỡ cài đặt trong menu: Enter lần nữa (còn hạn) mới gỡ; Esc / phím khác đóng menu
+        if self.menu.as_ref().is_some_and(|m| m.confirm.is_some()) {
+            match k.key.as_str() {
+                "enter" => {
+                    let now = now_ms();
+                    let alive = self.menu.as_ref().and_then(|m| m.confirm.as_ref()).is_some_and(|c| c.alive(now));
+                    if alive {
+                        let title = self.menu.as_ref().map(|m| m.app_title.clone()).unwrap_or_default();
+                        let payload = self.hits.get(self.selected).map(|h| h.payload.clone()).unwrap_or_default();
+                        if !payload.is_empty() {
+                            self.run_uninstall(title, payload, window, cx);
+                        } else {
+                            self.menu = None;
+                            cx.notify();
+                        }
+                    } else {
+                        self.menu = None;
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    self.menu = None;
+                    cx.notify();
+                }
+            }
+            return;
+        }
 
         // 1. đang nhập bí danh: nhận chữ, Enter lưu, Esc huỷ (đóng menu)
         if self.menu.as_ref().is_some_and(|m| m.alias_edit) {
@@ -727,8 +1089,7 @@ impl SpotWin {
         if ctrl && !alt && k.key.len() <= 1 {
             if let Some(ch) = k.key.chars().next().filter(|c| c.is_ascii_digit()) {
                 if let Some(hit) = self.favorite_by_digit(ch) {
-                    self.record_use(&hit);
-                    Self::run_hit(hit, window, cx);
+                    self.activate_hit(hit, window, cx);
                     return;
                 }
             }
@@ -736,10 +1097,17 @@ impl SpotWin {
 
         match k.key.as_str() {
             "escape" => {
+                // Đang chờ xác nhận hành động phá huỷ → Esc chỉ huỷ xác nhận, giữ nguyên truy vấn.
+                if self.confirm.is_some() {
+                    self.confirm = None;
+                    cx.notify();
+                    return;
+                }
                 // Truy vấn còn chữ → xoá về trạng thái gốc; đã trống mới đóng cửa sổ.
                 if !self.raw.is_empty() {
                     self.clear_query(cx);
                 } else {
+                    remember_window_pos(window);
                     window.remove_window();
                     after_close(cx, "esc");
                 }
@@ -816,15 +1184,33 @@ impl Render for SpotWin {
         let clear = synk_ui::theme::alpha(p.s3, 0.);
         let me = cx.entity();
 
-        // ---------------- thanh tìm kiếm
+        // ---------------- thanh tìm kiếm (có dải kéo cửa sổ bên trái)
         let empty = self.raw.is_empty();
+        let compact = self.compact;
         let search = div()
             .flex_none()
-            .h(px(58.))
-            .px(px(16.))
+            .h(px(if compact { 46. } else { 58. }))
+            .pl(px(8.))
+            .pr(px(if compact { 12. } else { 16. }))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(if compact { 8. } else { 10. }))
+            .child(
+                div()
+                    .id("spot-drag")
+                    .flex_none()
+                    .w(px(20.))
+                    .h(px(if compact { 34. } else { 42. }))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.s2))
+                    .tooltip(tip("Kéo để di chuyển cửa sổ"))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(lin("drag", 13., p.t3)),
+            )
             .child(icon("cb-search", 17., p.t2))
             .child(
                 div()
@@ -882,10 +1268,14 @@ impl Render for SpotWin {
         }
         let mut prev_section: Option<String> = None;
         for (i, hit) in self.hits.iter().enumerate() {
-            let section = if empty && hit.favorite { "Yêu thích".to_string() } else { hit.kind.label().to_string() };
+            let section = if empty && hit.favorite && hit.kind != HitKind::Clip { "Yêu thích".to_string() } else { hit.kind.label().to_string() };
             let first_of_kind = prev_section.as_deref() != Some(section.as_str());
             prev_section = Some(section.clone());
             let selected = i == self.selected;
+            // hành động phá huỷ đang chờ Enter lần nữa: chính dòng đang chọn hiện lời nhắc xác nhận
+            let confirming = self.confirm.as_ref().is_some_and(|c| c.key == spot_prefs::entry_key(hit.kind, &hit.payload) && c.alive(now_ms()));
+            let row_subtitle = if confirming { self.confirm.as_ref().map(|c| c.prompt.clone()).unwrap_or_default() } else { hit.subtitle.clone() };
+            let row_sub_color = if confirming { p.bad } else { p.t3 };
             let mut item = div().flex().flex_col().flex_none();
             if first_of_kind {
                 item = item.child(
@@ -914,6 +1304,23 @@ impl Render for SpotWin {
                         div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c).child(initials(&hit.title)).into_any_element()
                     }
                 }
+                HitKind::Clip => match hit.icon.as_str() {
+                    "clip-color" => {
+                        let c = spot_clip::detect_color_hex(&hit.title).map(|[r, g, b]| rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32)).unwrap_or(p.s2);
+                        div().size(px(16.)).rounded(px(4.)).bg(c).border_1().border_color(p.line2).into_any_element()
+                    }
+                    "clip-files" => lin("folder", 16., fg).into_any_element(),
+                    "clip-image" => match self.clip_thumbs.get(&hit.payload) {
+                        Some(im) => img(im.clone()).w(px(24.)).h(px(22.)).object_fit(ObjectFit::Contain).into_any_element(),
+                        None => lin("image", 16., fg).into_any_element(),
+                    },
+                    _ => lin("stack", 16., fg).into_any_element(),
+                },
+                HitKind::File => lin(if hit.icon == "folder" { "folder" } else { "log" }, 16., fg).into_any_element(),
+                HitKind::Quick => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ok).child("⚡").into_any_element(),
+                HitKind::Snippet => div().font_family(FONT_MONO).text_size(px(15.)).text_color(fg).child("≡").into_any_element(),
+                HitKind::Command => div().font_family(FONT_MONO).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ok).child(">_").into_any_element(),
+                HitKind::Emoji => div().text_size(px(22.)).line_height(px(24.)).child(hit.payload.clone()).into_any_element(),
                 _ => {
                     if hit.icon.starts_with("cb-") {
                         icon(&hit.icon, 16., fg).into_any_element()
@@ -998,12 +1405,12 @@ impl Render for SpotWin {
             }
             let row = div()
                 .id(SharedString::from(format!("spot-row-{i}")))
-                .h(px(48.))
+                .h(px(if compact { 38. } else { 48. }))
                 .px(px(10.))
                 .rounded(px(10.))
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(if compact { 8. } else { 10. }))
                 .cursor_pointer()
                 .bg(if selected { p.s3 } else { clear })
                 .border_1()
@@ -1011,7 +1418,7 @@ impl Render for SpotWin {
                 .child(
                     div()
                         .flex_none()
-                        .size(px(30.))
+                        .size(px(if compact { 26. } else { 30. }))
                         .rounded(px(8.))
                         .bg(if selected { p.s2 } else { p.s3 })
                         .flex()
@@ -1029,12 +1436,13 @@ impl Render for SpotWin {
                         .child(title_row)
                         .child(
                             div()
-                                .text_size(px(11.))
-                                .line_height(px(15.))
-                                .text_color(p.t3)
+                                .text_size(px(if compact { 10. } else { 11. }))
+                                .line_height(px(if compact { 13. } else { 15. }))
+                                .text_color(row_sub_color)
+                                .font_weight(if confirming { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                 .whitespace_nowrap()
                                 .overflow_hidden()
-                                .child(hit.subtitle.clone()),
+                                .child(row_subtitle),
                         ),
                 )
                 .child(right)
@@ -1042,6 +1450,7 @@ impl Render for SpotWin {
                     me_hover.update(cx, |t, cx| {
                         if t.menu.is_none() && t.selected != idx {
                             t.selected = idx;
+                            t.confirm = None;
                             cx.notify();
                         }
                     });
@@ -1064,8 +1473,12 @@ impl Render for SpotWin {
         // ---------------- chân: gợi ý phím + số kết quả
         let hints = if self.menu.as_ref().is_some_and(|m| m.alias_edit) {
             "Nhập bí danh · Enter lưu · Esc huỷ".to_string()
+        } else if self.menu.as_ref().is_some_and(|m| m.confirm.is_some()) {
+            "Enter xác nhận gỡ · Esc / phím khác huỷ".to_string()
         } else if self.menu.is_some() {
             "↑↓ chọn · Enter chạy · Esc đóng menu".to_string()
+        } else if self.confirm.is_some() {
+            "Enter xác nhận · Esc huỷ".to_string()
         } else if empty {
             if self.prefs.favorites.is_empty() {
                 "↑↓ chọn · Enter mở · Ctrl+K hành động · Esc đóng".to_string()
@@ -1077,7 +1490,7 @@ impl Render for SpotWin {
         };
         let footer = div()
             .flex_none()
-            .h(px(30.))
+            .h(px(if compact { 24. } else { 30. }))
             .px(px(14.))
             .border_t_1()
             .border_color(p.line)
@@ -1110,7 +1523,7 @@ impl Render for SpotWin {
                 window.focus(&focus, cx);
             });
         root = root.child(search).child(div().flex_none().h(px(1.)).bg(p.line));
-        if empty && WidgetData::any_enabled(&self.wcfg) {
+        if empty && !compact && WidgetData::any_enabled(&self.wcfg) {
             root = root.child(self.widgets_bar(th));
         }
         root = root.child(list).child(footer);
@@ -1131,7 +1544,7 @@ impl SpotWin {
         let mut panel = div()
             .id("spot-menu")
             .absolute()
-            .top(px(66.))
+            .top(px(if self.compact { 52. } else { 66. }))
             .right(px(10.))
             .w(px(252.))
             .p(px(5.))
@@ -1155,7 +1568,18 @@ impl SpotWin {
                     .overflow_hidden()
                     .child(format!("HÀNH ĐỘNG · {}", title.to_uppercase())),
             );
-        if m.alias_edit {
+        if let Some(c) = &m.confirm {
+            panel = panel.child(
+                div()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(div().text_size(px(11.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(p.bad).child(c.prompt.clone()))
+                    .child(div().text_size(px(9.5)).text_color(p.t3).child("Enter xác nhận gỡ · Esc hoặc phím khác huỷ")),
+            );
+        } else if m.alias_edit {
             panel = panel.child(
                 div()
                     .px(px(8.))

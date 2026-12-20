@@ -19,6 +19,15 @@ pub enum RowAction {
     ClearAlias,
     CopyResult,
     CopyLink,
+    /// dán nội dung mục (bộ nhớ tạm / thao tác nhanh / snippet / emoji) vào cửa sổ trước đó
+    Paste,
+    /// ghim / bỏ ghim mục lịch sử bộ nhớ tạm
+    ClipPin,
+    ClipUnpin,
+    /// xoá mục khỏi lịch sử bộ nhớ tạm
+    ClipDelete,
+    /// gỡ cài đặt ứng dụng (có xác nhận)
+    Uninstall,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +96,9 @@ pub fn menu_items(kind: HitKind, payload: &str, favorite: bool, has_alias: bool)
             v.push(MenuItem::new(if favorite { RowAction::Unpin } else { RowAction::Pin }, if favorite { "Bỏ ghim" } else { "Ghim" }));
             v.push(MenuItem::new(RowAction::Hide, "Ẩn khỏi tìm kiếm"));
             alias_items(&mut v);
+            if super::uninstall::is_uninstall_eligible(payload) {
+                v.push(MenuItem::new(RowAction::Uninstall, "Gỡ cài đặt…"));
+            }
         }
         HitKind::Action => {
             v.push(MenuItem::new(RowAction::Open, "Chạy"));
@@ -102,12 +114,32 @@ pub fn menu_items(kind: HitKind, payload: &str, favorite: bool, has_alias: bool)
             v.push(MenuItem::new(RowAction::CopyPath, "Chép đường dẫn"));
             v.push(MenuItem::new(RowAction::CopyName, "Chép tên"));
         }
+        HitKind::File => {
+            v.push(MenuItem::new(RowAction::Open, "Mở"));
+            v.push(MenuItem::new(RowAction::Reveal, "Mở thư mục chứa"));
+            v.push(MenuItem::new(RowAction::CopyPath, "Chép đường dẫn"));
+            v.push(MenuItem::new(RowAction::CopyName, "Chép tên"));
+        }
         HitKind::Url | HitKind::Web => {
             v.push(MenuItem::new(RowAction::Open, "Mở"));
             v.push(MenuItem::new(RowAction::CopyLink, "Chép liên kết"));
         }
         HitKind::Calc => {
             v.push(MenuItem::new(RowAction::CopyResult, "Chép kết quả"));
+        }
+        HitKind::Clip => {
+            v.push(MenuItem::new(RowAction::Paste, "Dán"));
+            v.push(MenuItem::new(RowAction::CopyResult, "Chép lại"));
+            v.push(MenuItem::new(if favorite { RowAction::ClipUnpin } else { RowAction::ClipPin }, if favorite { "Bỏ ghim" } else { "Ghim" }));
+            v.push(MenuItem::new(RowAction::ClipDelete, "Xoá khỏi lịch sử"));
+        }
+        HitKind::Quick | HitKind::Snippet | HitKind::Emoji => {
+            v.push(MenuItem::new(RowAction::Paste, "Dán"));
+            v.push(MenuItem::new(RowAction::CopyResult, if kind == HitKind::Emoji { "Chép biểu tượng" } else { "Chép lại" }));
+        }
+        HitKind::Command => {
+            v.push(MenuItem::new(RowAction::Open, "Chạy"));
+            v.push(MenuItem::new(RowAction::CopyResult, "Chép lệnh"));
         }
     }
     v
@@ -170,6 +202,7 @@ pub fn shell_run_as_admin(target: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::uninstall::is_uninstall_eligible;
     use super::*;
 
     fn actions(kind: HitKind, payload: &str, fav: bool, alias: bool) -> Vec<RowAction> {
@@ -189,7 +222,8 @@ mod tests {
                 RowAction::RunAsAdmin,
                 RowAction::Pin,
                 RowAction::Hide,
-                RowAction::SetAlias
+                RowAction::SetAlias,
+                RowAction::Uninstall
             ]
         );
         let lnk = r"C:\Start\Google Chrome.lnk";
@@ -202,13 +236,30 @@ mod tests {
         assert!(!a.contains(&RowAction::RunAsAdmin));
         assert!(a.contains(&RowAction::CopyPath));
         assert!(a.contains(&RowAction::Open));
+        assert!(a.contains(&RowAction::Uninstall), "AppsFolder gỡ được qua đối chiếu registry");
 
         let steam = "steam://rungameid/570";
         let a = actions(HitKind::App, steam, true, true);
         assert!(!a.contains(&RowAction::Reveal));
         assert!(!a.contains(&RowAction::RunAsAdmin));
+        assert!(!a.contains(&RowAction::Uninstall), "URI game không có gỡ cài đặt");
         assert!(a.contains(&RowAction::Unpin), "đang ghim thì hiện Bỏ ghim");
         assert!(a.contains(&RowAction::ClearAlias), "có bí danh thì hiện Xoá bí danh");
+        assert!(is_uninstall_eligible(exe));
+        assert!(is_uninstall_eligible(lnk));
+    }
+
+    #[test]
+    fn new_kind_menus_and_manifest_labels() {
+        let a = actions(HitKind::Clip, "abc123", true, false);
+        assert_eq!(a, vec![RowAction::Paste, RowAction::CopyResult, RowAction::ClipUnpin, RowAction::ClipDelete]);
+        let a = actions(HitKind::Clip, "abc123", false, false);
+        assert!(a.contains(&RowAction::ClipPin));
+        assert_eq!(actions(HitKind::Quick, "x", false, false), vec![RowAction::Paste, RowAction::CopyResult]);
+        assert_eq!(actions(HitKind::Snippet, "x", false, false), vec![RowAction::Paste, RowAction::CopyResult]);
+        assert_eq!(actions(HitKind::Emoji, "😀", false, false), vec![RowAction::Paste, RowAction::CopyResult]);
+        assert_eq!(actions(HitKind::Command, "cmd:echo hi", false, false), vec![RowAction::Open, RowAction::CopyResult]);
+        assert_eq!(actions(HitKind::File, r"C:\tmp\a.txt", false, false), vec![RowAction::Open, RowAction::Reveal, RowAction::CopyPath, RowAction::CopyName]);
     }
 
     #[test]
