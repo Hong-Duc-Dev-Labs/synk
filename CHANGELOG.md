@@ -1,4 +1,11 @@
-﻿## [1.0.31] — 2026-12-17
+﻿## [1.1.0] — 2026-12-20
+
+- **Chụp & quay màn hình:** thêm nút quay màn hình trong lớp phủ chụp (quay toàn màn khi chưa khoanh vùng, hoặc đúng vùng đã chọn); hiện tooltip tên chức năng khi rê chuột; OCR cho phép chọn từng dòng/đoạn và bấm “Chép phần chọn”.
+- **Spotlight — widget & tìm app:** thêm widget CPU, bộ nhớ, ổ đĩa, top CPU và top RAM; tìm thấy ứng dụng MSIX/Microsoft Store (như Claude…). Sửa nhiều lỗi: Telex tắt mặc định trong ô tìm (có công tắc bật), nhiệt độ SSD, App Paths, pin Bluetooth, Top CPU, tranh chấp cập nhật widget…
+- **Spotlight — tìm kiếm & hành động:** icon ứng dụng thật; bí danh và yêu thích (Ctrl+1…0), học thói quen xếp hạng, ẩn mục; Ctrl+K mở menu hành động; Esc xoá chữ trước khi đóng; web bang, quicklink và đổi công cụ tìm kiếm; máy tính mở rộng chạy ngoại tuyến (đơn vị, %, cơ số, ngày/giờ/múi giờ); lọc danh sách ứng dụng AppsFolder trên 1000 mục.
+- **Spotlight — đợt 2:** lịch sử clipboard (mặc định tắt, ghim, bỏ qua ứng dụng bảo mật, ảnh/tệp/màu); Quick Actions; Snippets và lệnh tự viết; tìm tệp theo tên có giới hạn; hành động hệ thống (khoá, ngủ, đăng xuất, khởi động lại, tắt máy, dọn thùng rác, tắt tiếng, tắt màn hình) kèm xác nhận hai lần cho lệnh phá huỷ; emoji `:keyword`; kéo và nhớ vị trí cửa sổ, chế độ gọn; bố cục chia cửa sổ; gỡ ứng dụng có xác nhận.
+
+## [1.0.31] — 2026-12-17
 
 - Tìm kiếm nhanh Spotlight: thanh tìm kiếm nổi kiểu macOS, mặc định mở/đóng bằng `Alt+Space` (đổi trong tab Chụp › Phím tắt & lưu hoặc menu khay). Gõ để lọc tức thì: máy tính (tiền tố `=`), hành động S.ynk, ứng dụng Start Menu, đường dẫn/tệp, URL và tìm web dự phòng (`?`); ↑↓ chọn, Enter mở, Esc hoặc mất focus thì đóng.
 - Spotlight: gửi menu mask key cho tổ hợp Win/Alt để menu hệ thống không bật; thêm mục "Tìm kiếm nhanh…" ở menu khay và dòng cài đặt phím tắt.
