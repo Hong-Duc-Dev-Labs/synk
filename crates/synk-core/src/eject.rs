@@ -549,6 +549,7 @@ pub fn ej_eject(letter: String) {
 }
 
 fn run_eject(l: char) {
+    *AFTER.lock().unwrap() = After { gone: false, since: None };
     let d = drives::info(l);
     let name = d.as_ref().map(|d| if d.product.is_empty() { d.label.clone() } else { d.product.clone() }).unwrap_or_default();
     let serial = d.map(|d| d.serial).unwrap_or_default();
@@ -653,6 +654,7 @@ fn run_eject(l: char) {
     step(3 + off, "ok");
     step(4 + off, "ok");
     PAUSE.store(false, Ordering::SeqCst);
+    AFTER.lock().unwrap().since = Some(Instant::now());
     with(|s| {
         s.phase = "done";
         s.dev_id = dev_id;
@@ -660,6 +662,61 @@ fn run_eject(l: char) {
         s.blockers.clear();
     });
     hide_steps_later(2400);
+}
+
+/* ------------------------------ cắm lại sau khi tháo ------------------------------ */
+
+/// Theo dõi ổ vừa tháo: đã thật sự biến mất khỏi danh sách chưa, tháo xong từ lúc nào.
+struct After {
+    gone: bool,
+    since: Option<Instant>,
+}
+static AFTER: Mutex<After> = Mutex::new(After { gone: false, since: None });
+
+/// Còn ổ USB khác đang cắm: giữ chữ "rút cáp" chừng này rồi chuyển sang ổ đó.
+const DONE_HOLD: Duration = Duration::from_secs(8);
+
+fn is_ejected(d: &drives::Drive, serial: &str, letter: Option<char>) -> bool {
+    let serial = serial.trim();
+    if serial.is_empty() { Some(d.letter) == letter } else { d.serial.trim().eq_ignore_ascii_case(serial) }
+}
+
+/// Ổ để quay về trạng thái dùng được sau khi tháo. Danh sách ngay sau khi tháo có thể còn cũ, nên ổ vừa tháo
+/// chỉ được tính là "cắm lại" khi trước đó đã thấy nó biến mất (`gone`).
+fn next_live(list: &[drives::Drive], serial: &str, letter: Option<char>, gone: bool, held: bool) -> Option<char> {
+    let ready = || list.iter().filter(|d| d.usb && d.total > 0);
+    if let Some(d) = ready().find(|d| is_ejected(d, serial, letter)) {
+        return gone.then_some(d.letter);
+    }
+    if held { ready().next().map(|d| d.letter) } else { None }
+}
+
+/// Luồng số liệu gọi mỗi nhịp: rút cáp rồi cắm lại (hoặc còn ổ USB khác) thì tự về "live", không phải mở lại app.
+pub fn on_drives(list: &[drives::Drive]) {
+    let l = {
+        let mut s = ST.lock().unwrap();
+        if s.phase != "done" {
+            return;
+        }
+        let mut a = AFTER.lock().unwrap();
+        if !list.iter().any(|d| is_ejected(d, &s.serial, s.letter)) {
+            a.gone = true;
+        }
+        let held = a.since.is_none_or(|t| t.elapsed() >= DONE_HOLD);
+        let Some(l) = next_live(list, &s.serial, s.letter, a.gone, held) else { return };
+        s.phase = "live";
+        s.letter = Some(l);
+        s.name.clear();
+        s.note.clear();
+        s.steps.clear();
+        s.steps_show = false;
+        s.blockers.clear();
+        s.scanned = false;
+        s.cleaned.clear();
+        l
+    };
+    emit();
+    std::thread::spawn(move || do_scan(l));
 }
 
 /* ------------------------------ kết nối lại ------------------------------ */
@@ -748,4 +805,53 @@ fn run_reconnect() {
     });
     hide_steps_later(2400);
     do_scan(l);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usb(letter: char, serial: &str, total: u64) -> drives::Drive {
+        drives::Drive {
+            letter,
+            label: String::new(),
+            fs: String::new(),
+            total,
+            free: 0,
+            vendor: String::new(),
+            product: String::new(),
+            serial: serial.into(),
+            bus: "USB".into(),
+            usb: true,
+            system: false,
+            policy: None,
+        }
+    }
+
+    #[test]
+    fn stale_list_right_after_eject_stays_done() {
+        assert_eq!(next_live(&[usb('G', "A1", 4)], "A1", Some('G'), false, true), None);
+    }
+
+    #[test]
+    fn replugged_drive_goes_live_even_with_new_letter() {
+        assert_eq!(next_live(&[usb('H', " a1 ", 4)], "A1", Some('G'), true, false), Some('H'));
+    }
+
+    #[test]
+    fn drive_without_serial_is_matched_by_letter() {
+        assert_eq!(next_live(&[usb('G', "", 4)], "", Some('G'), true, false), Some('G'));
+    }
+
+    #[test]
+    fn unready_volume_waits() {
+        assert_eq!(next_live(&[usb('G', "A1", 0)], "A1", Some('G'), true, true), None);
+    }
+
+    #[test]
+    fn other_usb_drive_takes_over_after_hold() {
+        let list = [usb('H', "B2", 1)];
+        assert_eq!(next_live(&list, "A1", Some('G'), true, false), None);
+        assert_eq!(next_live(&list, "A1", Some('G'), true, true), Some('H'));
+    }
 }

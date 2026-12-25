@@ -357,6 +357,8 @@ fn run() {
     let (mut t_target, mut t_all) = (Instant::now(), Instant::now());
     let mut t_comps = Instant::now();
     let mut last_flush = Instant::now();
+    // vừa cắm: chữ ổ hiện trước, dung lượng / serial đọc được sau → đọc lại mỗi giây tới lúc này
+    let mut settle = Instant::now();
     let mut last = Instant::now();
     let dump = std::env::var_os("SYNK_DUMP").is_some();
     if dump {
@@ -372,7 +374,10 @@ fn run() {
         let m = drives::mask();
         let paused = crate::eject::PAUSE.load(std::sync::atomic::Ordering::SeqCst); // đang tháo: không mở ổ
         if paused {
-        } else if m != mask || t_all.elapsed() > Duration::from_secs(60) {
+        } else if m != mask || t_all.elapsed() > Duration::from_secs(60) || (Instant::now() < settle && t_all.elapsed() > Duration::from_secs(1)) {
+            if m != mask {
+                settle = Instant::now() + Duration::from_secs(8);
+            }
             mask = m;
             list = drives::list();
             t_all = Instant::now();
@@ -385,6 +390,9 @@ fn run() {
                 }
             }
             t_target = Instant::now();
+        }
+        if !paused {
+            crate::eject::on_drives(&list);
         }
         let want_stats = usb_letters(&list);
         if want_stats != tracked {
