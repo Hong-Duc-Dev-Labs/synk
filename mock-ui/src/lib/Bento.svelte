@@ -3,6 +3,8 @@
   // Kéo khe dọc / ngang / giữa 2 ô để đổi cỡ; nhấn giữ ô rồi kéo (> 6 px) để nhấc, thả = chen + các ô khác tự dồn.
   // Alt + mũi tên đổi chỗ ô đang chọn; Ctrl+Z hoàn tác. Cửa sổ hẹp (< 700 px) → 1 cột, tắt khe ngang / dọc.
   import { tick, type Snippet } from 'svelte';
+  import { S } from './state.svelte';
+  import { E, blocking } from './eject.svelte';
   import { B, setLayout, undo, usePreset } from './bento-state.svelte';
   import { MIN_H, canMove, moveTile, dragRow, dragCol, dragPair, nudge, flat, PRESETS,
     type TileId, type Target, type Layout, type Row } from './bento-core';
@@ -173,6 +175,12 @@
     if (t.closest('input,textarea,[contenteditable]') || document.querySelector('.dt-back')) return;
     if (undo()) e.preventDefault();
   }
+  // có app giữ ổ → các hàng chỉ số nằm cùng cột với ô tháo ổ thu còn 1 dòng, nhường chỗ cho danh sách app (?gon=0 để so)
+  const SENS = ['cpu', 'gpu', 'ram', 'ssd', 'net'];
+  const SLIM = 44;
+  const canSlim = new URLSearchParams(location.search).get('gon') !== '0';
+  const holding = $derived(canSlim && E.phase === 'live' && !!S.drive && blocking().length > 0);
+  const slim = (row: Row, c: 0 | 1) => holding && !compact && row.t.every(t => SENS.includes(t)) && B.L.rows[c].some(r => r.t.includes('drives'));
   const rowFlex = (row: Row) => (row.h > 0 && !compact ? `${row.h} 1 0px` : '0 0 auto');
 
   /* ---------- 09/12: canh "đường nối" 2 cột ----------
@@ -293,12 +301,12 @@
 </script>
 
 {#snippet rowEl(row: Row, c: 0 | 1, r: number)}
-  <div class="brow" data-row="{c}-{r}" style="flex:{seam[`${c}-${r}`] ? `0 0 ${seam[`${c}-${r}`]}px` : rowFlex(row)}">
+  <div class="brow" class:slim={slim(row, c)} data-row="{c}-{r}" style="flex:{slim(row, c) ? `0 0 ${SLIM}px` : seam[`${c}-${r}`] ? `0 0 ${seam[`${c}-${r}`]}px` : rowFlex(row)}">
     {#each row.t as id, k (id)}
       {#if k === 1}<div class="gut p" class:act={actGut === `p${c}-${r}`} role="separator" aria-orientation="vertical" title="Kéo để chia lại 2 ô · nhấp đúp = chia đôi"
         onpointerdown={e => startPair(e, c, r)} ondblclick={() => resetPair(c, r)}></div>{/if}
       <div class="tile" class:lifted={lifted === id} data-tile={id} tabindex="0" role="group" aria-roledescription="ô kéo được"
-        style="flex:{row.w ? row.w[k] : 1} 1 0px;min-height:{MIN_H[id]}px" onpointerdown={e => down(e, id)} onkeydown={e => key(e, id)}>
+        style="flex:{row.w ? row.w[k] : 1} 1 0px;min-height:{slim(row, c) ? SLIM : MIN_H[id]}px" onpointerdown={e => down(e, id)} onkeydown={e => key(e, id)}>
         {@render tile(id)}
         {#if B.design}<div class="dz-ov"><b>{id}</b><span>{sz[id]?.[2] ?? ''} × {sz[id]?.[3] ?? ''}</span></div>{/if}
       </div>

@@ -1185,3 +1185,14 @@ section.card.dtop.cp .tq-c,section.card.dtop.cp .tq-wide{padding:6px 10px;gap:5p
 .cap-tx .txm{position:absolute;top:44px;right:0;left:auto;transform:none;min-width:250px;white-space:normal}
 .titlebar .tbr .wbtn{width:27px;min-width:27px;padding:0}
 .titlebar .tbr :is(.eco,.bento) .wbtn{width:27px;height:27px}
+/* có app giữ ổ: hàng chỉ số còn 1 dòng, danh sách app dài ra (Bento.svelte .slim) */
+.bento:not(.compact) .brow{transition:flex-basis .2s}
+.brow.slim .sen{flex-direction:row;align-items:center;gap:8px;padding:0 12px}
+.brow.slim .sen .k{flex:1;min-width:0} .brow.slim .sen .v{margin:0;font-size:15px;flex:none;order:2}
+.brow.slim .sen :is(.meter,.sub2){display:none}
+/* đầu danh sách giữ ổ luôn nằm 1 hàng */
+.blk.mini .blk-head{flex-wrap:nowrap} .blk.mini .blk-head .count{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0} .blk.mini .blk-head .blk-acts .btn{height:24px;padding:0 10px;font-size:11px;white-space:nowrap}
+.blk.mini .mc-strip{margin-bottom:8px}
+/* chủ đề D nền kem: màu đủ đậm để đọc */
+.th-d .sen .tchip.ok{color:#1f7a38} .th-d .sen .tchip.warn{color:#8a5a00} .th-d .sen .tchip.bad{color:#c62828}
+.app .why .sep{font-style:normal} .blk.mini .app:not(.tools) .why .sep{display:none} .blk.mini .tools summary > div > div:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
