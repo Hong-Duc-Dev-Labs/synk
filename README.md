@@ -1,126 +1,206 @@
-# S.ynk — tháo ổ SSD an toàn và bộ tiện ích cho Windows 11
+<div align="center">
 
-S.ynk bắt đầu từ một việc: rút SSD Samsung T7 Shield mà Windows hay báo “thiết bị đang được sử dụng”.
-Nó cho biết app nào đang giữ file nào trên ổ, đóng đúng chỗ, flush đệm ghi rồi tháo an toàn — không tháo
-cưỡng bức khi app còn ghi.
+<img src="assets/brand/S.ynk-icon-512.png" width="112" alt="S.ynk">
 
-Từ 1.0.x app đã mở rộng thành bộ tiện ích: chụp/quay màn hình, OCR + Google Lens, dọn dẹp, điều khiển
-chuột/DAC/micro, hiện phím, chuyển project Premiere, quản lý font, sao lưu nhanh và âm thanh.
+# S.ynk
 
-## Cấu trúc repo
+### Trượt một cái. Rút ổ. Không mất dữ liệu.
 
-- `crates/` — **app thật**, Rust + GPUI, workspace root (`Cargo.toml`), ra `S.ynk.exe` (Windows 11 x64).
-  Đây là nguồn sự thật cho hành vi, giao diện và bản phát hành.
-- `mock-ui/` — **bản mẫu giao diện Svelte**, chạy bằng trình duyệt để duyệt bố cục, dữ liệu giả lập.
-  Không đóng gói. Đã trôi lệch so với `crates/`; chỉ dùng tham khảo, không phải bản cần ship.
-- `assets/brand/` — logo, icon, wordmark.
-- `docs/` — `DESIGN.md` và tài liệu thiết kế.
-- `scripts/release/` — script đóng gói bộ cài (Inno Setup), zip mã nguồn.
-- `tools/` — `synk-dev` CLI thử thiết bị, extension WebHID TP35.
+Tháo SSD an toàn và cả một bộ đồ nghề cho người làm sáng tạo trên Windows 11.<br>
+Viết bằng Rust + GPUI · nhẹ, nhanh, nằm gọn dưới khay.
 
-## Cập nhật tự động
-Bản cài lấy từ GitHub Releases của `Hong-Duc-Dev-Labs/synk` (có thể ghi đè `update_repo` trong `ui.json`). App kiểm tra khi mở và định kỳ 3 phút; bản mới tải asset `S.ynk-Setup-v<ver>.exe` + `checksums.txt`, xác thực SHA-256 rồi chạy bộ cài lặng lẽ. Bản cài cục bộ trong thư mục `update_dir` vẫn được ưu tiên nếu có.
+[![Bản mới nhất](https://img.shields.io/github/v/release/Hong-Duc-Dev-Labs/synk?style=for-the-badge&label=b%E1%BA%A3n%20m%E1%BB%9Bi&color=c9f26b&labelColor=17171a)](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest)
+[![Lượt tải](https://img.shields.io/github/downloads/Hong-Duc-Dev-Labs/synk/total?style=for-the-badge&label=l%C6%B0%E1%BB%A3t%20t%E1%BA%A3i&color=b99bff&labelColor=17171a)](https://github.com/Hong-Duc-Dev-Labs/synk/releases)
+![Windows 11](https://img.shields.io/badge/Windows%2011-x64-64d5f0?style=for-the-badge&logo=windows11&logoColor=white&labelColor=17171a)
+![Rust](https://img.shields.io/badge/Rust-GPUI-ff9f43?style=for-the-badge&logo=rust&logoColor=white&labelColor=17171a)
 
-## Đã chạy thật (1.0.29)
+**[⬇️ Tải bộ cài](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest)** &nbsp;·&nbsp;
+[Có gì mới](CHANGELOG.md) &nbsp;·&nbsp;
+[Báo lỗi](https://github.com/Hong-Duc-Dev-Labs/synk/issues)
 
-**Tháo ổ & Trang chủ**
-- Thẻ ổ USB: tên, chữ cái, dung lượng, tốc độ đọc/ghi, đệm ghi chưa xuống ổ, màn chấm sáng.
-- Nhiều ổ USB: theo dõi tốc độ/độ bận từng ổ, chọn ổ đích bằng cách bấm trong “Ổ & sức khoẻ”, nhớ theo **serial**.
-- Mỗi ổ đặt được **tên và màu riêng theo serial** (`drives.json`): hiện ở thẻ trang chủ, danh sách ổ và thẻ “Ổ & sức khoẻ”.
-- Sức khoẻ ổ: đọc **NVMe SMART** (nhiệt độ, % tuổi thọ, giờ chạy, tổng byte đã ghi/đọc), lịch sử ghi/đọc **theo ngày** (hôm nay · tổng · 180 ngày gần nhất), chính sách tháo Windows (Quick removal / Better performance).
-- Danh sách app và tiến trình nền đang giữ ổ; đóng lịch sự (app tự hỏi lưu) hoặc đóng tất cả sau xác nhận.
-- Trượt để tháo: flush → kiểm tra → khoá/gỡ volume → ngắt USB; bị chặn thì nêu app/lý do.
-- App chạy từ ổ (Claude, VS Code, terminal…) → hỏi thoát hẳn trước khi tháo.
-- Phím toàn máy mặc định: `Win+Shift+E` mở thẳng Trang chủ (màn tháo ổ); `PrtSc` / `Win+Shift+S` chụp,
-  `Win+Shift+R` quay, `Win+Shift+C` hút màu. **Đổi được tổ hợp** trong tab Chụp (lưu `hk_*` trong `chup.txt`; PrtSc vẫn là phím chụp nhanh cố định).
-- Nhắc về nhà **17:30** (bật trong Cài đặt): nếu đang cắm ổ USB thì mở Trang chủ và hỏi tháo an toàn trước khi về.
-- Ô tiện ích: font theo ổ, kiểm tra media Premiere ngoài ổ, quản lý font đã cài, âm thanh, sao lưu nhanh
-  trước khi rút, dọn dẹp.
+</div>
 
-**Chụp & quay**
-- Chụp vùng/màn hình, vẽ chú thích, lịch sử ảnh/video, quay video có thanh điều khiển nổi.
-- Copy chữ và Dịch trong lớp phủ bằng Google Lens (Windows OCR/Google Dịch dự phòng).
-  **Ảnh vùng chọn được gửi lên Google Lens khi Dịch / Copy chữ / tìm ảnh** — menu và thông báo trong app nói rõ.
-- Hút màu HEX, phím tắt toàn máy riêng.
+<div align="center">
 
-**Dọn dẹp**
-- Bản đồ ổ C, quét rác theo loại, xoá file tạm/cache, Boost (không ép RAM), app khởi động cùng máy
-  (bật/tắt, tìm theo tên hoặc nhà phát hành).
+<img src="docs/anh/giao-dien.png" width="860" alt="Cài đặt giao diện: 6 bộ màu và các kiểu nút trượt tháo ổ">
 
-**Thiết bị**
-- TP35 Pro: đọc firmware/bộ lọc; ghi thật EQ 10 băng (96 kHz Q30), 15 mẫu, A/B, tiền khuếch đại,
-  lưu flash; bộ lọc DAC (cmd 0x11), gain mic (0x02, ±15 dB), ENC (0x1B), cân bằng L/R (0x16); âm lượng Windows.
-  Các lệnh lọc/mic/ENC/cân bằng theo tài liệu giao thức Walkplay — cần xác nhận thêm trên phần cứng TP35 Pro.
-- TP35 bản thường (2FC6:F092): hiện trong tab Thiết bị + Trang chủ, điều khiển âm lượng Windows của loa TP35.
-  Model không có kênh Walkplay HID nên không chỉnh EQ/bộ lọc/mic; trang có ghi rõ lý do và gợi ý dùng TP35 Pro.
-- Razer Viper V3 Pro: đọc/ghi DPI, **sửa/thêm/bớt mức DPI và bật/tắt nhiều mức** (ghi thật bằng `set_dpi_stages`, đọc lại xác nhận), tần số gửi, pin, firmware.
-- Logitech MX Master 3: chỉ đọc pin, firmware, Easy-Switch, SmartShift (không ghi vào chuột).
-- Razer Seiren V3 Chroma: ghi thật gain mic, âm lượng tai nghe, tắt tiếng, **đèn Chroma** (hiệu ứng/màu/độ sáng).
-- **Bluetooth**: tab Thiết bị liệt kê thiết bị Bluetooth đang kết nối kèm **% pin**, cảnh báo pin yếu (≤20 %), và **lịch sử pin 7 ngày** (cập nhật 20 s/lần, lưu `bt-battery.json`, mẫu mới mỗi 10 phút hoặc khi pin đổi). Thẻ thiết bị ở Trang chủ và khay cũng hiện pin. Đọc thẳng thuộc tính PnP của Windows (không cần admin/PowerShell); thiết bị Classic không gửi Battery Service 0x180F sẽ hiện “không rõ pin” thay vì số giả.
-- Các mục còn lại trong tab Thiết bị là **bản mẫu** (chỉ đổi trong RAM) và được ghi rõ ngay đầu trang.
+</div>
 
-**Khác**
-- Nhiệt CPU lấy từ cảm biến sysinfo khi máy có; nhiệt SSD lấy từ NVMe SMART. RAM/chipset không có API chuẩn Windows nên vẫn hiện “—”.
-- Hiện phím/chuột khi quay hướng dẫn (không ghi log phím).
-- Chuyển project Premiere Pr 2022 ⇄ Pr 2026 (`crates/prproj-core`).
-- Quản lý font: xem font đã cài, **cài thêm font vào tài khoản** (chép `%LOCALAPPDATA%\Microsoft\Windows\Fonts` + HKCU Fonts + báo Windows), **gỡ font tài khoản**; ô tìm và đổi tên ổ có bộ gõ Telex tiếng Việt tối giản.
-- Cài đặt: tự chạy cùng Windows, thư mục lưu, font theo ổ, nhắc về nhà 17:30, sao lưu, cập nhật, log.
-- Cập nhật: bộ cài đặt trong thư mục `update_dir` (chup.txt) chỉ được chạy khi SHA256 khớp
-  `checksums.txt`; GitHub Releases chỉ để mở trang tải.
+---
 
-## Chưa ship / còn thiếu
+## Vì sao có S.ynk
 
-- **Bản mẫu trong tab Thiết bị** (chưa có giao thức firmware đã xác minh): TP35 đèn/gain thấp-cao/Class-H/AB/Loudness/nghe lại mic;
-  MX gán nút, trỏ & cuộn, Flow, ghi SmartShift; Seiren báo đỉnh/lọc tần/gain nâng cao/núm & nút;
-  Viper ngủ khi rảnh, tiết kiệm pin.
-- Nhiệt RAM/chipset chưa đọc được (không có API chuẩn Windows); GPU chỉ đọc được trên card NVIDIA.
-- Chính sách tháo chỉ **hiển thị** (Quick removal/Better performance), chưa đổi từ app (đổi cần quyền admin).
-- Lịch sử ghi/đọc là **ước lượng** cộng dồn từ bộ đếm PDH 0,5 s/lần khi ổ đang cắm; lệch nhỏ khi ngủ máy/rút đột ngột.
-- Dọn dẹp: thiếu sọc chéo đang chọn, số đếm lên mượt, cột ảnh hưởng khởi động (lõi chưa đọc).
-- Bluetooth: chỉ thiết bị có Battery Service (BLE 0x180F) mới báo được % pin; nhiều tai nghe Classic (A2DP) không có số pin trong Windows.
-- TP35: preamp và lưu flash chưa được xác nhận trên phần cứng thật (acceptance trong plan còn mở).
-- Chưa có chữ ký số cho bộ cài.
+> *“Thiết bị đang được sử dụng.”*
 
-## Build & kiểm tra
+Ai rút SSD ngoài cũng từng gặp câu này, và Windows không nói **app nào** đang giữ.
+S.ynk bắt đầu từ đúng chuyện đó: chỉ ra app và file đang giữ ổ, đóng đúng chỗ, đẩy hết dữ liệu xuống ổ rồi mới ngắt.
+**Không bao giờ tháo cưỡng bức khi app còn đang ghi.**
 
-Yêu cầu: Windows 11 x64, Rust **nightly** (hiện `gpui-pre 0.3.16` dùng tính năng `drop_guard` chưa ổn định trên stable; `rust-toolchain.toml` tự chọn nightly), Node 22.6+ nếu chạy test web.
+<table>
+<tr>
+<td width="40%" valign="top"><img src="docs/anh/thao-o.png" alt="Thẻ ổ T7 Shield với đồ thị và nút trượt tháo"></td>
+<td width="60%" valign="top"><img src="docs/anh/hien-phim.png" alt="Tab Hiện phím với bản xem trước và tuỳ chọn vị trí"></td>
+</tr>
+<tr>
+<td align="center"><sub>Trượt để dọn và tháo</sub></td>
+<td align="center"><sub>Hiện phím khi quay hướng dẫn</sub></td>
+</tr>
+</table>
+
+## Có gì bên trong
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 💾 Tháo ổ & sức khoẻ
+- Trượt một lần: dọn tiến trình nền → flush → khoá ổ → ngắt USB
+- Thấy rõ app nào giữ file nào, đóng ngay từ khay
+- App còn mở file thì hỏi trước, tháo hỏng thì nói lý do
+- Nhiệt độ, tuổi thọ, giờ chạy, lịch sử ghi / đọc (NVMe SMART)
+- Đặt tên và màu riêng cho từng ổ
+- Trang riêng cho T7 và T7 Shield, sao lưu nhanh trước khi rút
+
+</td>
+<td width="50%" valign="top">
+
+### 📸 Chụp & quay
+- Chụp vùng hoặc toàn màn, quay video
+- Mũi tên thẳng / cong / gấp khúc, làm mờ, đánh số, chữ
+- Bôi đen chữ ngay trên ảnh, dịch bằng Google Lens
+- Hút màu HEX
+- Lịch sử ảnh và video
+- Hiện phím / chuột khi quay hướng dẫn
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🔍 Spotlight — `Alt` + `Space`
+- Mở app, tìm file, gõ lệnh trong một ô
+- Máy tính, đổi đơn vị, ngày giờ, múi giờ
+- Lịch sử clipboard, snippet, lệnh tự viết
+- Xếp cửa sổ, khoá / ngủ / tắt máy (hỏi lại)
+- Widget CPU, RAM, ổ đĩa
+
+</td>
+<td width="50%" valign="top">
+
+### 🧹 Dọn dẹp & hệ thống
+- Bản đồ ổ C, quét rác theo loại
+- Bật / tắt app khởi động cùng máy
+- Theo dõi CPU, GPU, RAM, mạng
+- Xem driver, dịch vụ, kết nối
+- Quản lý font: xem, cài, gỡ (vào Thùng rác)
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🖱️ Thiết bị
+- Pin chuột và tai nghe Bluetooth, lịch sử 7 ngày
+- DPI, tần số gửi cho Razer Viper V3 Pro
+- EQ 10 băng và bộ lọc DAC cho TP35 Pro
+- Gain, đèn Chroma cho Seiren V3
+- Đổi nhanh loa / micro mặc định
+
+</td>
+<td width="50%" valign="top">
+
+### 🎨 Làm của riêng bạn
+- 6 bộ màu giao diện
+- Nút trượt tháo nhiều kiểu
+- Bố cục Trang chủ tự chọn
+- Phím tắt đổi được
+- Chuyển project Premiere 2022 ⇄ 2026
+- Tự cập nhật, có kiểm SHA-256
+
+</td>
+</tr>
+</table>
+
+## Cài đặt
+
+1. Tải **`S.ynk-Setup-v<phiên bản>.exe`** ở [trang Releases](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest).
+2. Chạy bộ cài. Cài đặt cũ được giữ nguyên.
+3. S.ynk nằm dưới khay hệ thống.
+
+Không muốn cài? Tải `S.ynk-windows-amd64.zip`, giải nén rồi mở `S.ynk.exe`.
+
+> [!NOTE]
+> Bộ cài chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo. Đối chiếu mã SHA-256 với `checksums.txt` trong cùng bản phát hành trước khi chạy.
+
+## Phím tắt
+
+| Phím | Việc |
+|---|---|
+| `Win` + `Shift` + `E` | Mở màn tháo ổ |
+| `PrtSc` hoặc `Win` + `Shift` + `S` | Chụp màn hình |
+| `Win` + `Shift` + `R` | Quay màn hình |
+| `Win` + `Shift` + `C` | Hút màu |
+| `Alt` + `Space` | Spotlight |
+
+Đổi được trong tab **Chụp**. `PrtSc` luôn là phím chụp nhanh.
+
+## Quyền riêng tư & an toàn
+
+- Dữ liệu nằm trên máy bạn, ở `%LOCALAPPDATA%\S.ynk\`.
+- **Dịch, chép chữ và tìm bằng ảnh sẽ gửi ảnh vùng chọn lên Google Lens.** Không muốn thì đừng dùng ba nút đó.
+- Hiện phím không ghi lại phím bạn gõ. Lịch sử clipboard mặc định tắt.
+- Việc xoá hoặc đóng app còn dữ liệu chưa lưu đều phải xác nhận.
+
+<details>
+<summary><b>Giới hạn hiện tại</b></summary>
+
+- Một số mục trong tab Thiết bị là **bản mẫu**, chưa ghi vào phần cứng, và có ghi rõ trên trang.
+- Logitech MX Master 3 chỉ đọc, không ghi.
+- Các lệnh lọc / mic / cân bằng của TP35 Pro làm theo tài liệu giao thức, cần xác nhận thêm trên phần cứng.
+- Nhiệt độ GPU chỉ đọc được trên card NVIDIA. RAM và chipset hiện “—” vì Windows không có API chuẩn.
+- Pin Bluetooth chỉ có ở thiết bị hỗ trợ Battery Service.
+- Chính sách tháo của Windows chỉ hiển thị, chưa đổi được từ app.
+
+</details>
+
+## Dành cho người làm mã
+
+Cần Windows 11 x64 và Rust **nightly** (`rust-toolchain.toml` tự chọn).
 
 ```powershell
-cargo +nightly build --release -p synk
-cargo +nightly test -p synk-core
-cargo +nightly check --workspace
+cargo build --release -p synk
+cargo test -p synk-core
 ```
 
-`Cargo.lock` cố định phiên bản; lần build đầu cần mạng hoặc cache cargo (không còn vendor riêng).
-Chạy thử giao diện web (dữ liệu giả lập):
+Bản web mô phỏng giao diện, dùng dữ liệu giả (Node 22.6+):
 
 ```powershell
 cd mock-ui
 npm install
-npx vite --port 1024   # http://localhost:1024, thêm ?thietke=1 để kéo ô
-node --test tests/bento.test.ts
+npx vite --port 1024
 ```
-
-Phát hành: `scripts/release/phat-hanh.ps1` (cần Inno Setup 6/7 và Python; tạo bộ cài, zip, checksums, mã nguồn trong `release/`).
-
-## Kiến trúc
 
 ```
 crates/
-  synk-core/      lõi Windows: drives, drive_stats, blockers, eject, metrics, cleanup, startup, backup,
-                  bluetooth, fonts, capture/rec, inputviz, lens, telex, periph (tp35, razer, logitech, audio)
-  synk-ui/        token giao diện, widget GPUI, màn chấm sáng, home/tray
-  synk/           app GPUI: cửa sổ chính, khay, các tab, cập nhật
-  prproj-core/    đọc/ghi/chuyển project Premiere
-  gd0/            công cụ đo UI cũ
-tools/
-  synk-dev/       CLI thử thiết bị
-  tp35/           extension WebHID ghi EQ TP35
-mock-ui/src/      bản mẫu giao diện Svelte (tham khảo)
-assets/brand/     logo, wordmark, icon
-scripts/release/  phát hành, Inno Setup, zip source
-docs/             DESIGN.md
+  synk-core/     lõi Windows: ổ, tháo, đo đạc, dọn dẹp, sao lưu, thiết bị
+  synk-ui/       bộ màu, widget GPUI, Trang chủ, khay
+  synk/          app: cửa sổ, các tab, cập nhật
+  prproj-core/   đọc và chuyển project Premiere
+mock-ui/         bản mẫu giao diện Svelte, để duyệt trước khi làm thật
+tools/           công cụ thử thiết bị
+scripts/release/ đóng gói bộ cài
 ```
 
-Dữ liệu người dùng: `%LOCALAPPDATA%\S.ynk\` (`chup.txt` khoá=giá trị, `ui.json`, log).
-Không tháo cưỡng bức khi app còn ghi; mọi thao tác đóng app có dữ liệu chưa lưu đều phải xác nhận.
+`crates/` là nguồn sự thật. `mock-ui/` chỉ để thử giao diện và có thể lệch so với app.
+
+Phát hành: `scripts/release/phat-hanh.ps1` (cần Inno Setup và Python). Thiết kế: [docs/DESIGN.md](docs/DESIGN.md).
+
+---
+
+<div align="center">
+
+Làm bởi **[Đức](https://github.com/hongducdev)** và **[Mạc Họa Kỳ](https://github.com/mhk-type)**
+
+Thấy có ích thì cho kho một ⭐ nhé.
+
+</div>
