@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ARROWS, arrowLine, bendOf, trimEnd, type ArrowStyle } from './muiten';
   // Cửa sổ phủ khi chụp (index.html?w=cap). Ảnh đứng hình từ Rust (capture.rs) → khoanh vùng / bấm cửa sổ / F = cả màn
   // → thanh vẽ nổi sát vùng. Mỗi lần ảnh đổi: tự vào clipboard + ghi file (Pictures\S.ynk). Esc / Enter = xong.
   // 07/12: thanh trên cùng kiểu Snipping Tool [Ảnh | Video] · [Vùng · Cửa sổ · Toàn màn]. Video: khoanh → Bắt đầu →
@@ -21,7 +22,7 @@
   ];
   type P = [number, number];
   type Shape =
-    | { t: 'arrow' | 'rect' | 'ellipse' | 'blur'; a: P; b: P; c: string; w: number }
+    | { t: 'arrow' | 'rect' | 'ellipse' | 'blur'; a: P; b: P; c: string; w: number; st?: ArrowStyle; bend?: number }
     | { t: 'pen' | 'marker'; pts: P[]; c: string; w: number }
     | { t: 'text'; a: P; s: string; c: string; size: number; st: TStyle }
     | { t: 'num'; a: P; n: number; c: string; w: number };
@@ -54,6 +55,9 @@
   let phase = $state<'pick' | 'drag' | 'edit' | 'ready' | 'count'>('pick');
   let kind = $state<Kind>('img'), shape = $state<ShapeMode>('rect');
   let count = $state(0), countT = 0;
+  /** chỉ bản web: chữ trên ảnh thử + câu dịch mẫu [chữ, x, y, cao] */
+  const FAKE: [string, number, number, number][] = [['Eject your drive safely', 120, 120, 34], ['Close every app that is still using the drive,', 120, 180, 24], ['then slide the button to unplug it.', 120, 210, 24], ['Your files stay exactly where you left them.', 120, 270, 24]];
+  const FAKE_VI: Record<string, string> = { 'Eject your drive safely': 'Tháo ổ đĩa an toàn', 'Close every app that is still using the drive, then slide the button to unplug it.': 'Đóng mọi ứng dụng còn đang dùng ổ, rồi trượt nút để rút ra.', 'Your files stay exactly where you left them.': 'File của bạn vẫn nằm nguyên chỗ cũ.' };
   type RO = { fps: number; audio: boolean; mic: boolean; mic_err?: string };
   let recOpt = $state<RO>({ fps: 30, audio: true, mic: false });
   /** mức âm trực tiếp (0..1) khi đang ở bảng Bắt đầu */
@@ -66,7 +70,7 @@
   let hover: R | null = null, dragFrom: P | null = null, mouse: P = [0, 0];
   let shapes = $state<Shape[]>([]), redo: Shape[] = [];
   let cur: Shape | null = null;
-  let tool = $state<Tool>('sel'), color = $state(COLORS[0]), wi = $state(1), tstyle = $state<TStyle>('outline');
+  let tool = $state<Tool>('sel'), color = $state(COLORS[0]), wi = $state(1), tstyle = $state<TStyle>('box'), astyle = $state<ArrowStyle>('line'), path: P[] = [];
   let textAt = $state<{ x: number; y: number; p: P } | null>(null), textVal = $state('');
   let status = $state(''), statusT = 0;
   /* 0.7.0: Copy chữ (Windows OCR) · Dịch đè lên ảnh (Google Dịch) · Google Lens */
@@ -77,6 +81,8 @@
   let tr = $state<{ blocks: TrBlock[]; show: boolean; to: string; src: string } | null>(null);
   let busy = $state<'' | 'ocr' | 'tr' | 'lens'>('');
   let trMenu = $state(false);
+  /** thanh Chữ (như Text actions của Snipping Tool): chép hết · dịch / gốc · ngôn ngữ, dùng chung cho chữ gốc và bản dịch */
+  let txt = $state(false);
   let trTo = $state(typeof localStorage !== 'undefined' ? localStorage.getItem('synk.trTo') ?? 'vi' : 'vi');
   const LANGS: Record<string, string> = { vi: 'Tiếng Việt', en: 'English', ja: 'tiếng Nhật', 'zh-CN': 'tiếng Trung', 'zh-TW': 'tiếng Trung', ko: 'tiếng Hàn', fr: 'tiếng Pháp', de: 'tiếng Đức', ru: 'tiếng Nga', th: 'tiếng Thái' };
   const langName = (l: string) => LANGS[l] ?? (l || '?');
@@ -87,7 +93,7 @@
   let ocrP: { key: string; p: Promise<OcrRes | null> } | null = null;
   let stage = $state('');
   /* 0.7.4: chọn chữ kiểu Live Text — từ OCR (toạ độ ảnh toàn màn, thứ tự đọc), đoạn đang bôi đen [đầu, cuối] */
-  type LW = OWord & { li: number; wi: number };   // 09/12: mỗi phần tử = 1 ký tự (wi = số thứ tự từ)
+  type LW = OWord & { li: number; wi: number; soft?: boolean };   // 09/12: mỗi phần tử = 1 ký tự (wi = số thứ tự từ)
   let words: LW[] = [];
   let tsel = $state<[number, number] | null>(null);
   let tAnchor = $state<number | null>(null);
@@ -104,7 +110,7 @@
 
   /* ---------- nạp ảnh ---------- */
   async function load() {
-    phase = 'pick'; sel = null; shapes = []; redo = []; cur = null; textAt = null; saved = ''; hover = null; dragFrom = null; clearInterval(countT);
+    txt = false; phase = 'pick'; sel = null; shapes = []; redo = []; cur = null; textAt = null; saved = ''; hover = null; dragFrom = null; clearInterval(countT);
     tr = null; trMenu = false; busy = '';
     shape = 'rect'; // 0.6.2: y như Snipping Tool — mỗi lần bấm phím đều bắt đầu ở Chữ nhật, chưa có khung nào
     ocrP = null; stage = '';
@@ -120,6 +126,12 @@
       m = { w: innerWidth, h: innerHeight, wins: [{ x: 80, y: 60, w: 560, h: 380 }, { x: 420, y: 220, w: 620, h: 420 }], monitors: [{ x: 0, y: 0, w: innerWidth, h: innerHeight }], id: Date.now(), kind: new URLSearchParams(location.search).get('k') ?? 'img' };
       bgra = new Uint8Array(m.w * m.h * 4);
       for (let i = 0; i < bgra.length; i += 4) { const x = (i / 4) % m.w, y = Math.floor(i / 4 / m.w); bgra[i] = 60 + (x % 255) / 3; bgra[i + 1] = 40 + (y % 255) / 3; bgra[i + 2] = 50; bgra[i + 3] = 255; }
+      const f = document.createElement('canvas'); f.width = m.w; f.height = m.h; const x = f.getContext('2d')!;
+      x.putImageData(new ImageData(new Uint8ClampedArray(bgra.buffer), m.w, m.h), 0, 0);
+      x.fillStyle = '#f4f4f2'; x.beginPath(); x.roundRect(90, 90, Math.min(620, m.w - 180), 300, 14); x.fill(); x.fillStyle = '#1d1d1f'; x.textBaseline = 'top';
+      for (const [t, lx, ly, h] of FAKE) { x.font = `600 ${h * 0.82}px "Segoe UI",sans-serif`; x.fillText(t, lx, ly); }
+      const d = x.getImageData(0, 0, m.w, m.h).data; for (let i = 0; i < d.length; i += 4) { bgra[i] = d[i + 2]; bgra[i + 1] = d[i + 1]; bgra[i + 2] = d[i]; }
+      for (let i = 3; i < bgra.length; i += 4) bgra[i] = 255;
     }
     if (!m) { wait = false; return; }
     const t1 = performance.now();
@@ -177,9 +189,12 @@
     if (s.t === 'rect') { const r = norm(s.a, s.b); ctx.lineWidth = s.w; ctx.strokeRect(r.x, r.y, r.w, r.h); }
     else if (s.t === 'ellipse') { const r = norm(s.a, s.b); ctx.lineWidth = s.w; ctx.beginPath(); ctx.ellipse(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, r.h / 2, 0, 0, 7); ctx.stroke(); }
     else if (s.t === 'arrow') {
-      const [x1, y1] = s.a, [x2, y2] = s.b, ang = Math.atan2(y2 - y1, x2 - x1), hl = Math.max(12, s.w * 4.2);
-      ctx.lineWidth = s.w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2 - Math.cos(ang) * hl * 0.6, y2 - Math.sin(ang) * hl * 0.6); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(x2, y2); ctx.lineTo(x2 - hl * Math.cos(ang - 0.42), y2 - hl * Math.sin(ang - 0.42)); ctx.lineTo(x2 - hl * Math.cos(ang + 0.42), y2 - hl * Math.sin(ang + 0.42)); ctx.closePath(); ctx.fill();
+      const st = s.st ?? 'line', hl = Math.max(12, s.w * 4.2), line = arrowLine(s.a, s.b, st, s.bend);
+      const head = (tip: P, ang: number) => { ctx.beginPath(); ctx.moveTo(tip[0], tip[1]); for (const d of [-0.42, 0.42]) ctx.lineTo(tip[0] - hl * Math.cos(ang + d), tip[1] - hl * Math.sin(ang + d)); ctx.closePath(); ctx.fill(); };
+      const e = trimEnd(line, hl * 0.6); let pts = e.pts, back: number | null = null;
+      if (st === 'both') { const q = trimEnd([...pts].reverse(), hl * 0.6); pts = q.pts; back = q.ang; }
+      ctx.lineWidth = s.w; ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+      head(s.b, e.ang); if (back !== null) head(s.a, back);
     } else if (s.t === 'pen' || s.t === 'marker') {
       if (s.t === 'marker') { ctx.globalAlpha = 0.38; ctx.lineCap = 'square'; }
       ctx.lineWidth = s.t === 'marker' ? s.w * 3.2 : s.w; ctx.beginPath();
@@ -267,12 +282,13 @@
     if (isTauri) {
       r = await call<OcrRes>('cap_ocr', { x: s0.x, y: s0.y, w: s0.w, h: s0.h }); // 0.7.2: Rust cắt từ ảnh đang giữ
     } else { // trình duyệt: chữ giả để chỉnh giao diện
-      const L = (t: string, x: number, y: number, h = 22) => {
-        const cw = h * 0.48, ws: OWord[] = []; let i = 0;
-        for (const wd of t.split(' ')) { ws.push({ text: wd, x: x + i * cw, y, w: wd.length * cw, h }); i += wd.length + 1; }
-        return { text: t, x, y, w: t.length * cw, h, words: ws };
+      const c = document.createElement('canvas').getContext('2d')!;
+      const L = ([t, x, y, h]: (typeof FAKE)[number]) => {
+        c.font = `600 ${h * 0.82}px "Segoe UI",sans-serif`; const ws: OWord[] = []; let pre = '';
+        for (const wd of t.split(' ')) { ws.push({ text: wd, x: x - s0.x + c.measureText(pre).width, y: y - s0.y, w: c.measureText(wd).width, h }); pre += wd + ' '; }
+        return { text: t, x: x - s0.x, y: y - s0.y, w: c.measureText(t).width, h, words: ws };
       };
-      r = { lang: 'en-US', langs: ['en-US'], lines: [L('Open the settings page to', 20, 24), L('change your display options.', 20, 54), L('Save', 30, 120, 18)] };
+      r = { lang: 'en-US', langs: ['en-US'], lines: FAKE.filter(f => f[1] >= s0.x && f[2] >= s0.y && f[2] + f[3] <= s0.y + s0.h).map(L) };
     }
     r.lines = r.lines.filter(l => l.text.trim()).map(l => ({ ...l, x: l.x + s0.x, y: l.y + s0.y, words: l.words?.map(w => ({ ...w, x: w.x + s0.x, y: w.y + s0.y })) }));
     return r;
@@ -350,6 +366,7 @@
     ctx.restore();
   }
   async function copyText() {
+    if (tr?.show) { await copyTr(); return; }
     if (busy) return; busy = 'ocr';
     try {
       const r = await getOcr(), t = r?.lines.map(l => l.text).join('\n') ?? '';
@@ -360,8 +377,8 @@
   }
   async function translate(to = trTo) {
     if (busy) return;
-    trMenu = false;
-    if (tr && tr.to === to) { tr.show = !tr.show; draw(); commitSoon(60); return; } // bấm lại = xem bản gốc / bản dịch
+    trMenu = false; txt = true; tool = 'sel'; pal = false;
+    if (tr && tr.to === to) { if (!tr.show) { tr.show = true; reWords(); draw(); commitSoon(60); } return; }
     busy = 'tr';
     const t0 = performance.now(); let tO = 0;
     try {
@@ -375,16 +392,16 @@
       }
       stage = 'Đang dịch…';
       let res: { out: string[]; src: string };
-      try { res = isTauri ? await call('cap_translate', { texts: bl.map(b => b.src), to }) : { out: bl.map(b => `[${to}] ${b.src}`), src: 'en' }; }
+      try { res = isTauri ? await call('cap_translate', { texts: bl.map(b => b.src), to }) : { out: bl.map(b => (to === 'vi' && FAKE_VI[b.src]) || b.src), src: 'en' }; }
       catch (e) { // dự phòng: Google Dịch bị đổi / chặn → mở trang Google Dịch, chữ nằm sẵn trong clipboard
         if (isTauri) { await call('clip_text', { text: bl.map(b => b.src).join('\n') }); await call('cap_open_translate', { to }); }
         say(`Google Dịch lỗi (${e}) — đã mở translate.google.com, chữ đã chép sẵn: Ctrl+V`); return;
       }
       bl.forEach((b, i) => (b.out = res.out[i] ?? ''));
       tr = { blocks: bl, show: true, to, src: res.src };
-      draw(); commitSoon(60);
+      reWords(); draw(); commitSoon(60);
       if (isTauri) call('cap_perf', { file: 'dich', msg: `bấm Dịch → hiện bản dịch: ${Math.round(performance.now() - t0)}ms (chờ OCR ${Math.round(tO)}ms)` });
-      say(`Đã dịch ${bl.length} đoạn: ${langName(res.src)} → ${langName(to)} · bấm lại để xem bản gốc`);
+      say(`Đã dịch ${langName(res.src)} → ${langName(to)}. Kéo chuột để chọn chữ, hoặc bấm Chép hết`);
     } catch (e) { say('Lỗi dịch: ' + e); } finally { busy = ''; stage = ''; }
   }
   function setTo(to: string) {
@@ -394,7 +411,7 @@
   async function copyTr() {
     trMenu = false;
     if (!tr) return;
-    const t = tr.blocks.map(b => b.out).join('\n');
+    const t = tr.blocks.map(b => b.out).filter(Boolean).join('\n');
     if (isTauri) await call('clip_text', { text: t });
     say('Đã chép bản dịch (Ctrl+V để dán)');
   }
@@ -422,6 +439,7 @@
   /** OCR vùng hiện tại (dùng chung lượt chạy ngầm) → danh sách từ để bôi đen */
   function loadWords(ms = 0) {
     clearTimeout(wordsT);
+    if (tr?.show) { trWords(); return; }
     wordsT = setTimeout(() => {
       const key = selKey();
       getOcr().then(r => {
@@ -435,6 +453,33 @@
       }).catch(() => {});
     }, ms) as unknown as number;
   }
+  /** chữ của bản dịch đang vẽ đè → bôi đen và chép được như chữ gốc */
+  function trWords() {
+    if (!tr || !cv) return;
+    const ctx = cv.getContext('2d')!; words = []; let li = 0, wi = 0;
+    ctx.save();
+    for (const b of tr.blocks) {
+      if (!b.out) continue;
+      const { fs, lines } = layoutTr(ctx, b), lh = fs * 1.22, y0 = b.y + (b.h - lines.length * lh) / 2;
+      ctx.font = `600 ${fs}px "Be Vietnam Pro","Segoe UI",sans-serif`;
+      lines.forEach((t, i) => {
+        let pre = '', nw = false;
+        for (const c of t) {
+          const x = ctx.measureText(pre).width; pre += c;
+          if (c === ' ') { nw = true; continue; }
+          if (nw) { wi++; nw = false; }
+          words.push({ text: c, x: b.x + x, y: y0 + i * lh, w: ctx.measureText(pre).width - x, h: lh, li, wi, soft: i > 0 });
+        }
+        li++; wi++;
+      });
+    }
+    ctx.restore(); draw();
+  }
+  function reWords() { tsel = null; tAnchor = null; selTr = null; words = []; loadWords(); }
+  /** mở / tắt thanh Chữ */
+  function textMode() { if (txt) { closeText(); return; } txt = true; tool = 'sel'; pal = false; reWords(); }
+  function closeText() { txt = false; trMenu = false; if (tr?.show) { tr.show = false; commitSoon(60); } reWords(); draw(); }
+  function showOrig() { if (tr?.show) { tr.show = false; reWords(); draw(); commitSoon(60); } }
   /** 09/12: tách 1 từ OCR thành từng ký tự — bề rộng theo tỉ lệ đo bằng font hệ thống, kéo giãn cho khớp khung từ */
   let mctx: CanvasRenderingContext2D | null = null;
   function splitChars(w: OWord, li: number, wi: number) {
@@ -491,7 +536,7 @@
     let out = '';
     for (let i = tsel[0]; i <= tsel[1]; i++) {
       const w = words[i], pw = words[i - 1];
-      if (i > tsel[0]) out += w.li === pw.li ? (w.wi === pw.wi || (cjk(w.text) && cjk(pw.text)) ? '' : ' ') : w.y - (pw.y + pw.h) > Math.max(w.h, pw.h) * 1.2 ? '\n\n' : '\n';
+      if (i > tsel[0]) out += w.li === pw.li ? (w.wi === pw.wi || (cjk(w.text) && cjk(pw.text)) ? '' : ' ') : w.soft ? ' ' : w.y - (pw.y + pw.h) > Math.max(w.h, pw.h) * 1.2 ? '\n\n' : '\n';
       out += w.text;
     }
     return out;
@@ -506,7 +551,7 @@
     const t = selText(); if (!t || selBusy) return;
     selBusy = true;
     try {
-      const r: { out: string[]; src: string } = isTauri ? await call('cap_translate', { texts: [t.replace(/\n+/g, ' ')], to: trTo }) : { out: [`[${trTo}] ${t}`], src: 'en' };
+      const r: { out: string[]; src: string } = isTauri ? await call('cap_translate', { texts: [t.replace(/\n+/g, ' ')], to: trTo }) : { out: [(trTo === 'vi' && FAKE_VI[t.replace(/\n+/g, ' ')]) || `(bản thử) ${t}`], src: 'en' };
       selTr = { out: r.out[0] ?? '', src: r.src };
     } catch (e) { say('Google Dịch lỗi: ' + e); } finally { selBusy = false; }
   }
@@ -516,7 +561,7 @@
   }
   async function copySelTr() { if (!selTr) return; if (isTauri) await call('clip_text', { text: selTr.out }); say('Đã chép bản dịch (Ctrl+V để dán)'); }
   // cầm bút / khung / mũi tên → tắt bôi chữ
-  $effect(() => { if (tool !== 'sel') untrack(() => { if (tsel || overText) { tsel = null; tAnchor = null; overText = false; selTr = null; draw(); } }); });
+  $effect(() => { if (tool !== 'sel') untrack(() => { txt = false; trMenu = false; if (tsel || overText) { tsel = null; tAnchor = null; overText = false; selTr = null; draw(); } }); });
   /** vị trí thanh nhỏ cạnh vùng bôi đen (px CSS): trên dòng đầu, không đủ chỗ thì dưới dòng cuối */
   const ltBar = $derived.by(() => {
     if (!tsel || tAnchor !== null || phase !== 'edit' || tool !== 'sel' || !meta) return null;
@@ -525,7 +570,7 @@
     const x0 = Math.min(...bands.map(b => b.x)) / K, x1 = Math.max(...bands.map(b => b.x + b.w)) / K;
     const left = Math.max(120, Math.min((x0 + x1) / 2, innerWidth - 120));
     // đủ chỗ phía trên (thanh + bản dịch ~200 px) → neo đáy thanh trên dòng đầu, có bản dịch thì dãn lên, không che chữ
-    return f.y / K > 210 ? { left, pos: `bottom:${innerHeight - f.y / K + 8}px` } : { left, pos: `top:${(l.y + l.h) / K + 10}px` };
+    return f.y / K > 210 && !txt ? { left, pos: `bottom:${innerHeight - f.y / K + 8}px` } : { left, pos: `top:${(l.y + l.h) / K + 10}px` };
   });
 
   async function commit() {
@@ -539,6 +584,13 @@
     if (!isTauri) { say(`Đã chép vào bộ nhớ đệm · ${sel.w} × ${sel.h}`); return; }
     try { saved = await call<string>('cap_commit', body); say(`Đã chép vào bộ nhớ đệm · ${sel.w} × ${sel.h} · đã lưu`); }
     catch (e) { say('Lỗi: ' + e); }
+  }
+  /** chuyển sang quay đúng vùng đang khoanh */
+  function toRec() { kind = 'vid'; phase = 'ready'; pal = false; trMenu = false; txt = false; tr = null; shapes = []; clearText(); draw(); }
+  /** Lưu ra ổ đĩa / thư mục tự chọn (app: hộp chọn của Windows, nhớ thư mục lần trước) */
+  async function saveAs() {
+    if (!isTauri) { say('Bản thử: app sẽ mở hộp chọn ổ đĩa, thư mục rồi lưu ảnh'); return; }
+    await commit(); await call('cap_save_as');
   }
   async function finish(discard = false) {
     clearTimeout(commitT);
@@ -600,7 +652,8 @@
     sel = clip(norm([x1, y1], [x2, y2])); draw();
   }
   function down(e: PointerEvent) {
-    if (e.button !== 0 || textAt || wait) return;
+    if (textAt) { textDone(true); return; }
+    if (e.button !== 0 || wait) return;
     pal = false;
     { const ed = edgeAt(pt(e)); if (ed && sel) { cv.setPointerCapture(e.pointerId); rz = { e: ed, s0: { ...sel }, p0: pt(e) }; return; } }
     const p = pt(e); mouse = p;
@@ -623,7 +676,8 @@
       if (tool === 'text') { textAt = { x: e.clientX, y: e.clientY, p }; textVal = ''; return; }
       if (tool === 'num') { shapes = [...shapes, { t: 'num', a: p, n: shapes.filter(s => s.t === 'num').length + 1, c: color, w: WIDTHS[wi] }]; draw(); commitSoon(); return; }
       if (tool === 'sel') return;   // Chọn chữ không vẽ hình
-      cur = tool === 'pen' || tool === 'marker' ? { t: tool, pts: [p], c: color, w: WIDTHS[wi] } : { t: tool, a: p, b: p, c: color, w: WIDTHS[wi] };
+      cur = tool === 'pen' || tool === 'marker' ? { t: tool, pts: [p], c: color, w: WIDTHS[wi] } : { t: tool, a: p, b: p, c: color, w: WIDTHS[wi], ...(tool === 'arrow' ? { st: astyle } : {}) };
+      path = [p];
     }
   }
   function move(e: PointerEvent) {
@@ -659,6 +713,7 @@
         let b = p;
         if (e.shiftKey && (cur.t === 'rect' || cur.t === 'ellipse' || cur.t === 'blur')) { const s = Math.max(Math.abs(p[0] - cur.a[0]), Math.abs(p[1] - cur.a[1])); b = [cur.a[0] + Math.sign(p[0] - cur.a[0]) * s, cur.a[1] + Math.sign(p[1] - cur.a[1]) * s]; }
         cur.b = b;
+        if (cur.t === 'arrow' && cur.st === 'curve') { path.push(p); cur.bend = bendOf(path, cur.a, b); }
       }
       draw();
     }
@@ -697,7 +752,7 @@
   }
   function undo() { const s = shapes.at(-1); if (!s) return; redo.push(s); shapes = shapes.slice(0, -1); draw(); commitSoon(); }
   function redoIt() { const s = redo.pop(); if (!s) return; shapes = [...shapes, s]; draw(); commitSoon(); }
-  function reselect() { clearText(); sel = null; shapes = []; redo = []; tr = null; trMenu = false; phase = 'pick'; draw(); }
+  function reselect() { txt = false; clearText(); sel = null; shapes = []; redo = []; tr = null; trMenu = false; phase = 'pick'; draw(); }
   function fullMonitor() {
     const m = meta?.monitors.find(m => inside(mouse, m)) ?? (meta ? { x: 0, y: 0, w: meta.w, h: meta.h } : null);
     if (m) chosen(m);
@@ -743,6 +798,13 @@
     }, 1000) as unknown as number;
   }
 
+  /** thanh Chữ: trên vùng chọn, hết chỗ thì nằm trong mép trên */
+  const txBar = $derived.by(() => {
+    if (!sel || !meta || !bar) return null;
+    const K = meta.w / innerWidth, y = sel.y / K, top = y - 54;
+    return { left: Math.max(190, Math.min((sel.x + sel.w / 2) / K, innerWidth - 190)), top: top > 8 && bar.top > y ? top : y + 10 };
+  });
+
   function key(e: KeyboardEvent) {
     if (kind === 'col') return;   // ColorPick tự nhận phím
     if (textAt) { if (e.key === 'Enter') textDone(true); else if (e.key === 'Escape') textDone(false); return; }
@@ -751,11 +813,13 @@
       e.preventDefault();
       if (pal) { pal = false; return; }
       if (trMenu) { trMenu = false; return; }
+      if (txt && !tsel) { closeText(); return; }
       if (tsel) { tsel = null; selTr = null; draw(); return; } // Esc bỏ chọn chữ trước, lần nữa mới đóng
       if (phase === 'count') { clearInterval(countT); phase = 'ready'; draw(); return; }
       finish(phase !== 'edit'); return;
     }
     if (e.key === 'Enter') { if (phase === 'ready') startRec(); else if (phase !== 'count') finish(false); return; }
+    if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); if (phase === 'edit') saveAs(); return; }
     if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
     if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); redoIt(); return; }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); if (phase === 'edit') copyText(); return; }
@@ -785,7 +849,7 @@
 <svelte:window onkeydown={key} onresize={draw} />
 <div class="cap" class:pick={phase !== 'edit'}>
   {#if wait}<div class="cap-wait"></div>{/if}
-  <canvas bind:this={cv} onpointerdown={down} onpointermove={move} onpointerup={up} style="cursor:{edgeHov ? CUR[edgeHov] : phase === 'edit' ? (tool === 'text' || (tool === 'sel' && (overText || tAnchor !== null)) ? 'text' : tool === 'sel' ? 'default' : 'crosshair') : 'crosshair'}"></canvas>
+  <canvas bind:this={cv} onmousedown={e => e.preventDefault()} onpointerdown={down} onpointermove={move} onpointerup={up} style="cursor:{edgeHov ? CUR[edgeHov] : phase === 'edit' ? (tool === 'text' || (tool === 'sel' && (overText || tAnchor !== null)) ? 'text' : tool === 'sel' ? 'default' : 'crosshair') : 'crosshair'}"></canvas>
   {#if kind === 'col' && meta && base && !wait}<ColorPick {base} w={meta.w} h={meta.h} onclose={() => finish(true)} />{/if}
   {#if meta && (phase === 'pick' || phase === 'drag' || phase === 'ready')}
     <div class="cap-top">
@@ -840,30 +904,33 @@
           <button class:on={tool === t.id} title={t.tip} onclick={() => (tool = t.id)}><svg viewBox="0 0 24 24"><path d={t.d} /></svg></button>
         {/each}
         {#if tool === 'text'}
-          {@const cur = TSTYLES.find(x => x.id === tstyle)!}
-          <button class="aa st-{tstyle}" title="Kiểu chữ: {cur.tip} — bấm để đổi" style="--sw:{color};--ink:{ink(color)}"
-            onclick={() => (tstyle = TSTYLES[(TSTYLES.findIndex(x => x.id === tstyle) + 1) % TSTYLES.length].id)}><span>Aa</span></button>
+          <span class="sep"></span>
+          {#each TSTYLES as x}<button class="aa st-{x.id}" class:on={tstyle === x.id} title={x.tip} aria-label={x.tip} style="--sw:{color};--ink:{ink(color)}" onclick={() => (tstyle = x.id)}><span>Aa</span></button>{/each}
+        {:else if tool === 'arrow'}
+          <span class="sep"></span>
+          {#each ARROWS as x}<button class:on={astyle === x.id} title={x.tip} aria-label={x.tip} onclick={() => (astyle = x.id)}><svg viewBox="0 0 24 24"><path d={x.d} /></svg></button>{/each}
         {/if}
       </div>
-      <button class="pal-b" class:on={pal} title="Màu và độ dày nét" onclick={() => { pal = !pal; trMenu = false; }} style="--sw:{color}"><i style="--d:{6 + wi * 3}px"></i></button>
+      <button class="pal-b" class:on={pal} title="Màu và độ dày nét" onclick={() => { pal = !pal; trMenu = false; }} style="--sw:{color}" aria-label="Màu và độ dày nét"><svg class="stk" viewBox="0 0 24 24"><path d="M4 15c3-9 6-9 8-3s5 5 8-3" style="stroke:{color};stroke-width:{[2, 3.4, 5][wi]}" /></svg><svg class="dn" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" /></svg></button>
       </div>
       <div class="cb-r">
       <div class="cb-g">
-        <button class:busy={busy === 'ocr'} title="Copy chữ trong ảnh (Ctrl+Shift+C) — Windows tự đọc, không gửi đi đâu" onclick={copyText} disabled={!!busy}>
-          <svg viewBox="0 0 24 24"><path d="M4 7V4h3M17 4h3v3M20 17v3h-3M7 20H4v-3M8 9h8M8 12h8M8 15h5" /></svg></button>
-        <button class:on={tr?.show} class:busy={busy === 'tr'} title={busy === 'tr' ? stage || 'Đang dịch…' : tr?.show ? 'Xem bản gốc' : `Dịch chữ trong ảnh sang ${langName(trTo)} (gửi lên Google Dịch)`} onclick={() => translate()} disabled={!!busy && busy !== 'tr'}>
-          <svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 3v2M6 5c1 3.5 3.5 6 7 7.5M11 5c-1 3.5-3.5 6-7 7.5M13 21l4-9 4 9M14.5 18h5" /></svg></button>
-        <button class="caret" class:on={trMenu} title="Ngôn ngữ dịch · Dịch bằng Google Lens" onclick={() => { trMenu = !trMenu; pal = false; }}><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" /></svg></button>
+        <button class="tl" class:on={txt && !tr?.show} title="Chọn, chép chữ trong ảnh" onclick={() => (tr?.show ? showOrig() : textMode())} disabled={!!busy}>
+          <svg viewBox="0 0 24 24"><path d="M4 7V4h3M17 4h3v3M20 17v3h-3M7 20H4v-3M8 9h8M8 12h8M8 15h5" /></svg>Chữ</button>
+        <button class="tl" class:on={txt && tr?.show} class:busy={busy === 'tr'} title="Dịch chữ trong ảnh sang {langName(trTo)} rồi chọn, chép được (chữ được gửi lên Google Dịch)" onclick={() => (txt && tr?.show ? closeText() : translate())} disabled={!!busy}>
+          <svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 3v2M6 5c1 3.500 3.500 6 7 7.500M11 5c-1 3.500-3.500 6-7 7.500M13 21l4-9 4 9M14.500 18h5" /></svg>{busy === 'tr' ? 'Đang dịch' : 'Dịch'}</button>
         <button class:busy={busy === 'lens'} title="Tìm ảnh này bằng Google Lens (ảnh được gửi lên Google)" onclick={() => lens('search')} disabled={!!busy}>
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" /><path d="M20 20l-4.5-4.5" /></svg></button>
       </div>
+      <button class="rc" title="Quay video đúng vùng đang khoanh" onclick={toRec}><i></i>Quay</button>
       <span class="sep"></span>
       <button title="Hoàn tác (Ctrl+Z)" onclick={undo} disabled={!shapes.length}><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg></button>
       <button title="Làm lại (Ctrl+Y)" onclick={redoIt}><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></svg></button>
       <button title="Khoanh vùng khác" onclick={reselect}><svg viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" /></svg></button>
       <button class="del" title="Bỏ ảnh này (xoá file vừa lưu)" onclick={() => finish(true)}><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg></button>
       <span class="sep"></span>
-      <button class="ok" title="Xong (Enter) — ảnh đã ở trong bộ nhớ đệm" onclick={() => finish(false)}><svg viewBox="0 0 24 24"><path d="M5 12l5 5L19 7" /></svg>Xong</button>
+      <button class="sv" title="Lưu ra ổ đĩa hoặc thư mục bạn chọn (Ctrl+S)" onclick={saveAs}><svg viewBox="0 0 24 24"><path d="M12 4v10M8 10.500l4 4 4-4M4 16v2.500A1.500 1.500 0 0 0 5.500 20h13a1.500 1.500 0 0 0 1.500-1.500V16" /></svg>Lưu</button>
+      <button class="ok" title="Copy ảnh (Enter), dán được ngay bằng Ctrl+V" onclick={() => finish(false)}><svg viewBox="0 0 24 24"><path d="M8 8h11v12H8zM5 16V4h11" /></svg>Copy</button>
       <button class="x" title="Thoát (Esc) — ảnh vẫn đã chép + lưu" aria-label="Thoát" onclick={() => finish(false)}><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
       </div>
     </div>
@@ -874,22 +941,24 @@
       </div>
     {/if}
   {/if}
-  {#if trMenu && bar && phase === 'edit'}
-    <div class="cap-menu" style="left:{bar.left}px;{bar.top > innerHeight / 2 ? `bottom:${innerHeight - bar.top + 8}px` : `top:${bar.top + barH + 8}px`}">
-      <small>Dịch sang</small>
-      {#each ['vi', 'en'] as l}
-        <button class:on={trTo === l} onclick={() => setTo(l)}><i>{#if trTo === l}<Gi k="check" />{/if}</i>{langName(l)}{l === 'vi' ? ' (tự nhận ngôn ngữ gốc)' : ''}</button>
-      {/each}
-      {#if tr}<button onclick={copyTr}><i></i>Chép bản dịch dạng chữ</button>{/if}
-      <hr />
-      <button onclick={() => lens('translate')}><i></i>Dịch bằng Google Lens<em>chữ Việt, Trung, Nhật… (Windows chỉ đọc được chữ Anh)</em></button>
+  {#if txt && txBar && phase === 'edit'}
+    <div class="cap-tx" style="left:{txBar.left}px;top:{txBar.top}px">
+      <button onclick={copyText} disabled={!!busy} title="Chép toàn bộ {tr?.show ? 'bản dịch' : 'chữ trong ảnh'}"><svg viewBox="0 0 24 24"><path d="M8 8h11v12H8zM5 16V4h11" /></svg>Chép hết</button>
+      <div class="tseg"><button class:on={!tr?.show} onclick={showOrig}>Bản gốc</button><button class:on={tr?.show} onclick={() => translate()} disabled={!!busy}>{busy === 'tr' ? 'Đang dịch' : 'Bản dịch'}</button></div>
+      <button class="lg" class:on={trMenu} aria-expanded={trMenu} onclick={() => (trMenu = !trMenu)} title="Dịch sang ngôn ngữ nào">{langName(trTo)}<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" /></svg></button>
+      <button class="tx-x" onclick={closeText} title="Đóng phần chữ (Esc)" aria-label="Đóng phần chữ"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+      {#if trMenu}<div class="cap-menu txm">
+        {#each ['vi', 'en'] as l}<button class:on={trTo === l} onclick={() => setTo(l)}><i>{#if trTo === l}<Gi k="check" />{/if}</i>{langName(l)}</button>{/each}
+        <hr />
+        <button onclick={() => lens('translate')}><i></i>Mở bằng Google Lens<em>khi chữ Việt, Trung, Nhật đọc chưa đúng</em></button>
+      </div>{/if}
     </div>
   {/if}
   {#if ltBar}
     <div class="cap-lt" style="left:{ltBar.left}px;{ltBar.pos}">
       <div class="lt-row">
         <button onclick={copySel} title="Chép phần chữ đã chọn (Ctrl+C)"><svg viewBox="0 0 24 24"><path d="M8 8h11v12H8zM5 16V4h11" /></svg>Chép</button>
-        <button onclick={trSel} disabled={selBusy} title="Dịch phần chọn sang {langName(trTo)} (chữ được gửi lên Google Dịch)"><svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 3v2M6 5c1 3.5 3.5 6 7 7.5M11 5c-1 3.5-3.5 6-7 7.5M13 21l4-9 4 9M14.5 18h5" /></svg>{selBusy ? 'Đang dịch…' : 'Dịch'}</button>
+        {#if !tr?.show}<button onclick={trSel} disabled={selBusy} title="Dịch phần chọn sang {langName(trTo)} (chữ được gửi lên Google Dịch)"><svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 3v2M6 5c1 3.5 3.5 6 7 7.5M11 5c-1 3.5-3.5 6-7 7.5M13 21l4-9 4 9M14.5 18h5" /></svg>{selBusy ? 'Đang dịch…' : 'Dịch'}</button>{/if}
         <button onclick={searchSel} title="Tìm phần chữ này trên Google (mở trình duyệt)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" /><path d="M20 20l-4.5-4.5" /></svg>Tìm Google</button>
       </div>
       {#if selTr}

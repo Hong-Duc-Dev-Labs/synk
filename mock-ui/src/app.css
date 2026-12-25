@@ -599,7 +599,7 @@ code{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 .cap-bar .aa.st-outline span{color:var(--sw);-webkit-text-stroke:3px var(--ink);paint-order:stroke fill}
 .cap-bar .aa.st-box span{background:var(--sw);color:var(--ink)}
 .cap-bar .aa.st-soft span{background:rgba(255,255,255,.14);color:var(--sw)}
-.cap-text{font-weight:600;font-family:var(--ui)}
+.cap-text{font-weight:600;font-family:var(--ui);field-sizing:content}
 .cap-text.st-outline{color:var(--sw);-webkit-text-stroke:4px var(--ink);paint-order:stroke fill;background:transparent}
 .cap-text.st-box{background:var(--sw);color:var(--ink);border-style:solid;border-color:transparent;border-radius:.38em}
 .cap-text.st-soft{background:rgba(17,17,17,.55);color:var(--sw);border-style:solid;border-color:transparent;border-radius:.38em}
@@ -996,6 +996,7 @@ body.bdragging,body.bdragging *{cursor:grabbing !important;user-select:none}
 .hdev2{flex:1;min-height:0;display:flex;flex-direction:column}
 .hdev2 .dgrid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));grid-auto-rows:minmax(0,1fr);gap:10px;overflow:auto;align-content:stretch}
 .hdev2 .dcard{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px;min-height:0;overflow:hidden;border-radius:14px;background:var(--s3);transition:background .15s}
+.hdev2 .dcard{cursor:pointer}
 .hdev2 .dcard:hover{background:var(--s1)}
 .hdev2 .pic{all:unset;cursor:pointer;align-self:stretch;flex:1;min-height:34px;position:relative;display:block;border-radius:10px;background:radial-gradient(circle at 50% 60%,rgba(255,255,255,.06),transparent 70%)}
 /* 1.0.16: ảnh đã cắt sát viền, cùng chiều cao 84 % khung (trần 150px) → các thẻ đều nhau */
@@ -1155,3 +1156,32 @@ section.card.dtop.cp .tq-c,section.card.dtop.cp .tq-wide{padding:6px 10px;gap:5p
 .tq-t.tq-sw.on{opacity:1}
 /* Seiren thẻ trên — quầng blur bị cắt thành khối chữ nhật sau đầu mic → bỏ quầng, giữ màu trên lưới đèn + bóng sàn */
 .sxw .aura{display:none}
+
+/* ===== khung chụp: nút màu là nét vẽ, nút quay đỏ có chữ (trước: chấm đỏ của nút màu trông như nút quay) ===== */
+.cap-bar .pal-b{display:flex;align-items:center;gap:0;padding:0 4px 0 6px;height:32px;border-radius:10px;background:rgba(255,255,255,.07)}
+.cap-bar .pal-b .stk{width:24px;height:24px} .cap-bar .pal-b .dn{width:12px;height:12px;opacity:.7}
+.cap-bar .rc{display:flex;align-items:center;gap:6px;height:30px;padding:0 12px 0 10px;border-radius:999px;background:#e5383b;color:#fff;font:600 12px var(--ui)}
+.cap-bar .rc:hover{background:#f24a4d;color:#fff}
+.cap-bar .rc i{width:9px;height:9px;border-radius:50%;background:#fff}
+.cap-bar .sv{display:flex;align-items:center;gap:6px;height:32px;padding:0 12px 0 9px;border-radius:999px;background:rgba(255,255,255,.1);color:#fff;font:600 12.5px var(--ui)}
+
+/* ===== Trang chủ: hơn 3 thiết bị thì chia 2 hàng ===== */
+.hdev2 .dgrid.many{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.hdev2 .dgrid.many .dcard{grid-column:span 2;padding:6px 10px 6px 6px;gap:10px}
+.hdev2 .dgrid.many.n5 .dcard:nth-child(n+4){grid-column:span 3}
+.hdev2 .dgrid.many .pic{width:52px;min-height:0} .hdev2 .dgrid.many .dinfo{gap:4px}
+.hdev2 .dgrid.many .dn span{display:none} .hdev2 .dgrid.many .dn b{font-size:12px}
+.hdev2 .dgrid.many .dinfo{display:grid;grid-template-columns:auto 1fr;align-items:center;justify-items:start;gap:4px 8px} .hdev2 .dgrid.many .dn{grid-column:1/-1}
+.hdev2 .dgrid.many .dst{font-size:10px}
+.titlebar .tbr{display:flex;align-items:center;gap:1px;flex:none}
+.titlebar .tbr .wbtn svg:not(.wi){width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.cap-bar .tl{display:flex;align-items:center;gap:6px;padding:0 10px 0 7px;font:600 12px var(--ui)}
+.cap-tx{position:fixed;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px;border-radius:999px;background:rgba(24,24,27,.97);border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 40px rgba(0,0,0,.5);white-space:nowrap;z-index:5}
+.cap-tx > button,.cap-tx .tseg button{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:999px;color:#e4e4e7;font:600 12px var(--ui)}
+.cap-tx > button:hover{background:rgba(255,255,255,.1)} .cap-tx button:disabled{opacity:.5;cursor:default} .cap-tx button:focus-visible{outline:2px solid #32c879}
+.cap-tx svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.cap-tx .tseg{display:flex;padding:3px;border-radius:999px;background:rgba(255,255,255,.08)} .cap-tx .tseg button{height:24px} .cap-tx .tseg .on{background:#f4f4f5;color:#111}
+.cap-tx .lg{padding-right:6px} .cap-tx .tx-x{padding:0 7px}
+.cap-tx .txm{position:absolute;top:44px;right:0;left:auto;transform:none;min-width:250px;white-space:normal}
+.titlebar .tbr .wbtn{width:27px;min-width:27px;padding:0}
+.titlebar .tbr :is(.eco,.bento) .wbtn{width:27px;height:27px}

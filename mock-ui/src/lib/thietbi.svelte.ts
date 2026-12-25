@@ -1,3 +1,4 @@
+import { isSsd, ssdPlug, ssdStatus, type SsdId } from './ssd.svelte';
 // 09/12 — tab Thiết bị (bản web để thử trước khi chuyển GPUI; dữ liệu giả). Bám hành vi bản Rust `crates\synk\src\thietbi.rs`:
 // - mỗi lệnh ghi xếp hàng, chạy lần lượt (~0,6 s/lệnh như đo trên máy thật), thanh trên báo "còn N việc chờ";
 // - kiểm giới hạn TRƯỚC khi gửi (DPI 100–35000, polling 125/500/1000/2000/4000/8000);
@@ -303,7 +304,7 @@ export function peakDb(b: Band, f: number, fs = 48000) {
 
 
 /* ---------- danh mục thiết bị hỗ trợ + quét (bản web: giả lập thiết bị nào đang cắm) ---------- */
-export type DevId = 'mx' | 'viper' | 'seiren' | 'tp35';
+export type DevId = 'mx' | 'viper' | 'seiren' | 'tp35' | SsdId;
 export type Sec = { k: string; name: string; ico: string; d: string };
 export const DEVICES: { id: DevId; name: string; brand: string; kind: string; img?: string; secs: Sec[] }[] = [
   { id: 'mx', name: 'MX Master 3', brand: 'Logitech', kind: 'Chuột', img: 'mx-master-3.png', secs: [
@@ -329,12 +330,24 @@ export const DEVICES: { id: DevId; name: string; brand: string; kind: string; im
     { k: 'mic', name: 'Đang phát', ico: 'speaker', d: 'Mức âm lượng nhảy theo nhạc' },   // TP35 Pro không có mic → đồng hồ mức phát
     { k: 'flt', name: 'Bộ lọc DAC', ico: 'filter', d: 'Chất âm, cân bằng L/R' },
   ] },
+  { id: 't7s', name: 'T7 Shield 4 TB', brand: 'Samsung', kind: 'Ổ SSD', secs: [
+    { k: 'main', name: 'Ổ', ico: 'gauge', d: 'Tên, màu, cảnh báo' },
+    { k: 'auto', name: 'Khi cắm và tháo', ico: 'power', d: 'Font, sao lưu, nhắc tháo' },
+    { k: 'perf', name: 'Cách ghi', ico: 'pulse', d: 'Chính sách ghi, sức khoẻ' },
+  ] },
+  { id: 't7', name: 'T7 1 TB', brand: 'Samsung', kind: 'Ổ SSD', secs: [
+    { k: 'main', name: 'Ổ', ico: 'gauge', d: 'Tên, màu, cảnh báo' },
+    { k: 'auto', name: 'Khi cắm và tháo', ico: 'power', d: 'Font, sao lưu, nhắc tháo' },
+    { k: 'perf', name: 'Cách ghi', ico: 'pulse', d: 'Chính sách ghi, sức khoẻ' },
+  ] },
 ];
 /** chỉ bản web: thiết bị nào "đang cắm" (máy công ty mặc định: MX Master 3 + TP35 + Seiren) */
-export const SIM = $state({ plugged: JSON.parse(localStorage.getItem('synk.simPlugged') || '["mx","tp35","seiren"]') as DevId[] });
+export const SIM = $state({ plugged: JSON.parse(localStorage.getItem('synk.simPlugged2') || '["mx","tp35","seiren","t7s","t7"]') as DevId[] });
+for (const k of ['t7s', 't7'] as const) if (!SIM.plugged.includes(k)) ssdPlug(k, false);
 export function simPlug(k: DevId) {
   SIM.plugged = SIM.plugged.includes(k) ? SIM.plugged.filter(x => x !== k) : [...SIM.plugged, k];
-  localStorage.setItem('synk.simPlugged', JSON.stringify(SIM.plugged)); refresh();
+  if (isSsd(k)) ssdPlug(k, SIM.plugged.includes(k));
+  localStorage.setItem('synk.simPlugged2', JSON.stringify(SIM.plugged)); refresh();
 }
 
 /* ---------- Logitech MX Master 3 (mẫu giao diện; bản thật đi qua HID++ 2.0 của Logitech) ---------- */
@@ -434,8 +447,9 @@ export function mxSet<K extends keyof Mx>(what: string, k: K, v: Mx[K]) { mxWrit
 export function mxFlow<K extends keyof Mx['flow']>(what: string, k: K, v: Mx['flow'][K]) { mxWrite(what, m => { m.flow[k] = v; }); }
 
 /* ---- 09/12: trạng thái gọn 1 thiết bị — dùng chung tab Thiết bị / thẻ trang chủ / khay ---- */
-export type DevSt = { t: string; pct?: number; charging?: boolean; low?: boolean; led?: string };
+export type DevSt = { t: string; pct?: number; charging?: boolean; low?: boolean; led?: string; ssd?: { used: number; temp: number; full: number; hot: number } };
 export function devStatus(id: DevId): DevSt {
+  if (isSsd(id)) return ssdStatus(id);
   if (id === 'mx' && D.mx) return { t: `${D.mx.battery}%`, pct: D.mx.battery, charging: D.mx.charging, low: D.mx.battery <= 15 };
   if (id === 'viper' && D.mouse) return { t: `${D.mouse.battery}%`, pct: D.mouse.battery, charging: D.mouse.charging, low: !D.mouse.charging && D.mouse.battery <= 35 };
   if (id === 'seiren' && D.mic) { const m = D.audio.flatMap(a => a[1]).find(e => e.capture)?.muted ?? false; return { t: m ? 'tắt tiếng' : 'đang thu', low: m }; }

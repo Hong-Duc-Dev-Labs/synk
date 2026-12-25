@@ -9,8 +9,10 @@
   import DevMic from './DevMic.svelte';
   import DevDac from './DevDac.svelte';
   import DevMx from './DevMx.svelte';
+  import DevSsd from './DevSsd.svelte';
   import Lin from './Lin.svelte';
   import Pin from './Pin.svelte';
+  import SsdStat from './SsdStat.svelte';
   import { IMG, CARD } from './devimg';
   onMount(ensureRead);
 
@@ -71,7 +73,7 @@
           <span class="t"><b>{x.name}</b>
             <span class="st" class:low={st.low}>
               {#if st.pct != null}<Pin pct={st.pct} charging={st.charging} size={12} />{/if}
-              {#if st.led}<i class="ld" style="--c:{st.led}"></i>{/if}{st.t}</span></span>
+              {#if st.led}<i class="ld" style="--c:{st.led}"></i>{/if}{#if st.ssd}<SsdStat {...st.ssd} size={11} />{:else}{st.t}{/if}</span></span>
         </button>
       {:else}
         <div class="none"><b>{D.busy ? 'Đang quét…' : 'Chưa thấy thiết bị'}</b>{#if !D.busy}<span>Cắm dây / đầu thu, bật thiết bị rồi bấm ↻</span>{/if}</div>
@@ -122,6 +124,8 @@
             <div class="hi"><DevMouse part="top" /></div>
           </section>
           <DevMouse part="low" />
+        {:else if cur.id === 't7s' || cur.id === 't7'}
+          <DevSsd id={cur.id} {head} />
         {/if}
         <div class="tail"></div>
       {:else}

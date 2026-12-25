@@ -3,12 +3,15 @@
   // TP35 đổi mẫu EQ · Seiren tắt / bật mic · Viper mức DPI · MX Master Easy-Switch 1-2-3.
   import { D, useStage, setMute, mxSet, type DevId } from './thietbi.svelte';
   import EqPick from './EqPick.svelte';
+  import SsdQuick from './SsdQuick.svelte';
   let { id, big = false }: { id: DevId; big?: boolean } = $props();
   const mic = $derived(D.audio.flatMap(a => a[1]).find(e => e.capture));
 </script>
 
 <span class="dq" class:big>
-        {#if id === 'tp35' && D.dac}
+        {#if id === 't7s' || id === 't7'}
+          <SsdQuick {id} {big} />
+        {:else if id === 'tp35' && D.dac}
           <EqPick {big} />
         {:else if id === 'seiren' && mic}
           <button class="q mute" class:off={mic.muted} onclick={() => setMute(mic.id, !mic.muted)} title={mic.muted ? 'Mic đang tắt — bấm để bật' : 'Bấm để tắt tiếng mic'}>

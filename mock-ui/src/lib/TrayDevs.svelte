@@ -6,6 +6,7 @@
   import { D, DEVICES, ensureRead, devStatus, openDev, type DevId } from './thietbi.svelte';
   import { IMG, CARD } from './devimg';
   import Pin from './Pin.svelte';
+  import SsdStat from './SsdStat.svelte';
   import DevQuick from './DevQuick.svelte';
 
   let { open }: { open: (pane?: string) => void } = $props();
@@ -23,7 +24,7 @@
           <span class="ph"><img src={CARD[x.id]} alt="" draggable="false" /></span>
           <span class="t"><b>{x.name}</b><span class="st" class:low={st.low}>
             {#if st.pct != null}<Pin pct={st.pct} charging={st.charging} size={11} />{/if}
-            {#if st.led}<i class="ld" style="--c:{st.led}"></i>{/if}{st.t}</span></span>
+            {#if st.led}<i class="ld" style="--c:{st.led}"></i>{/if}{#if st.ssd}<SsdStat {...st.ssd} size={11} />{:else}{st.t}{/if}</span></span>
         </button>
         <DevQuick id={x.id} />
       </div>
