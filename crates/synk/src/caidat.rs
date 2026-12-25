@@ -2062,16 +2062,17 @@ fn fmt_date(d: &str) -> String {
     d.to_string()
 }
 
-/// "Có gì mới": CHANGELOG.md (## [x] — ngày / ### mục / - dòng, dòng thụt lề nối vào dòng trước). 2 bản đầu, "Xem cả N phiên bản".
-fn news(cx: &App) -> Div {
-    let p = &theme(cx).css;
-    struct Rel {
-        v: String,
-        date: String,
-        groups: Vec<(String, Vec<String>)>,
-    }
+/// Một phiên bản trong CHANGELOG.md; nhóm không có tên khi bản đó chỉ ghi gạch đầu dòng, không có `### mục`.
+struct Rel {
+    v: String,
+    date: String,
+    groups: Vec<(String, Vec<String>)>,
+}
+
+/// Đọc CHANGELOG.md: ## [x] — ngày / ### mục / - dòng, dòng thụt lề nối vào dòng trước. Bỏ BOM ở đầu file.
+fn parse_changelog(md: &str) -> Vec<Rel> {
     let mut rels: Vec<Rel> = Vec::new();
-    for line in CHANGELOG.lines() {
+    for line in md.trim_start_matches('\u{feff}').lines() {
         if let Some(h) = line.strip_prefix("## [") {
             if let Some((v, rest)) = h.split_once(']') {
                 rels.push(Rel { v: v.into(), date: rest.trim_start_matches([' ', '—', '-']).trim().into(), groups: vec![] });
@@ -2090,17 +2091,27 @@ fn news(cx: &App) -> Div {
                 x => x,
             };
             r.groups.push((g.into(), vec![]));
-        } else if let Some(g) = r.groups.last_mut() {
-            if let Some(it) = line.strip_prefix("- ") {
+        } else if let Some(it) = line.strip_prefix("- ") {
+            if r.groups.is_empty() {
+                r.groups.push((String::new(), vec![]));
+            }
+            if let Some(g) = r.groups.last_mut() {
                 g.1.push(it.trim().into());
-            } else if line.starts_with("  ") && !line.trim().is_empty() {
-                if let Some(last) = g.1.last_mut() {
-                    last.push(' ');
-                    last.push_str(line.trim());
-                }
+            }
+        } else if line.starts_with("  ") && !line.trim().is_empty() {
+            if let Some(last) = r.groups.last_mut().and_then(|g| g.1.last_mut()) {
+                last.push(' ');
+                last.push_str(line.trim());
             }
         }
     }
+    rels
+}
+
+/// "Có gì mới": 2 bản đầu trong CHANGELOG.md, "Xem cả N phiên bản".
+fn news(cx: &App) -> Div {
+    let p = &theme(cx).css;
+    let rels = parse_changelog(CHANGELOG);
     let clean = |s: &str| s.replace("**", "").replace('`', "");
     let all = cd(cx).news_all;
     let in_log = rels.iter().any(|r| r.v == capnhat::CUR);
@@ -2133,7 +2144,11 @@ fn news(cx: &App) -> Div {
                     .child(div().ml_auto().text_size(px(10.)).text_color(p.t3).child(fmt_date(&r.date))),
             );
         for (h, items) in &r.groups {
-            let mut g = div().flex().flex_col().mt(px(6.)).child(div().text_size(px(10.)).text_color(p.t3).child(h.clone()));
+            let mut g = div()
+                .flex()
+                .flex_col()
+                .mt(px(6.))
+                .when(!h.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.t3).child(h.clone())));
             for it in items {
                 g = g.child(
                     div()
@@ -2162,7 +2177,25 @@ fn news(cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     // Không dùng `use super::*` để tránh kéo `gpui_kit::*` (có macro `test` của GPUI) che `#[test]`.
-    use super::{quicklink_key_action, QlKeyAction};
+    use super::{parse_changelog, quicklink_key_action, QlKeyAction, CHANGELOG};
+
+    #[test]
+    fn changelog_reads_bom_and_ungrouped_items() {
+        let r = parse_changelog("\u{feff}## [2.0.0] — 2026-12-20\r\n\r\n- a\r\n  b\r\n\r\n## [1.0.0] — 01/12/2026\r\n### Fixed\r\n- c\r\n");
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].v.as_str(), r[0].date.as_str()), ("2.0.0", "2026-12-20"));
+        assert_eq!(r[0].groups, vec![(String::new(), vec!["a b".to_string()])]);
+        assert_eq!(r[1].groups, vec![("Sửa lỗi".to_string(), vec!["c".to_string()])]);
+    }
+
+    #[test]
+    fn changelog_has_content_for_every_release() {
+        let r = parse_changelog(CHANGELOG);
+        assert!(r.iter().any(|r| r.v == crate::capnhat::CUR), "thiếu mục {}", crate::capnhat::CUR);
+        for r in &r {
+            assert!(r.groups.iter().any(|g| !g.1.is_empty()), "bản {} không có nội dung", r.v);
+        }
+    }
 
     #[test]
     fn quicklink_editor_keeps_altgr_symbols() {
