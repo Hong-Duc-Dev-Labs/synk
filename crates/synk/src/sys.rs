@@ -309,6 +309,17 @@ pub fn show_front(h: HWND) {
     force_front(h);
 }
 
+/// Mở lại cửa sổ đang thu nhỏ mà không giành tiêu điểm (dùng khi tự chụp).
+pub fn unminimize(raw: isize) {
+    let h = HWND(raw as *mut core::ffi::c_void);
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_SHOWNOACTIVATE};
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
 /// Hộp thông báo Windows (dùng khi chưa có cửa sổ GPUI).
 pub fn tell_user(msg: &str) {
     use windows::core::HSTRING;

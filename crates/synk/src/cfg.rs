@@ -77,6 +77,14 @@ impl Cfg {
         self.raw.insert("theme".into(), json!(id.to_string()));
         self.save();
     }
+    /// Kiểu nút trượt tháo ổ (Cài đặt › Giao diện)
+    pub fn slider(&self) -> synk_ui::widgets::truot::Kind {
+        synk_ui::widgets::truot::Kind::parse(self.raw.get("slider").and_then(|v| v.as_str()).unwrap_or(""))
+    }
+    pub fn set_slider(&mut self, k: synk_ui::widgets::truot::Kind) {
+        self.raw.insert("slider".into(), json!(k.key()));
+        self.save();
+    }
     /// Bố cục bento đã lưu: (id mẫu hoặc "custom", bố cục). Chưa lưu / hỏng → Mặc định.
     pub fn bento(&self) -> (String, Layout) {
         let id = self.raw.get("bento_preset").and_then(|v| v.as_str()).unwrap_or("def").to_string();

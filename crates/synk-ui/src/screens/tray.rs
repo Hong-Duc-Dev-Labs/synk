@@ -12,6 +12,7 @@ use crate::lcd::{
 };
 use crate::theme::{alpha, skin, theme, Theme};
 use crate::widgets::controls::Eject;
+use crate::widgets::truot;
 use crate::widgets::{label, mono_label, mono_text, ui_text};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -343,6 +344,60 @@ pub struct Tray {
     on_eject_down: Option<Rc<dyn Fn(f32, &mut Window, &mut App)>>,
     eject_drag: f32,
     on_reconnect: Option<OnAct>,
+    hold: Hold,
+    on_hold: Option<OnHold>,
+}
+
+/// App và tiến trình nền đang giữ ổ, hiện ngay trong khay (mock-ui TrayHold.svelte).
+#[derive(Clone, Default)]
+pub struct Hold {
+    pub open: bool,
+    pub apps: Vec<super::home::Blocker>,
+    pub tools: Vec<SharedString>,
+    /// app đang chờ bấm lần hai để buộc tắt
+    pub armed: Option<SharedString>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum HoldAct {
+    Toggle,
+    /// tắt tiến trình nền, đóng lịch sự các app còn lại
+    CloseAll,
+    KillTools,
+    /// đóng lịch sự, app tự hỏi lưu
+    Close(SharedString),
+    /// buộc tắt hoặc thoát hẳn: bấm lần đầu chỉ đổi chữ, bấm lần hai mới làm
+    Kill(SharedString),
+}
+pub type OnHold = Rc<dyn Fn(HoldAct, &mut Window, &mut App)>;
+
+const HOLD_ROW: f32 = 34.;
+const HOLD_LIST: f32 = 170.;
+
+impl Hold {
+    fn count(&self) -> usize {
+        self.apps.len() + self.tools.len()
+    }
+    /// chiều cao khối, chưa tính khe
+    fn height(&self) -> f32 {
+        let rows = self.apps.len() + usize::from(!self.tools.is_empty());
+        if rows == 0 {
+            return 0.;
+        }
+        36. + if self.open { (rows as f32 * HOLD_ROW).min(HOLD_LIST) } else { 0. }
+    }
+}
+
+/// Khối giữa khay (thiết bị + app giữ ổ), chưa tính khe.
+fn mid_h(devs: usize, hold: &Hold) -> f32 {
+    let d = if devs == 0 { 0. } else { devs as f32 * 34. - 4. };
+    let h = hold.height();
+    d + h + if d > 0. && h > 0. { 10. } else { 0. }
+}
+
+/// Khay cần cao bao nhiêu để không hàng nào bị cắt (px).
+pub fn need_h(devs: usize, hold: &Hold, reconnect: bool) -> f32 {
+    let mid = mid_h(devs, hold);
+    270. + 64. + if mid > 0. { mid + 10. } else { 0. } + if reconnect { 42. } else { 0. }
 }
 
 pub type OnGrip = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
@@ -376,7 +431,110 @@ impl Tray {
             on_eject_down: None,
             eject_drag: 0.,
             on_reconnect: None,
+            hold: Hold::default(),
+            on_hold: None,
         }
+    }
+    pub fn hold(mut self, h: Hold, f: impl Fn(HoldAct, &mut Window, &mut App) + 'static) -> Self {
+        self.hold = h;
+        self.on_hold = Some(Rc::new(f));
+        self
+    }
+
+    /// Dòng "N app đang giữ ổ" + danh sách mở ra được.
+    fn hold_view(&self, window: &Window, p: &'static crate::theme::Palette) -> Option<Div> {
+        let h = &self.hold;
+        if h.count() == 0 || self.st.phase != Phase::Live {
+            return None;
+        }
+        let btn = |id: SharedString, text: SharedString, bad: bool, act: Option<HoldAct>| {
+            let f = self.on_hold.clone().zip(act);
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(22.))
+                .px(px(10.))
+                .rounded(px(11.))
+                .bg(p.s3)
+                .child(label(window, text, 10., true, 14.5, if bad { p.bad } else { p.t1 }))
+                .map(|d| match f {
+                    Some((f, a)) => d.cursor_pointer().hover(|s| s.bg(rgb(0xc42b1c))).on_click(move |_, w, cx| f(a.clone(), w, cx)),
+                    None => d.opacity(0.5),
+                })
+        };
+        let row = |short: SharedString, bg: Rgba, fg: Rgba, name: SharedString, sub: SharedString| {
+            div()
+                .h(px(HOLD_ROW))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(6.))
+                .pr(px(4.))
+                .rounded(px(10.))
+                .hover(|s| s.bg(p.s1))
+                .child(div().size(px(22.)).flex_none().rounded(px(7.)).bg(bg).flex().items_center().justify_center().child(ui_text(9., true, 13., fg).child(short)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(ui_text(11., true, 15., p.t1).overflow_hidden().text_ellipsis().child(name))
+                        .child(ui_text(10., false, 13., p.t3).overflow_hidden().text_ellipsis().child(sub)),
+                )
+        };
+        let toggle = self.on_hold.clone();
+        let head = div()
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("hold-who")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(6.))
+                    .cursor_pointer()
+                    .child(icon(if h.open { "cb-caret" } else { "hold-right" }, 12., p.t2))
+                    .child(ui_text(11., true, 16., p.t1).child(format!("{} app đang giữ ổ", h.count())))
+                    .when_some(toggle, |d, f| d.on_click(move |_, w, cx| f(HoldAct::Toggle, w, cx))),
+            )
+            .child(btn("hold-all".into(), "Đóng hết".into(), false, Some(HoldAct::CloseAll)));
+        let mut col = div().flex().flex_col().p(px(4.)).rounded(px(14.)).bg(p.s2).child(head);
+        if h.open {
+            let mut list = div().id("hold-list").flex().flex_col().max_h(px(HOLD_LIST)).overflow_y_scroll();
+            if !h.tools.is_empty() {
+                let names = h.tools.iter().map(|t| t.as_ref()).collect::<Vec<_>>().join(", ");
+                list = list.child(
+                    row(">_".into(), rgb(0x1d2230), rgb(0x9aa7c7), format!("{} tiến trình nền", h.tools.len()).into(), names.into())
+                        .child(btn("hold-tools".into(), "Tắt".into(), false, Some(HoldAct::KillTools))),
+                );
+            }
+            for b in &h.apps {
+                let host = b.act.as_ref() == "Thoát hẳn";
+                let (text, bad, act): (SharedString, bool, _) = if b.busy {
+                    ("Đang đóng".into(), false, None)
+                } else if b.stuck || host {
+                    let again = h.armed.as_ref() == Some(&b.id);
+                    let word = if host { "Thoát hẳn" } else { "Buộc tắt" };
+                    (if again { "Bấm lần nữa".into() } else { word.into() }, true, Some(HoldAct::Kill(b.id.clone())))
+                } else {
+                    ("Đóng".into(), false, Some(HoldAct::Close(b.id.clone())))
+                };
+                let sub = if b.msg.is_empty() { b.why.clone() } else { b.msg.clone() };
+                list = list.child(row(b.short.clone(), b.bg, b.fg, b.name.clone(), sub).child(btn(format!("hold-{}", b.id).into(), text, bad, act)));
+            }
+            col = col.child(list);
+        }
+        Some(col)
     }
     /// Nhấn lên nút trượt tháo; tham số = quãng kéo tối đa (px). Vỏ theo dõi chuột rồi gọi [`Tray::eject_drag`].
     pub fn on_eject_down(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
@@ -458,7 +616,7 @@ impl Tray {
             Phase::Ejecting => st.run_step.clone().unwrap_or_else(|| "Đang tháo…".into()),
             Phase::Live if st.drive.is_none() => "Cắm ổ USB để theo dõi".into(),
             Phase::Live if !st.err.is_empty() => st.err.clone(),
-            Phase::Live if st.active > 0 => format!("{} app đang giữ ổ — bấm tên S.ynk để mở và đóng app", st.active).into(),
+            Phase::Live if st.active > 0 => format!("{} app đang giữ ổ, trượt để dọn rồi tháo", st.active).into(),
             Phase::Live => format!("ghi {:.0} · đọc {:.0} MB/s · đệm {:.0} MB", st.speed, st.read, st.dirty).into(),
         }
     }
@@ -548,7 +706,10 @@ pub(crate) fn cat_ico(kind: View, size: f32, color: Rgba) -> AnyElement {
 impl RenderOnce for Tray {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // hàng thiết bị: mỗi hàng 30, cách 4, cả khối cách 10 → màn chấm co lại đúng phần đó
-        let devs_h = if self.devs.is_empty() { 0. } else { self.devs.len() as f32 * 34. - 4. + 10. };
+        let hold = if self.st.phase == Phase::Live { self.hold.clone() } else { Hold::default() };
+        let mid = mid_h(self.devs.len(), &hold);
+        // nút trượt có hình thấp hơn kiểu Gốc 6 px; đã tháo thì có thêm nút Kết nối lại
+        let devs_h = if mid > 0. { mid + 10. } else { 0. } - if truot::chosen(cx) == truot::Kind::Dot { 0. } else { 6. } + if self.st.phase == Phase::Done { 42. } else { 0. };
         let th = theme(cx);
         let p = &th.css;
         let brand = rgb(0x5cfb78);
@@ -620,7 +781,7 @@ impl RenderOnce for Tray {
                         // khay rộng (> 360): hàng nhãn ô chỉ số cao 15,9375 thay vì 11 → ô chỉ số 77,625 → trừ thêm 4,9375
                         let vh = f32::from(window.viewport_size().height);
                         let fixed = if wide { 269.3125 } else { 264.375 } + devs_h;
-                        let g = lcd::Grid::new(b, 6.).css_h((vh - fixed).max(0.));
+                        let g = lcd::Grid::new(b, 6.).css_h((vh - fixed).max(52.));
                         if g.cols == 0 || g.rows == 0 {
                             return;
                         }
@@ -765,6 +926,7 @@ impl RenderOnce for Tray {
                                 .into_any_element(),
                         )
                     }
+                    DevQuick::Drive(l, b) => Some(b.view(("tdrv", i), *l, 22., window, cx, fa.clone()).into_any_element()),
                     _ => None,
                 };
                 col = col.child(
@@ -785,8 +947,13 @@ impl RenderOnce for Tray {
                                 .when_some(crate::devimg::dev_card(&d.id), |e, im| e.child(img(im).w(px(24.)).h(px(22.)).object_fit(ObjectFit::Contain)))
                                 .when(crate::devimg::dev_card(&d.id).is_none(), |e| e.child(crate::icons::icon(if d.id.starts_with("bt:") { "au-bt" } else { "tab-dev" }, 14., p.t3))),
                         )
-                        .child(clip_label(window, d.name.clone(), p.t1))
+                        .child({
+                            let name = ui_text(11., true, 15.95, p.t1).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.name.clone());
+                            // ổ: số liệu nằm dưới tên để tên không bị cắt
+                            div().flex_1().min_w_0().flex().flex_col().child(name).when_some(d.gauge, |e, (u, t, full, hot)| e.child(crate::widgets::controls::drive_gauge(window, cx, u, t, full, hot, 11., 10.)))
+                        })
                         .when_some(d.battery, |e, (b, c)| e.child(crate::widgets::controls::pin(cx, b, c, 10.)).child(label(window, format!("{b}%"), 10., false, 14.5, p.t2)))
+                        .when(d.gauge.is_none() && matches!(d.quick, DevQuick::Drive(..)), |e| e.child(mono_label(window, d.status.clone(), 10., false, 14.5, if d.low { p.warn } else { p.t3 })))
                         .children(quick),
                 );
             }
@@ -795,7 +962,21 @@ impl RenderOnce for Tray {
 
         // nút trượt tháo
         let live = st.phase == Phase::Live;
-        let eject = if st.drive.is_some() || !live {
+        let kind = truot::chosen(cx);
+        let has = st.drive.is_some() || !live;
+        let eject = if kind != truot::Kind::Dot {
+            let w = f32::from(window.viewport_size().width) - 32.;
+            let max = kind.span(w, 40.);
+            let fd = self.on_eject_down.clone().filter(|_| live && has);
+            truot::Skin::new("fly-eject", kind, if has { st.ej_text.clone() } else { "Chưa cắm ổ USB".into() }, w, 40.)
+                .drag(self.eject_drag)
+                .off(!has)
+                .done(st.phase == Phase::Done)
+                .busy(matches!(st.phase, Phase::Ejecting | Phase::Reconnecting))
+                .blocked(st.active > 0 && live)
+                .when_some(fd, |e, f| e.on_down(move |_, w, cx| f(max, w, cx)))
+                .into_any_element()
+        } else if has {
             // .flyout .eject: rộng = khay − 2×14 lề − 2 viền ngoài; quãng kéo = rộng − 2 viền − núm 36 − 2×4
             let max = f32::from(window.viewport_size().width) - 32. - 2. - 36. - 8.;
             let fd = self.on_eject_down.clone();
@@ -805,8 +986,9 @@ impl RenderOnce for Tray {
                 .blocked(st.active > 0 && live)
                 .drag(self.eject_drag)
                 .when(live, |e| e.when_some(fd, |e, f| e.on_down(move |_, w, cx| f(max, w, cx))))
+                .into_any_element()
         } else {
-            Eject::new("Chưa cắm ổ USB").fly().off(true)
+            Eject::new("Chưa cắm ổ USB").fly().off(true).into_any_element()
         };
         let reconnect = (st.phase == Phase::Done).then(|| {
             let f = self.on_reconnect.clone();
@@ -871,7 +1053,10 @@ impl RenderOnce for Tray {
                     .child(drive)
                     .child(lcd_box)
                     .child(mini)
-                    .children(devs_el)
+                    .when(mid > 0., |d| {
+                        let hold_el = self.hold_view(window, p);
+                        d.child(div().id("fly-mid").min_h_0().flex().flex_col().gap(px(10.)).overflow_y_scroll().children(devs_el).children(hold_el))
+                    })
                     .child(eject)
                     .children(reconnect)
                     .children(grip),
@@ -879,7 +1064,3 @@ impl RenderOnce for Tray {
     }
 }
 
-/// tên thiết bị trong hàng khay: chiếm phần còn lại, cắt "…"
-fn clip_label(window: &Window, t: SharedString, c: Rgba) -> Div {
-    div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label(window, t, 11., true, 15.95, c))
-}

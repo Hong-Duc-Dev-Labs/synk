@@ -16,6 +16,7 @@ use crate::lcd::{
 use crate::theme::{alpha, theme, Theme};
 use crate::widgets::controls::{Btn, Eject, MBar, Pill, Range, Seg, Tone};
 use crate::widgets::titlebar::TitleBar;
+use crate::widgets::truot;
 use crate::widgets::wave::WaveSpeed;
 use crate::widgets::{label, mono_label, mono_text, ui_text};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -218,6 +219,8 @@ pub struct DevCard {
     /// 1.0.7: trạng thái cần chú ý (pin yếu / mic tắt) → chữ màu cảnh báo — `.dst.low`
     pub low: bool,
     pub quick: DevQuick,
+    /// ổ cứng đang cắm: (% đầy, nhiệt °C nếu đọc được, mức báo đầy %, mức báo nóng °C) — vẽ icon thay chữ `status`
+    pub gauge: Option<(u8, Option<i32>, u8, i32)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum DevQuick {
@@ -230,6 +233,47 @@ pub enum DevQuick {
     Switch(Vec<(bool, SharedString)>, Option<usize>),
     /// 1.0.7: TP35 chọn mẫu EQ (EqPick.svelte) — mẫu đang dùng, nhóm (tên nhóm, [(tên mẫu, vì sao)]), menu đang mở
     Eq { cur: SharedString, groups: Vec<(SharedString, Vec<(SharedString, SharedString)>)>, open: bool },
+    /// ổ cắm ngoài: nút Tháo / Nối lại
+    Drive(char, DriveBtn),
+}
+/// Nút nhanh của một ổ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveBtn {
+    Eject,
+    /// ổ này đang tháo hoặc đang nối lại
+    Busy,
+    /// đang bận với ổ khác
+    Wait,
+    Reconnect,
+}
+impl DriveBtn {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Eject | Self::Wait => "Tháo",
+            Self::Busy => "Đang chạy",
+            Self::Reconnect => "Nối lại",
+        }
+    }
+    /// Nút tròn nhỏ, cao `h`, dùng chung thẻ Trang chủ, khay và trang ổ.
+    pub fn view(self, id: impl Into<ElementId>, l: char, h: f32, window: &Window, cx: &App, act: Option<OnDevAct>) -> Stateful<Div> {
+        let p = &theme(cx).css;
+        let (bg, fg) = if self == Self::Reconnect { (rgb(0x32c879), rgb(0x06140c)) } else { (p.s1, p.t1) };
+        let act = act.filter(|_| matches!(self, Self::Eject | Self::Reconnect));
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(h))
+            .px(px(11.))
+            .rounded(px(h / 2.))
+            .bg(bg)
+            .border_1()
+            .border_color(p.line2)
+            .when(act.is_none(), |d| d.opacity(0.5))
+            .child(label(window, self.text(), if h > 22. { 11. } else { 10. }, true, 14.5, fg))
+            .when_some(act, |d, a| d.cursor_pointer().hover(|s| s.border_color(p.ok)).on_click(move |_, w, cx| a(DevAct::Drive(l, self), w, cx)))
+    }
 }
 /// điều khiển nhanh trên thẻ thiết bị
 #[derive(Clone, Debug, PartialEq)]
@@ -242,6 +286,8 @@ pub enum DevAct {
     EqMenu(bool),
     /// 1.0.7: chọn mẫu EQ theo tên
     EqPick(SharedString),
+    /// bấm nút của ổ: tháo hoặc nối lại
+    Drive(char, DriveBtn),
 }
 pub type OnDevAct = Rc<dyn Fn(DevAct, &mut Window, &mut App)>;
 
@@ -1505,8 +1551,22 @@ impl Home {
         };
         let ej: AnyElement = {
             {
-                let max = ew - 2. - 42. - 10.;
+                let kind = truot::chosen(cx);
                 let fd = self.on_eject_down.clone();
+                let has = s.drive.is_some() || off;
+                if kind != truot::Kind::Dot {
+                    let max = kind.span(ew, 52.);
+                    use super::tray::Phase;
+                    truot::Skin::new("hero-eject", kind, if has { s.ej_text.clone() } else { "Chưa cắm ổ USB".into() }, ew, 52.)
+                        .drag(self.eject_drag)
+                        .off(!has)
+                        .done(s.phase == Phase::Done)
+                        .busy(matches!(s.phase, Phase::Ejecting | Phase::Reconnecting))
+                        .blocked(s.active > 0 && live)
+                        .when_some(fd.filter(|_| has), |e, f| e.on_down(move |_, w, cx| f(max, w, cx)))
+                        .into_any_element()
+                } else {
+                let max = ew - 2. - 42. - 10.;
                 let e = if s.drive.is_some() || off {
                     Eject::new(s.ej_text.clone()).when(th.id != 'a', |e| e.hero()).done(s.phase == super::tray::Phase::Done).blocked(s.active > 0 && live)
                 } else {
@@ -1516,6 +1576,7 @@ impl Home {
                     .drag(self.eject_drag)
                     .when_some(fd, |e, f| e.on_down(move |_, w, cx| f(max, w, cx)))
                     .into_any_element()
+                }
             }
         };
         let foot = div()
@@ -1999,8 +2060,11 @@ impl Home {
         // tên 13/600 + dòng hãng 10 t3, trạng thái mono 11 (pin 18 / chấm đèn), nút nhanh cỡ "big" (DevQuick.svelte)
         // 1.0.21 (web: thẻ NẰM NGANG) — lưới auto-fit minmax(250, 1fr), hàng cao theo nội dung, xếp từ trên
         let iw = (w - 22.).max(120.); // thẻ .hdev2: đệm 10 × 2 + viền 1 × 2
-        let cols = (((iw + 10.) / 260.).floor() as usize).max(1);
-        let cw = ((iw - 10. * (cols as f32 - 1.)) / cols as f32 - 0.5).floor();
+        // từ 3 thiết bị: thẻ gọn, 3 thẻ một hàng để không thẻ nào bị cắt
+        let n = st.devices.len();
+        let many = n > 2 && iw >= 560.;
+        let cols = if many { 3 } else { (((iw + 10.) / 260.).floor() as usize).max(1) };
+        let wide_of = |k: usize| ((iw - 10. * (k as f32 - 1.)) / k as f32 - 0.5).floor();
         let mut grid = div().id("dgrid").flex().flex_wrap().items_start().content_start().gap(px(10.)).flex_1().min_h_0().overflow_y_scroll();
         if st.devices.is_empty() {
             grid = grid.child(ui_text(11., false, 15.95, p.t3).py(px(16.)).px(px(8.)).child("Chưa cắm thiết bị S.ynk hỗ trợ — cắm dây / đầu thu rồi chờ vài giây"));
@@ -2008,11 +2072,9 @@ impl Home {
         for (i, d) in st.devices.iter().enumerate() {
             let id = d.id.clone();
             let f = fo.clone();
-            let id2 = d.id.clone();
-            let f2 = fo.clone();
             let pic = div()
                 .id(("dpic", i))
-                .size(px(96.))
+                .size(px(if many { 52. } else { 96. }))
                 .flex_none()
                 .overflow_hidden()
                 .rounded(px(10.))
@@ -2021,7 +2083,6 @@ impl Home {
                 .justify_center()
                 .cursor_pointer()
                 .bg(Rgba { r: 1., g: 1., b: 1., a: 0.03 })
-                .when_some(f, |e, f| e.on_click(move |_, w, cx| f(id.clone(), w, cx)))
                 .when_some(crate::devimg::dev_card(&d.id), |e, im| e.child(img(im).w(relative(0.84)).h(relative(0.84)).object_fit(ObjectFit::Contain)))
                 .when(crate::devimg::dev_card(&d.id).is_none(), |e| e.child(icon(if d.id.starts_with("bt:") { "au-bt" } else { "tab-dev" }, 34., p.t3)));
             let name = div()
@@ -2032,9 +2093,8 @@ impl Home {
                 .min_w_0()
                 .max_w_full()
                 .cursor_pointer()
-                .when_some(f2, |e, f| e.on_click(move |_, w, cx| f(id2.clone(), w, cx)))
-                .child(clip(ui_text(13., true, 18.85, p.t1)).child(d.name.clone()))
-                .when(!d.brand.is_empty(), |e| e.child(ui_text(10., false, 14.5, p.t3).child(d.brand.clone())));
+                .child(clip(ui_text(if many { 12. } else { 13. }, true, if many { 16. } else { 18.85 }, p.t1)).child(d.name.clone()))
+                .when(!many && !d.brand.is_empty(), |e| e.child(ui_text(10., false, 14.5, p.t3).child(d.brand.clone())));
             let st_col = if d.low { p.warn } else { p.t2 };
             let status = div()
                 .flex()
@@ -2051,7 +2111,13 @@ impl Home {
                         inset: false,
                     }]))
                 })
-                .child(mono_label(window, d.status.clone(), 11., false, 15.95, st_col));
+                .map(|e| match d.gauge {
+                    Some((u, t, full, hot)) => {
+                        let (h, fs) = if many { (13., 10.) } else { (18., 11.) };
+                        e.child(crate::widgets::controls::drive_gauge(window, cx, u, t, full, hot, h, fs))
+                    }
+                    None => e.child(mono_label(window, d.status.clone(), 11., false, 15.95, st_col)),
+                });
             let fa = self.on_dev_act.clone();
             // .seg (big): nền s3 bo tròn đệm 2 khe 1, nút tròn 22 mono 11; đang chọn nền ok chữ đen 500; khoá mờ .3
             let seg = |items: Vec<(bool, SharedString)>, on: Option<usize>, mk: fn(usize) -> DevAct, base: usize| {
@@ -2175,8 +2241,11 @@ impl Home {
                     }
                     Some(wrap.into_any_element())
                 }
+                DevQuick::Drive(l, b) => Some(b.view(("ddrv", i), *l, 26., window, cx, fa.clone()).into_any_element()),
                 _ => None,
             };
+            let cw = wide_of(if many && n == 5 && i >= 3 { 2 } else { cols });
+            let quick = quick.map(|q| div().id(("dquick", i)).flex_none().on_click(|_, _, cx| cx.stop_propagation()).child(q));
             // 1.0.21: ảnh vuông 96 bên trái · tên / trạng thái / nút nhanh bên phải (web .dcard row + .dinfo)
             grid = grid.child(
                 div()
@@ -2187,13 +2256,22 @@ impl Home {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(12.))
-                    .p(px(10.))
+                    .gap(px(if many { 10. } else { 12. }))
+                    .p(px(if many { 6. } else { 10. }))
                     .rounded(px(14.))
                     .bg(p.s3)
                     .hover(|s| s.bg(p.s1))
+                    // bấm chỗ nào trên thẻ cũng mở trang thiết bị (trừ các nút nhanh)
+                    .cursor_pointer()
+                    .when_some(f, |e, f| e.on_click(move |_, w, cx| f(id.clone(), w, cx)))
                     .child(pic)
-                    .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(6.)).child(name).child(status).children(quick)),
+                    .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(if many { 3. } else { 6. })).child(name).map(|e| {
+                        if many {
+                            e.child(div().flex().when(d.gauge.is_some(), |e| e.flex_wrap()).items_center().gap(px(8.)).max_w_full().child(status).children(quick))
+                        } else {
+                            e.child(status).children(quick)
+                        }
+                    })),
             );
         }
         div()

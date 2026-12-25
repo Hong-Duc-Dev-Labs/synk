@@ -16,12 +16,14 @@ use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_
 use crate::cfg::{self, Cfg};
 use crate::model::{model, Model};
 use crate::sys::{self, log};
-use synk_ui::screens::tray::{Phase, Tray, View};
+use synk_ui::screens::tray::{need_h, Hold, HoldAct, Phase, Tray, View};
 
 const GRACE: Duration = Duration::from_millis(350);
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const MARGIN: f32 = 12.;
 const FRAME: Duration = Duration::from_millis(33);
+/// bấm lần hai trong khoảng này mới buộc tắt app
+const ARM: Duration = Duration::from_secs(4);
 
 pub struct CfgG(pub Cfg);
 impl Global for CfgG {}
@@ -197,6 +199,11 @@ pub struct TrayWin {
     dragging: bool,
     /// 1.0.13: quãng đang kéo nút trượt tháo (px)
     ej_drag: f32,
+    hold_open: bool,
+    /// app đang chờ bấm lần hai để buộc tắt, và lúc bấm lần đầu
+    armed: Option<(SharedString, Instant)>,
+    /// chiều cao đã đặt lần gần nhất (px)
+    fit_h: f32,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -206,7 +213,8 @@ impl TrayWin {
         window.set_window_title("S.ynk · khay");
         // bấm ra ngoài → đóng
         let act = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() || this.dragging {
+            let shooting = std::env::args().any(|a| a == "--chup"); // tự chụp: không đóng khi mất tiêu điểm
+            if window.is_window_active() || this.dragging || shooting {
                 return;
             }
             if this.shown_at.elapsed() < GRACE {
@@ -222,7 +230,13 @@ impl TrayWin {
         // vẽ lại 30 hình/giây khi đang hiện (sóng trượt giữa 2 nhịp số liệu)
         let anim = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(FRAME).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
+            if this
+                .update_in(cx, |t, window, cx| {
+                    t.fit(window, cx);
+                    cx.notify()
+                })
+                .is_err()
+            {
                 break;
             }
         });
@@ -247,7 +261,81 @@ impl TrayWin {
                 }
             }
         });
-        Self { t0, n, shown_at: Instant::now(), first: true, grip_hover: false, dragging: false, ej_drag: 0., _tasks: vec![anim, scan], _subs: vec![act] }
+        Self { t0, n, shown_at: Instant::now(), first: true, grip_hover: false, dragging: false, ej_drag: 0., hold_open: false, armed: None, fit_h: 0., _tasks: vec![anim, scan], _subs: vec![act] }
+    }
+
+    fn hold(&self, cx: &App) -> Hold {
+        let (apps, tools) = crate::chinh::holders(model(cx));
+        let armed = self.armed.as_ref().filter(|(_, at)| at.elapsed() < ARM).map(|(id, _)| id.clone());
+        Hold { open: self.hold_open, apps, tools, armed }
+    }
+
+    /// Khay cao đủ cho số hàng đang có (thiết bị, app giữ ổ), góc dưới phải đứng yên; không thấp hơn cỡ người dùng đã kéo.
+    fn fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging {
+            return;
+        }
+        let devs = crate::thietbi::home_devs(cx, false).len();
+        let m = model(cx);
+        let hold = if m.st.phase == Phase::Live { self.hold(cx) } else { Hold::default() };
+        let want = need_h(devs, &hold, m.st.phase == Phase::Done).max(cx.global::<CfgG>().0.tray_size().1).ceil();
+        if (want - self.fit_h).abs() < 0.5 {
+            return;
+        }
+        self.fit_h = want;
+        let Some(hw) = sys::hwnd_of(window) else { return };
+        let Some((cr, wr)) = sys::client_and_window_rect(hw) else { return };
+        let s = window.scale_factor();
+        let top = sys::monitor_at(Some(((cr.left + cr.right) / 2, (cr.top + cr.bottom) / 2))).map_or(0, |m| m.work.top);
+        let h = ((want * s).round() as i32).min(cr.bottom - top - (MARGIN * s) as i32);
+        let grow = h - (cr.bottom - cr.top);
+        if grow != 0 {
+            let hwi = hw.0 as isize;
+            // đổi cỡ sau khi thoát khỏi lượt cập nhật này: SetWindowPos gọi ngược vào GPUI ngay lập tức
+            cx.defer(move |_| unsafe {
+                let hw = HWND(hwi as *mut _);
+                let _ = SetWindowPos(hw, None, wr.left, wr.top - grow, wr.right - wr.left, wr.bottom - wr.top + grow, SWP_NOZORDER | SWP_NOACTIVATE);
+                sys::round_region(hw, 24., s);
+            });
+        }
+    }
+
+    fn on_hold(&mut self, a: HoldAct, cx: &mut Context<Self>) {
+        let Some(l) = model(cx).target.map(|l| l.to_string()) else { return };
+        let armed = self.armed.take();
+        match a {
+            HoldAct::Toggle => self.hold_open = !self.hold_open,
+            HoldAct::KillTools => {
+                log("khay: tat tien trinh nen giu o");
+                synk_core::eject::ej_kill_tools(l);
+            }
+            HoldAct::CloseAll => {
+                log("khay: dong het app giu o");
+                synk_core::eject::ej_kill_tools(l.clone());
+                // app chủ (Claude, VS Code…) đóng lịch sự chỉ thu xuống khay → để người dùng tự bấm Thoát hẳn
+                for b in model(cx).ej.blockers.iter().filter(|b| !b.stuck && !b.closing && !matches!(b.h.kind, "tool" | "bg" | "host")) {
+                    synk_core::eject::ej_close(l.clone(), b.h.pid);
+                }
+                self.hold_open = true;
+            }
+            HoldAct::Close(id) => {
+                if let Ok(pid) = id.parse() {
+                    log(format!("khay: dong app giu o pid {pid}"));
+                    synk_core::eject::ej_close(l, pid);
+                }
+            }
+            HoldAct::Kill(id) => {
+                if armed.is_some_and(|(x, at)| x == id && at.elapsed() < ARM) {
+                    if let Ok(pid) = id.parse() {
+                        log(format!("khay: buoc tat pid {pid}"));
+                        synk_core::eject::ej_kill(l, pid);
+                    }
+                } else {
+                    self.armed = Some((id, Instant::now()));
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// 1.0.13: kéo nút trượt tháo — hỏi chuột mỗi 8 ms tới khi nhả (như Trang chủ); quá 80 % quãng → tháo.
@@ -280,6 +368,9 @@ impl TrayWin {
             let _ = this.update(cx, |t, cx| {
                 t.ej_drag = 0.;
                 t.dragging = false;
+                if x < max * 0.03 {
+                    synk_ui::widgets::truot::nudge(cx, "fly-eject");
+                }
                 cx.notify();
             });
             if x > max * 0.8 {
@@ -353,8 +444,10 @@ impl Render for TrayWin {
         let me = cx.entity();
         let me2 = me.clone();
         let me3 = me.clone();
+        let me4 = me.clone();
         let devs = crate::thietbi::home_devs(cx, false);
         Tray::new(st)
+            .hold(self.hold(cx), move |a, _, cx| me4.update(cx, |t, cx| t.on_hold(a, cx)))
             .devices(devs)
             .on_dev_act(|a, _, cx| {
                 if crate::thietbi::dev_act(cx, a) {

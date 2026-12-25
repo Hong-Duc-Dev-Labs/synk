@@ -8,6 +8,9 @@ version.workspace = true
 gpui-kit = "0.13"
 raw-window-handle = "0.6"
 png = "0.18"
+image = { version = "0.25", default-features = false }
+# dựng SVG nút trượt có hình; cùng bản với GPUI
+resvg = { version = "0.49", default-features = false, features = ["text"] }
 
 [dependencies.windows]
 version = "0.61"
