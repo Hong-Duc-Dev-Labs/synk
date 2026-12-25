@@ -32,7 +32,8 @@
   import Pin from './Pin.svelte';
   import DevQuick from './DevQuick.svelte';
   import HomeAudio from './HomeAudio.svelte';   // 1.0.18
-  import Mixer from './Mixer.svelte';   // import SysDisk from './SysDisk.svelte';   // import { A as AU } from './amthanh.svelte';
+  import Mixer from './Mixer.svelte';
+  import SysDisk from './SysDisk.svelte';
   import KeyViz from './KeyViz.svelte';
   import KeyPane from './KeyPane.svelte';   // 09/12 tab Hiện phím
   import PrPane from './PrPane.svelte';     // 1.0.10 tab Premiere (bản app đã có từ 1.0.7)
