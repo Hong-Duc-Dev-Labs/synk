@@ -18,7 +18,7 @@ use crate::widgets::controls::{Btn, Eject, MBar, Pill, Range, Seg, Tone};
 use crate::widgets::titlebar::TitleBar;
 use crate::widgets::truot;
 use crate::widgets::wave::WaveSpeed;
-use crate::widgets::{label, mono_label, mono_text, ui_text};
+use crate::widgets::{label, mono_label, mono_text, tip, ui_text};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -233,13 +233,14 @@ pub enum DevQuick {
     Switch(Vec<(bool, SharedString)>, Option<usize>),
     /// 1.0.7: TP35 chọn mẫu EQ (EqPick.svelte) — mẫu đang dùng, nhóm (tên nhóm, [(tên mẫu, vì sao)]), menu đang mở
     Eq { cur: SharedString, groups: Vec<(SharedString, Vec<(SharedString, SharedString)>)>, open: bool },
-    /// ổ cắm ngoài: nút Tháo / Nối lại
+    /// ổ cắm ngoài: nút Theo dõi / Nối lại (tháo thì chỉ có nút trượt)
     Drive(char, DriveBtn),
 }
 /// Nút nhanh của một ổ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBtn {
-    Eject,
+    /// chuyển S.ynk sang theo dõi ổ này
+    Pick,
     /// ổ này đang tháo hoặc đang nối lại
     Busy,
     /// đang bận với ổ khác
@@ -249,7 +250,7 @@ pub enum DriveBtn {
 impl DriveBtn {
     pub fn text(self) -> &'static str {
         match self {
-            Self::Eject | Self::Wait => "Tháo",
+            Self::Pick | Self::Wait => "Theo dõi",
             Self::Busy => "Đang chạy",
             Self::Reconnect => "Nối lại",
         }
@@ -258,7 +259,7 @@ impl DriveBtn {
     pub fn view(self, id: impl Into<ElementId>, l: char, h: f32, window: &Window, cx: &App, act: Option<OnDevAct>) -> Stateful<Div> {
         let p = &theme(cx).css;
         let (bg, fg) = if self == Self::Reconnect { (rgb(0x32c879), rgb(0x06140c)) } else { (p.s1, p.t1) };
-        let act = act.filter(|_| matches!(self, Self::Eject | Self::Reconnect));
+        let act = act.filter(|_| matches!(self, Self::Pick | Self::Reconnect));
         div()
             .id(id)
             .flex()
@@ -340,6 +341,8 @@ pub struct HomeState {
     pub tools: Vec<SharedString>,
     /// tên đã tự tắt ở lần dọn & tháo gần nhất
     pub cleaned: Vec<SharedString>,
+    /// đang tự dọn app giữ ổ rồi tháo
+    pub cleaning: bool,
     pub devices: Vec<DevCard>,
     /// 1.0.9: hiện phím đang bật (công tắc trên hàng tiện ích dưới thẻ Thiết bị)
     pub keys_on: bool,
@@ -739,7 +742,7 @@ pub fn sen_skin(th: &Theme, c: Rgba, on: bool) -> SenSkin {
         chip_na: p.t3,
     };
     if th.id == 'd' {
-        let (ink_, ink2, ink3) = (p.ink.unwrap_or(rgb(0x141414)), p.ink2.unwrap_or(rgb(0x55554f)), p.ink3.unwrap_or(rgb(0x8a8a83)));
+        let (ink_, ink2, ink3) = (p.ink.unwrap_or(rgb(0x141414)), p.ink2.unwrap_or(rgb(0x55554f)), p.ink3.unwrap_or(rgb(0x6b6b65)));
         s.bg = p.card_l.unwrap_or(rgb(0xf2f2ec));
         s.name = ink3;
         s.v = ink_;
@@ -747,7 +750,7 @@ pub fn sen_skin(th: &Theme, c: Rgba, on: bool) -> SenSkin {
         s.sub = ink3;
         s.track = p.card_l2;
         s.mark = Some(rgb(0xc8c8c0));
-        s.chip_ok = rgb(0x2c9e4b);
+        s.chip_ok = rgb(0x1f7a38);
         s.chip_na = ink3;
         if on {
             s.bg = rgb(0xffffff);
@@ -812,10 +815,11 @@ pub fn num_unit(window: &Window, v: impl Into<SharedString>, vs: f32, semi: bool
 /// Chip nhiệt `.tchip` (mono 10/600, chấm 6, cách 5) — `label` = chữ trước số ("nóng nhất ", "chipset ").
 fn tchip(window: &Window, kind: View, t: Option<f32>, lbl: &str, ok: Rgba, na: Rgba, over: Option<Rgba>, th: &Theme) -> Div {
     let p = &th.css;
+    let cream = th.id == 'd' && ok != p.ok; // ô nền kem của chủ đề D: vàng / đỏ phải đậm mới đọc được
     let col = over.unwrap_or(match tcls(kind, t) {
         TCls::Ok => ok,
-        TCls::Warn => p.warn,
-        TCls::Bad => p.bad,
+        TCls::Warn => if cream { rgb(0x8a5a00) } else { p.warn },
+        TCls::Bad => if cream { rgb(0xc62828) } else { p.bad },
         TCls::Na => na,
     });
     let txt: SharedString = match t {
@@ -866,6 +870,7 @@ pub struct Home {
     on_dev_act: Option<OnDevAct>,
     /// 1.0.7 — 3 nút nhanh trên thẻ ổ (Main.svelte .hero-top .qa): "vung" · "full" · "vid"
     on_quick: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
+    on_focus_app: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     on_tool_move: Option<Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>>,
     on_au: Option<Rc<dyn Fn(AuAct, &mut Window, &mut App)>>,
     on_drive_pick: Option<OnId>,
@@ -895,6 +900,7 @@ impl Home {
             on_dev_open: None,
             on_dev_act: None,
             on_quick: None,
+            on_focus_app: None,
             on_tool_move: None,
             on_au: None,
             on_drive_pick: None,
@@ -924,6 +930,11 @@ impl Home {
         self
     }
 
+    /// bấm tên app đang giữ ổ → đưa app đó lên trước
+    pub fn on_focus_app(mut self, f: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_focus_app = Some(Rc::new(f));
+        self
+    }
     pub fn on_quick(mut self, f: impl Fn(&'static str, &mut Window, &mut App) + 'static) -> Self {
         self.on_quick = Some(Rc::new(f));
         self
@@ -1028,8 +1039,8 @@ impl RenderOnce for Home {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(me.apps(w.min(330.), window, cx))
-                    .child(me.drives(window, cx).flex_none())
+                    .child(me.apps(w, window, cx))
+                    .child(me.drives(window, cx).flex_none().flex_shrink(1.))
                     .into_any_element(),
                 Tile::Net => me.net(window, cx).into_any_element(),
                 Tile::Tools => me.tools(cx).into_any_element(),
@@ -1204,8 +1215,9 @@ impl Home {
             super::tray::Phase::Ejecting => (Tone::Warn, "Đang tháo…".into()),
             super::tray::Phase::Reconnecting => (Tone::Warn, "Đang kết nối lại…".into()),
             _ if s.drive.is_none() => (Tone::Idle, "Chưa cắm ổ".into()),
+            _ if st.cleaning => (Tone::Warn, "Đang dọn…".into()),
             _ if s.speed > 2. => (Tone::Warn, "Đang ghi".into()),
-            _ if s.active > 0 => (Tone::Bad, format!("Bị giữ bởi {} app", s.active).into()),
+            _ if s.active > 0 => (Tone::Bad, held_text(st.blockers.len(), st.tools.len()).into()),
             _ if !st.scanned => (Tone::Idle, "Đang kiểm tra…".into()),
             _ => (Tone::Ok, "Sẵn sàng tháo".into()),
         };
@@ -1260,7 +1272,7 @@ impl Home {
                 name_row = name_row.child(chip("fchip", lock(t, Some(font_key(15.).into_any_element())).when(f.is_none(), |d| d.opacity(0.6)), "fonts", None));
             }
             if let Some(b) = &st.backup {
-                let bad = b.as_ref() == "Sao lưu lỗi";
+                let bad = matches!(b.as_ref(), "Sao lưu lỗi" | "Sao lưu thiếu");
                 let body = lock(b.clone(), Some(div().pl(px(6.)).child(icon("refresh", 11., if bad { p.bad } else { sk.lock_fg })).into_any_element()))
                     .when(bad, |d| d.border_color(alpha(p.bad, 0.5)));
                 name_row = name_row.child(chip("bkchip", body, "backup", Some("backup-set")));
@@ -1302,7 +1314,7 @@ impl Home {
             // .qa: nền s3 bo tròn, đệm 3, khe 2; nút 28 × 24, icon 15 nét 1,6 (t2 → t1 khi rê); nút quay có chấm đỏ
             .when(!q380, |d| {
                 let f = self.on_quick.clone();
-                let qb = |id: &'static str, ico: &'static str, rec: bool| {
+                let qb = |id: &'static str, ico: &'static str, rec: bool, what: &'static str| {
                     let f = f.clone();
                     div()
                         .id(id)
@@ -1315,6 +1327,7 @@ impl Home {
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.bg(p.s1))
+                        .tooltip(tip(what))
                         .child(icon(ico, 15., p.t2))
                         .when(rec, |d| d.child(div().absolute().top(px(8.4)).left(px(10.4)).size(px(7.2)).rounded(px(3.6)).bg(rgb(0xff5f57))))
                         .when_some(f, |d, f| {
@@ -1334,9 +1347,9 @@ impl Home {
                         .p(px(3.))
                         .rounded(px(999.))
                         .bg(p.s3)
-                        .child(qb("qa-vung", "qa-vung", false))
-                        .child(qb("qa-full", "qa-full", false))
-                        .child(qb("qa-vid", "qa-rec", true)),
+                        .child(qb("qa-vung", "qa-vung", false, "Chụp vùng"))
+                        .child(qb("qa-full", "qa-full", false, "Chụp toàn màn hình"))
+                        .child(qb("qa-vid", "qa-rec", true, "Quay màn hình / dừng quay")),
                 )
             })
             .child(Pill::new(tone, ptxt).small(q500).when_some(sk.pill, |pl, c| pl.solid(c)));
@@ -1392,11 +1405,6 @@ impl Home {
                 View::Net => d.child(tchip(window, View::Net, s.pch_t, "chipset ", p.ok, p.t3, None, th)),
             })
             .child(WaveSpeed::new("lcd-wave", s.wave).still(true))
-            .child(
-                tool_btn("lcd-detail")
-                    .when(!q500, |d| d.child(mono_label(window, "chi tiết", 10., false, 14.5, p.t3)))
-                    .child(icon("expand", 11., p.t3)),
-            )
             .when(s.view != View::Ssd, |d| {
                 d.child(tool_btn("lcd-x").child(icon("close-sm", 11., p.t3)).when_some(fv.clone(), |d, f| d.on_click(move |_, w, cx| f(View::Ssd, w, cx))))
             });
@@ -1587,10 +1595,33 @@ impl Home {
             .child(sstat("Ghi hiện tại", format!("{:.0}", s.speed), "MB/s"))
             .child(sstat("Trung bình", format!("{avg:.0}"), "MB/s"))
             .child(sstat("Cao nhất", format!("{peak:.0}"), "MB/s"))
-            .child(sstat("Đệm chưa ghi", format!("{:.0}", s.dirty), "MB"))
+            .child(sstat("Đệm toàn máy", format!("{:.0}", s.dirty), "MB"))
             .child(div().flex_none().w(px(ew)).when(q640, |d| d.mt(px(4.))).child(ej));
 
         let err = (!s.err.is_empty() && !matches!(s.phase, super::tray::Phase::Ejecting | super::tray::Phase::Reconnecting)).then(|| ej_err(s.err.clone(), th));
+
+        // câu trạng thái của việc tháo: bước đang chạy, hoặc vì sao chưa tháo được
+        let note: Option<SharedString> = if err.is_some() {
+            None
+        } else if s.phase == super::tray::Phase::Ejecting {
+            s.run_step.clone()
+        } else {
+            Some(s.note.clone()).filter(|n| !n.is_empty())
+        };
+        let note = note.map(|n| {
+            let a = th.id == 'a';
+            div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .gap(px(8.))
+                .py(px(6.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .bg(if a { rgba(0, 0, 0, 0.85) } else { p.s3 })
+                .child(div().flex_none().size(px(7.)).mt(px(5.)).rounded(px(3.5)).bg(if s.phase == super::tray::Phase::Done { p.ok } else { p.warn }))
+                .child(ui_text(11., false, 16.5, if a { rgb(0xdddddd) } else { p.t1 }).flex_1().min_w_0().whitespace_normal().child(n))
+        });
 
         div()
             .id("hero")
@@ -1610,6 +1641,7 @@ impl Home {
             .children(media)
             .child(foot)
             .children(err)
+            .children(note)
     }
 
     // ------------------------------------------------------------ app giữ ổ
@@ -1634,7 +1666,7 @@ impl Home {
             .gap_y(px(6.))
             .mb(px(8.))
             .child(label(window, format!("Đang giữ ổ {}", letter.map(|l| format!("{l}:")).unwrap_or_default()), 13., true, 18.85, p.t2))
-            .when(n_act > 0 && live, |d| d.child(mono_label(window, format!("{n_act} ứng dụng"), 10., false, 14.5, p.t2)))
+            .when(n_act > 0 && live, |d| d.child(mono_label(window, held_text(n_act, 0), 10., false, 14.5, p.t2)))
             .child(div().flex_1());
         if live && s.drive.is_some() && !q340 {
             let f = self.on_rescan.clone();
@@ -1647,14 +1679,10 @@ impl Home {
                     .flex()
                     .gap(px(6.))
                     .ml_auto()
-                    .child(
-                        Btn::new("close-all-force", if st.closing_all { "Đang đóng…" } else { "Đóng tất cả" })
-                            .ghost()
-                            .fg(p.bad)
-                            .disabled(st.closing_all)
-                            .when_some(f1, |b, f| b.on_click(move |_, w, cx| f(w, cx))),
-                    )
-                    .child(Btn::new("close-all", "Lưu & đóng tất cả").disabled(st.closing_all).when_some(f2, |b, f| b.on_click(move |_, w, cx| f(w, cx)))),
+                    .when(!q460, |d| {
+                        d.child(Btn::new("close-all-force", "Buộc đóng").ghost().fg(p.bad).disabled(st.closing_all).when_some(f1, |b, f| b.on_click(move |_, w, cx| f(w, cx))))
+                    })
+                    .child(Btn::new("close-all", if st.closing_all { "Đang đóng…" } else { "Đóng tất cả" }).disabled(st.closing_all).when_some(f2, |b, f| b.on_click(move |_, w, cx| f(w, cx)))),
             );
         }
 
@@ -1696,6 +1724,7 @@ impl Home {
             let mut l = div().id("blk-list").flex().flex_col().gap(px(2.)).flex_1().min_h_0().overflow_y_scroll();
             for (i, b) in st.blockers.iter().enumerate() {
                 let fr = self.on_resolve.clone();
+                let (ff, fid) = (self.on_focus_app.clone().filter(|_| !b.resolved), b.id.clone());
                 let id = b.id.clone();
                 let why_c = if b.write > 0.3 { p.warn } else { p.t2 };
                 let line1 = div()
@@ -1716,12 +1745,12 @@ impl Home {
                         if b.resolved {
                             d.child(div().min_w(px(92.)).flex().justify_center().child(Pill::new(Tone::Ok, "Đã nhả")))
                         } else {
-                            d.when(!q460, |d| {
-                                d.child(if b.stuck { Btn::new(("kill", i), "Buộc tắt").ghost().fg(p.bad) } else { Btn::new(("skip", i), "Bỏ qua").ghost() })
-                            })
-                            .child(
-                                Btn::new(("act", i), if b.busy { SharedString::from("Đang đóng…") } else { b.act.clone() })
+                            let hard = b.stuck || b.act.contains("hẳn");
+                            d.child(
+                                Btn::new(("act", i), if b.busy { SharedString::from("Đang đóng…") } else if b.stuck { "Buộc tắt".into() } else { b.act.clone() })
                                     .min_w(92.)
+                                    .disabled(b.busy)
+                                    .when(hard && !b.busy, |bt| bt.fg(p.bad))
                                     .when_some(fr, |bt, f| bt.on_click(move |_, w, cx| f(id.clone(), w, cx))),
                             )
                         }
@@ -1748,7 +1777,17 @@ impl Home {
                                 .justify_center()
                                 .child(ui_text(if q340 { 11. } else { 13. }, true, 18.85, b.fg).child(b.short.clone())),
                         )
-                        .child(div().flex_1().min_w_0().flex().flex_col().child(line1).child(clip(mono_text(10., false, 14.5, p.t3)).child(files)))
+                        .child(
+                            div()
+                                .id(("app-name", i))
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(line1)
+                                .child(clip(mono_text(10., false, 14.5, p.t3)).child(files))
+                                .when_some(ff, |d, f| d.cursor_pointer().tooltip(tip("Bấm để mở app này lên trước")).on_click(move |_, w, cx| f(fid.clone(), w, cx))),
+                        )
                         .child(row),
                 );
             }
@@ -1764,7 +1803,8 @@ impl Home {
         div()
             .id("blk")
             .flex_1()
-            .min_h_0()
+            // còn app giữ ổ thì luôn thấy được ít nhất 2 dòng; thẻ Ổ & sức khoẻ bên dưới co lại và cuộn
+            .min_h(px(if st.blockers.is_empty() { 0. } else { 170. }))
             // 1.0.22: có overflow → cao tối thiểu = 0, danh sách app co lại + cuộn bên trong (web .blk.mini .blk-list),
             // không kéo dài cả thân Trang chủ đẩy hàng tiện ích bên trái xuống dưới
             .overflow_hidden()
@@ -2529,6 +2569,15 @@ impl Home {
             .overflow_hidden()
             .child(label(window, "Ổ & sức khoẻ", 13., true, 18.85, p.t2))
             .child(list)
+    }
+}
+
+/// "2 app + 3 tiến trình nền" (bỏ phần bằng 0).
+fn held_text(apps: usize, tools: usize) -> String {
+    match (apps, tools) {
+        (a, 0) => format!("{a} app giữ ổ"),
+        (0, t) => format!("{t} tiến trình nền giữ ổ"),
+        (a, t) => format!("{a} app + {t} tiến trình nền"),
     }
 }
 

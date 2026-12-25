@@ -105,6 +105,8 @@ struct Ov {
     /// thông báo nhỏ trong lớp phủ (tự tắt)
     notice: String,
     notice_gen: u64,
+    /// lần đầu bấm thoát khi còn nét vẽ (bấm lại trong 3 giây mới bỏ)
+    ask_drop: Option<std::time::Instant>,
 }
 
 /// một dòng bản dịch vẽ đè (toạ độ logic của cửa sổ phủ), fg/bg = RGB
@@ -341,7 +343,7 @@ pub fn start(cx: &mut App, delay_ms: u64, mode: u8) {
             Ok((c, png)) => open(cx, Ctx { shot: Arc::new(c), png, scale: 1.0, restore, mode, mons: vec![] }),
             Err(e) => {
                 BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-                crate::chup::say_pub(cx, format!("Lỗi: {e}"));
+                crate::chup::fail_pub(cx, format!("Chưa chụp được: {e}"));
                 if let Some(h) = restore {
                     show(h);
                 }
@@ -456,7 +458,7 @@ fn open(cx: &mut App, mut c: Ctx) {
     let task = cx.open_window(opts, move |window, cx| {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.new(|_| Ov { edit: None, c, drag: None, cur: cur0, focus, done: false, pal: false, tr_menu: false, rz: None, hov: 0, tr: None, tr_busy: false, txt: false, save_as: false, ocr_words: vec![], ocr_text: String::new(), ocr_busy: false, words: vec![], tsel: None, tanchor: None, over_text: false, notice: String::new(), notice_gen: 0 })
+        cx.new(|_| Ov { edit: None, c, drag: None, cur: cur0, focus, done: false, pal: false, tr_menu: false, rz: None, hov: 0, tr: None, tr_busy: false, txt: false, save_as: false, ocr_words: vec![], ocr_text: String::new(), ocr_busy: false, words: vec![], tsel: None, tanchor: None, over_text: false, notice: String::new(), notice_gen: 0, ask_drop: None })
     });
     cx.spawn(async move |cx| {
         let r = task.await;
@@ -593,6 +595,25 @@ impl Ov {
 
     fn tr_shown(&self) -> bool {
         self.tr.as_ref().is_some_and(|t| t.show)
+    }
+
+    /// Còn nét vẽ mà bấm Esc / chuột phải / ✕ / khoanh lại: lần đầu chỉ báo, true = chưa được bỏ.
+    fn keep_drawing(&mut self, cx: &mut Context<Self>) -> bool {
+        let n = self.edit.as_ref().map_or(0, |e| e.shapes.len());
+        if n == 0 || self.ask_drop.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3)) {
+            self.ask_drop = None;
+            return false;
+        }
+        self.ask_drop = Some(std::time::Instant::now());
+        self.say(cx, format!("Còn {n} nét vẽ chưa lưu. Làm lại lần nữa để bỏ, Enter để chép ảnh"));
+        true
+    }
+
+    /// thoát, bỏ ảnh đang khoanh
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.keep_drawing(cx) {
+            self.finish(None, true, window, cx);
+        }
     }
 
     /// nút X của thanh Chữ: về ảnh gốc
@@ -1102,13 +1123,10 @@ impl Ov {
                 if let (true, Ok((f, ..))) = (save_as, &r) {
                     ask_save(cx, f.clone());
                 }
-                crate::chup::say_pub(
-                    cx,
-                    match r {
-                        Ok((f, w, h)) => format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm · {}", f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
-                        Err(e) => format!("Lỗi: {e}"),
-                    },
-                );
+                match r {
+                    Ok((f, w, h)) => crate::chup::say_pub(cx, format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm · {}", f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
+                    Err(e) => crate::chup::fail_pub(cx, e),
+                }
                 crate::chup::reload(cx);
             });
         })
@@ -1175,13 +1193,17 @@ impl Render for Ov {
                     cx.notify();
                 }
                 "escape" if this.txt => this.close_text(cx),
-                "escape" => this.finish(None, true, window, cx),
+                "escape" => this.leave(window, cx),
                 "s" if this.edit.is_some() && e.keystroke.modifiers.control => {
                     this.save_as = true;
                     let r = this.sel();
                     this.finish(r, false, window, cx)
                 }
                 "c" if this.tsel.is_some() && e.keystroke.modifiers.control => this.copy_sel(cx),
+                "c" if this.edit.is_some() && e.keystroke.modifiers.control => {
+                    let r = this.sel(); // không bôi đen chữ: chép cả ảnh như nút Copy
+                    this.finish(r, false, window, cx)
+                }
                 "a" if this.text_on() && e.keystroke.modifiers.control => {
                     this.tsel = Some((0, this.words.len() - 1));
                     this.copy_sel(cx);
@@ -1372,7 +1394,7 @@ impl Render for Ov {
                     None => {}
                 }
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, window, cx| this.finish(None, true, window, cx)));
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, window, cx| this.leave(window, cx)));
         if self.c.mode == 2 {
             let (cxp, cyp) = self.cur;
             let (n, cell) = (11i32, 12.0f32);
@@ -1481,6 +1503,7 @@ impl Render for Ov {
                 root = root.child(div().absolute().left(px((x - 2.).max(0.))).top(px((y - 2.).max(0.))).w(px(w + 4.)).h(px(h + 4.)).rounded(px(3.)).bg(rgba(0x3e8bff80)));
             }
         }
+        let mut bar_y: Option<(f32, f32)> = None; // thanh công cụ đang chiếm hàng nào
         if let (Some(ed), Some((x0, y0, x1, y1))) = (self.edit.as_ref(), self.sel()) {
             use crate::annot::*;
             let mut all = ed.shapes.clone();
@@ -1617,7 +1640,7 @@ impl Render for Ov {
                 .hover(|s| s.opacity(0.92))
                 .child(synk_ui::icons::icon("cb-copy", 17., rgb(0x111111)))
                 .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x111111)).child("Copy"))
-                .tooltip(tip("Copy ảnh (Enter), dán được ngay bằng Ctrl+V. Ảnh cũng nằm trong thư viện"))
+                .tooltip(tip("Copy ảnh (Enter hoặc Ctrl+C), dán được ngay bằng Ctrl+V. Ảnh cũng nằm trong thư viện"))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     let r = this.sel();
@@ -1658,7 +1681,7 @@ impl Render for Ov {
                 .rounded(px(12.))
                 .bg(rgba(0xffffff0d))
                 // Chữ và Dịch mở cùng một thanh phía trên vùng chọn: chọn, chép, đổi qua lại gốc / bản dịch (như Snipping Tool)
-                .child(lab("ocr", "cb-ocr", self.txt && !tr_on, "Chữ", "Chọn, chép chữ trong ảnh (V). Google Lens đọc chữ").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                .child(lab("ocr", "cb-ocr", self.txt && !tr_on, "Chữ", "Chọn, chép chữ trong ảnh (V). Ảnh vùng chọn được gửi lên Google Lens để đọc chữ").on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     if this.txt && !this.tr_shown() {
                         this.close_text(cx);
@@ -1696,7 +1719,7 @@ impl Render for Ov {
                 .hover(|s| s.bg(rgb(0xf24a4d)))
                 .child(div().size(px(9.)).flex_none().rounded(px(if rec_on { 2. } else { 5. })).bg(rgb(0xffffff)))
                 .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(if rec_on { "Dừng" } else { "Quay" }))
-                .tooltip(tip(if rec_on { "Dừng quay màn hình" } else { "Quay màn hình vùng chọn (có thanh Dừng/Huỷ khi đang quay)" }))
+                .tooltip(tip(if rec_on { "Dừng quay màn hình" } else { "Quay màn hình vùng chọn (có thanh Dừng & lưu / Bỏ video khi đang quay)" }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     this.start_record(w, cx);
@@ -1725,6 +1748,9 @@ impl Render for Ov {
                     cx.notify();
                 }))
                 .child(act("rs", "cb-resel", "Khoanh vùng khác", |this, _, cx| {
+                    if this.keep_drawing(cx) {
+                        return;
+                    }
                     this.edit = None;
                     this.drag = None;
                     this.pal = false;
@@ -1732,10 +1758,9 @@ impl Render for Ov {
                     this.clear_text();
                     cx.notify();
                 }))
-                .child(act("del", "cb-del", "Bỏ ảnh này (Esc)", |this, w, cx| this.finish(None, true, w, cx)))
                 .child(sv)
                 .child(ok)
-                .child(act("x", "fly-x", "Thoát (Esc) — huỷ ảnh này", |this, w, cx| this.finish(None, true, w, cx)));
+                .child(act("x", "fly-x", "Bỏ ảnh này và thoát (Esc)", |this, w, cx| this.leave(w, cx)));
             let tb = div()
                 .id("cb2")
                 .absolute()
@@ -1767,6 +1792,7 @@ impl Render for Ov {
             };
             let half = BAR_W.min(mr - ml - 16.) / 2.;
             let tx = ((x0 + x1) / 2.).min(mr - 8. - half).max(ml + 8. + half) - half;
+            bar_y = Some((ty, ty + BAR_H));
             root = root.child(tb.w(px(BAR_W)).top(px(ty)).left(px(tx)));
             // menu ▾ Dịch sang (Cap.svelte .cap-menu): Tiếng Việt / English + Dịch bằng Google Lens (trong app / trình duyệt)
             // thanh Chữ: trên vùng chọn, hết chỗ (hoặc thanh công cụ đã nằm trên) thì vào trong mép trên
@@ -2015,7 +2041,7 @@ impl Render for Ov {
                     .hover(|s| s.bg(rgb(0xe35a5a)))
                     .child(synk_ui::icons::icon(if rec_on { "cb-ok" } else { "cp-cam" }, 13., rgb(0xffffff)))
                     .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(if rec_on { "Dừng quay" } else { "Quay màn hình" }))
-                    .tooltip(tip(if rec_on { "Dừng quay màn hình" } else { "Quay màn hình cả màn đang có con trỏ (có thanh Dừng/Huỷ khi đang quay)" }))
+                    .tooltip(tip(if rec_on { "Dừng quay màn hình" } else { "Quay màn hình cả màn đang có con trỏ (có thanh Dừng & lưu / Bỏ video khi đang quay)" }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
                         this.start_record(w, cx);
@@ -2046,7 +2072,9 @@ impl Render for Ov {
         if !self.notice.is_empty() {
             let (nx, ny) = self.sel().map(|r| ((r.0 + r.2) / 2., r.3.min(vh - 1.))).unwrap_or(self.cur);
             let (ml, mt, mr, mb) = self.mon(nx, ny);
-            let top = if self.drag.is_none() { mt + 58. } else { mb - 64. };
+            // không đè lên thanh công cụ: thử đáy, rồi đỉnh, rồi giữa màn
+            let free = |t: f32| bar_y.is_none_or(|(a, b)| t + 40. < a || t > b + 6.);
+            let top = if self.drag.is_none() { mt + 58. } else { [mb - 64., mt + 16., (mt + mb) / 2.].into_iter().find(|t| free(*t)).unwrap_or(mb - 64.) };
             root = root.child(
                 div()
                     .absolute()

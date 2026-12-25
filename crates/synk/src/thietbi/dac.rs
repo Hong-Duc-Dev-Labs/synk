@@ -13,7 +13,7 @@ use synk_ui::widgets::controls::{Btn, Seg, Toggle};
 use super::mau::*;
 use super::ui::*;
 use super::{
-    audio_write, dac_set_balance, dac_set_denoise, dac_set_filter, dac_set_mic, demo_slider, eq_save_flash, eq_set_preamp, eq_write_bands, live_get, set_vol_pct, step_volume, tp35_ep, upd,
+    audio_write, dac_set_balance, dac_set_denoise, dac_set_filter, dac_set_mic, eq_save_flash, eq_set_preamp, eq_write_bands, live_get, set_vol_pct, step_volume, tp35_ep, upd,
     Tb,
 };
 
@@ -784,19 +784,14 @@ fn eq(cx: &App, tb: &Tb) -> Div {
 
 // ------------------------------------------------------------------ Mic
 
-fn rnd(t: f32, k: f32) -> f32 {
-    let x = ((t * 11.1 + k * 131.) as u64).wrapping_mul(2654435761) % 1000;
-    x as f32 / 1000.
-}
-
 fn mic(cx: &App, tb: &Tb) -> Div {
     let p = &theme(cx).css;
     let d = &tb.mau.dac;
     const SEG: usize = 24;
-    let t0 = tb.mau.ui.t0.elapsed().as_secs_f32();
-    let meter = |name: &str, ch: f32| {
-        let base = 0.35 + d.mic_offset as f32 * 0.03;
-        let lv = (base + (rnd(t0, ch) - 0.5) * 0.5 + 0.1 * (t0 * 3.1 + ch).sin()).clamp(0., 1.);
+    // mức thật Windows đo ở mic của TP35; Windows không thấy mic đó thì không vẽ đồng hồ
+    let id = tb.audio.iter().flat_map(|(_, e)| e.iter()).find(|e| e.capture && e.name.contains("TP35")).map(|e| e.id.clone());
+    let peak = id.and_then(|id| synk_core::periph::audio::monitor().into_iter().find(|d| d.id == id)).map(|d| if d.muted { 0. } else { d.peak.clamp(0., 1.) });
+    let meter = |name: &str, lv: f32| {
         let lit = (lv * SEG as f32).round() as usize;
         div()
             .flex()
@@ -865,7 +860,7 @@ fn mic(cx: &App, tb: &Tb) -> Div {
                     dac_set_denoise(cx, v);
                 })),
         );
-    card(cx).flex_row().items_center().gap(px(28.)).child(div().flex().gap(px(18.)).px(px(10.)).py(px(4.)).child(meter("Trái", 1.)).child(meter("Phải", 2.))).child(right)
+    card(cx).flex_row().items_center().gap(px(28.)).when_some(peak, |d, v| d.child(div().flex_none().px(px(10.)).py(px(4.)).child(meter("Mức mic", v)))).child(right)
 }
 
 // ------------------------------------------------------------------ Bộ lọc DAC

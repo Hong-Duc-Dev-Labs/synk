@@ -40,7 +40,10 @@ pub enum Upd {
     Ready { ver: String, pkg: String },
     /// chờ thoát app rồi cài
     Queued { ver: String, pkg: String },
+    /// lỗi khi kiểm tra
     Err(String),
+    /// lỗi khi tải bản mới
+    Fail(String),
 }
 
 #[derive(Default)]
@@ -432,7 +435,7 @@ pub fn download(cx: &mut App, asset: &str, sum: &str, ver: &str, then_install: b
                 Err(e) if e == CANCELLED => cx.set_global(UpdG(before)),
                 Err(e) => {
                     log(format!("cap nhat: không tải được bản {ver}: {e}"));
-                    cx.set_global(UpdG(Upd::Err(e)));
+                    cx.set_global(UpdG(Upd::Fail(e)));
                 }
             }
             redraw(cx);
@@ -445,8 +448,27 @@ pub fn cancel() {
     STOP.store(true, SeqCst);
 }
 
+/// Việc đang chạy mà tắt app là hỏng (video dở, bản sao lưu dở, ổ đang tháo).
+fn busy_with(cx: &App) -> Option<&'static str> {
+    let ej = &crate::model::model(cx).ej;
+    if synk_core::rec::is_on() {
+        Some("quay màn hình")
+    } else if ej.cleaning || ej.backing || matches!(ej.phase, "ejecting" | "reconnecting") {
+        Some("tháo ổ")
+    } else if crate::caidat::backing_up(cx) {
+        Some("sao lưu")
+    } else {
+        None
+    }
+}
+
 /// Chạy bộ cài rồi thoát để nó thay file.
 pub fn install_now(cx: &mut App, pkg: &str, ver: &str) {
+    if let Some(w) = busy_with(cx) {
+        let m = format!("Đang {w} nên chưa cài bản {ver}. Xong việc rồi bấm Cài lại ở Cài đặt › Giới thiệu.");
+        std::thread::spawn(move || crate::sys::tell_user(&m));
+        return;
+    }
     match install_local(pkg, ver) {
         Ok(()) => cx.quit(),
         Err(e) => {

@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Graphics::Gdi::{AddFontResourceW, RemoveFontResourceW};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
@@ -331,7 +331,9 @@ pub fn uninstall_font(path: &Path) -> Result<String, String> {
     }
     // xoá các giá trị HKCU Fonts trỏ tới file này
     let fname = canon.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    // bỏ tiền tố \\?\ của canonicalize: sổ đăng ký, GDI và Thùng rác đều dùng đường dẫn thường
     let full = canon.display().to_string();
+    let full = full.strip_prefix(r"\\?\").map(String::from).unwrap_or(full);
     let mut del: Vec<String> = Vec::new();
     let k = wide(FONTS_KEY);
     let mut key = HKEY::default();
@@ -370,10 +372,14 @@ pub fn uninstall_font(path: &Path) -> Result<String, String> {
     unsafe {
         let _ = RemoveFontResourceW(PCWSTR(w.as_ptr()));
     }
-    let _ = std::fs::remove_file(&canon);
+    // vào Thùng rác chứ không xoá hẳn: gỡ nhầm thì lấy lại được
+    let moved = crate::cleanup::cl_recycle(full);
     notify_font_change();
     rescan();
-    Ok("Đã gỡ font khỏi tài khoản này".into())
+    match moved {
+        Ok(()) => Ok("Đã gỡ font, file nằm trong Thùng rác".into()),
+        Err(_) => Err(format!("Đã bỏ {fname} khỏi danh sách font nhưng file vẫn còn vì có app đang dùng. Đóng app đó rồi gỡ lại")),
+    }
 }
 
 /// Mở hộp chọn font rồi cài các file được chọn (chạy hộp thoại trên luồng STA riêng).

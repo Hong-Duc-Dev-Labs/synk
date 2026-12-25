@@ -268,10 +268,16 @@ fn running(sys: &System, apps: &'static [(&'static str, &'static str)]) -> Vec<&
     apps.iter().filter(|(exe, _)| names.iter().any(|n| n == exe)).map(|(_, label)| *label).collect()
 }
 
+/// Gốc ổ hệ thống ("C:\\") — chỉ đụng thùng rác của ổ này, không đụng thùng rác ổ USB / ổ khác.
+fn sys_root() -> Vec<u16> {
+    wide(&format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())))
+}
+
 fn recycle_info() -> (u64, u64) {
+    let root = sys_root();
     let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
     unsafe {
-        if SHQueryRecycleBinW(PCWSTR::null(), &mut q).is_ok() {
+        if SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut q).is_ok() {
             return (q.i64Size.max(0) as u64, q.i64NumItems.max(0) as u64);
         }
     }
@@ -294,7 +300,7 @@ pub fn scan() -> Vec<Cat> {
             let (b, n) = recycle_info();
             c.bytes = b;
             c.files = n;
-            c.desc = format!("{n} mục · xoá hẳn, không lấy lại được");
+            c.desc = format!("{n} mục trên ổ hệ thống · xoá hẳn, không lấy lại được");
         } else {
             let ps = paths(d.id);
             for p in &ps {
@@ -460,6 +466,9 @@ pub struct CleanResult {
     pub log: String,
     /// lỗi / ghi chú (vd "đã huỷ hộp UAC")
     pub notes: Vec<String>,
+    /// mục đã dọn thật (bỏ qua vì app đang mở / huỷ UAC thì không có ở đây)
+    #[serde(default)]
+    pub done: Vec<String>,
 }
 
 /// dọn các mục KHÔNG cần admin (hoặc tất cả, nếu đang chạy với quyền admin)
@@ -476,7 +485,13 @@ pub fn clean_ids(ids: &[String], log_file: &Path) -> CleanResult {
         if d.id == "recycle" {
             let (b, n) = recycle_info();
             let flags = 0x1 | 0x2 | 0x4; // SHERB_NOCONFIRMATION | NOPROGRESSUI | NOSOUND
-            if unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), flags) }.is_ok() {
+            let root = sys_root();
+            if n == 0 {
+                r.done.push(d.id.into()); // đã trống sẵn (Windows trả lỗi khi làm trống thùng rác rỗng)
+            } else if let Err(e) = unsafe { SHEmptyRecycleBinW(None, PCWSTR(root.as_ptr()), flags) } {
+                r.notes.push(format!("{}: chưa làm trống được ({})", d.name, e.message()));
+            } else {
+                r.done.push(d.id.into());
                 r.freed += b;
                 r.files += n;
                 log.line(d.id, Path::new("Thùng rác"), b, "da_lam_trong");
@@ -489,6 +504,7 @@ pub fn clean_ids(ids: &[String], log_file: &Path) -> CleanResult {
             r.files += n;
             r.skipped += s;
         }
+        r.done.push(d.id.into());
         if d.id == "logs" {
             for f in thumbcache_files() {
                 let len = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
@@ -576,6 +592,7 @@ pub fn cl_clean(ids: Vec<String>) -> CleanResult {
             r.files += a.files;
             r.skipped += a.skipped;
             r.notes.extend(a.notes);
+            r.done.extend(a.done);
         }
         r.log = log.display().to_string();
         r
@@ -672,20 +689,22 @@ pub fn cl_reveal(path: String) {
     let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{path}")).spawn();
 }
 
-/// chuyển 1 file vào Thùng rác (người dùng bấm từng file, đã xác nhận ở giao diện)
+/// chuyển 1 file vào Thùng rác (người dùng bấm từng file, đã xác nhận ở giao diện).
+/// File quá lớn cho thùng rác: Windows hỏi trước khi xoá hẳn (FOF_WANTNUKEWARNING).
 pub fn cl_recycle(path: String) -> Result<(), String> {
-    use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+    use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW};
     let mut from: Vec<u16> = path.encode_utf16().collect();
     from.extend([0, 0]); // danh sách kết thúc bằng 2 số 0
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING).0 as u16,
         ..Default::default()
     };
+    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let r = unsafe { SHFileOperationW(&mut op) };
     let mut log = Logger::open(&log_path());
-    log.line("thung_rac", Path::new(&path), std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), if r == 0 { "vao_thung_rac" } else { "loi" });
+    log.line("thung_rac", Path::new(&path), len, if r == 0 { "vao_thung_rac" } else { "loi" });
     if r == 0 && !Path::new(&path).exists() {
         Ok(())
     } else {

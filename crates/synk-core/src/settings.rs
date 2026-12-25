@@ -62,13 +62,20 @@ pub fn default_save_dir() -> PathBuf {
 }
 pub fn save_dir() -> PathBuf {
     let mut g = SAVE_DIR.lock().unwrap();
-    if let Some(p) = g.as_ref() {
+    // thư mục nhớ tạm còn đó thì dùng; mất (vừa tháo ổ) thì tìm lại từ đầu
+    if let Some(p) = g.as_ref().filter(|p| p.is_dir()) {
         return p.clone();
     }
     let custom = setting("savedir").filter(|s| !s.trim().is_empty()).map(PathBuf::from);
     let p = match custom {
         Some(c) if std::fs::create_dir_all(&c).is_ok() => c,
-        _ => default_save_dir(), // thư mục riêng mất (rút ổ…) → về mặc định, không lỗi
+        Some(_) => {
+            // thư mục riêng mất (rút ổ…) → tạm về mặc định; không nhớ, để cắm lại ổ là quay về thư mục riêng
+            let d = default_save_dir();
+            let _ = std::fs::create_dir_all(&d);
+            return d;
+        }
+        None => default_save_dir(),
     };
     let _ = std::fs::create_dir_all(&p);
     *g = Some(p.clone());

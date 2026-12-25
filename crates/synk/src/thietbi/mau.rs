@@ -362,8 +362,6 @@ pub struct MouseM {
     pub stage_on: usize,
     pub seeded: bool,
     pub stages_on: bool,
-    pub sleep_min: i32,
-    pub low_power: i32,
 }
 
 pub struct Mau {
@@ -403,7 +401,7 @@ pub struct Ui {
 impl Default for Mau {
     fn default() -> Self {
         Mau {
-            mouse: MouseM { stages: vec![400, 800, 1600, 3200, 6400], stage_ids: vec![1, 2, 3, 4, 5], stage_on: 3, seeded: false, stages_on: true, sleep_min: 2, low_power: 30 },
+            mouse: MouseM { stages: vec![400, 800, 1600, 3200, 6400], stage_ids: vec![1, 2, 3, 4, 5], stage_on: 3, seeded: false, stages_on: true },
             mic: Mic {
                 rate: 2,
                 hpf: false,

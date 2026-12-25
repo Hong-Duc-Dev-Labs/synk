@@ -25,13 +25,17 @@ struct Fm {
     open: Option<String>,
     /// "đã chép đường dẫn" — tự tắt sau 2,5 s (cửa sổ đang chọn tự vẽ lại)
     msg: (String, Option<Instant>),
+    /// câu báo là lỗi
+    bad: bool,
+    /// file font đang hỏi gỡ
+    ask: Option<String>,
     focus: FocusHandle,
 }
 impl Global for Fm {}
 
 pub fn init(cx: &mut App) {
     let focus = cx.focus_handle();
-    cx.set_global(Fm { st: fontmay::state(), q: String::new(), all: false, open: None, msg: (String::new(), None), focus });
+    cx.set_global(Fm { st: fontmay::state(), q: String::new(), all: false, open: None, msg: (String::new(), None), bad: false, ask: None, focus });
 }
 
 /// Sự kiện lõi: quét font bắt đầu / xong → đọc lại kết quả.
@@ -48,9 +52,51 @@ fn redraw(cx: &mut App) {
 }
 
 fn flash(cx: &mut App, m: String) {
+    note(cx, Ok(m))
+}
+
+fn note(cx: &mut App, r: Result<String, String>) {
     if cx.try_global::<Fm>().is_some() {
-        cx.global_mut::<Fm>().msg = (m, Some(Instant::now()));
+        let g = cx.global_mut::<Fm>();
+        g.bad = r.is_err();
+        g.msg = (r.unwrap_or_else(|e| e), Some(Instant::now()));
+        redraw(cx);
     }
+}
+
+/// Câu báo đang hiện + có phải lỗi không (chinh.rs vẽ nổi trên cửa sổ).
+pub fn toast(cx: &App) -> Option<(String, bool)> {
+    let g = cx.try_global::<Fm>()?;
+    let live = Duration::from_millis(if g.bad { 7000 } else { 3000 });
+    g.msg.1.filter(|t| t.elapsed() < live).map(|_| (g.msg.0.clone(), g.bad))
+}
+
+/// Hộp hỏi trước khi gỡ một font.
+pub fn dialog(window: &Window, cx: &mut App) -> Option<Div> {
+    use synk_ui::widgets::dialog::{self, Dialog};
+    let path = cx.try_global::<Fm>()?.ask.clone()?;
+    let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+    let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
+    let d = Dialog::new("Gỡ font này?")
+        .list([name])
+        .body("File font vào Thùng rác, lấy lại được. App đang dùng font này sẽ báo thiếu font ở lần mở sau.")
+        .ok("Gỡ font")
+        .danger(true)
+        .width(w)
+        .on_pick(move |id, _, cx| {
+            cx.global_mut::<Fm>().ask = None;
+            if id == "ok" {
+                let rm = path.clone();
+                let task = cx.background_spawn(async move { fontmay::uninstall_font(std::path::Path::new(&rm)) });
+                cx.spawn(async move |cx| {
+                    let r = task.await;
+                    cx.update(|cx| note(cx, r));
+                })
+                .detach();
+            }
+            redraw(cx);
+        });
+    Some(div().absolute().inset_0().child(dialog::backdrop().child(d)))
 }
 
 /// Dev (`--chup-chinh`): đặt sẵn câu tìm + họ đang mở để chụp màn kiểm tra bố cục.
@@ -74,8 +120,13 @@ fn fsz(b: u64) -> String {
 }
 
 /// nút icon 24×24 trong danh sách
-fn ibtn(id: impl Into<ElementId>, ic: &'static str) -> Stateful<Div> {
-    let p = rgb(0x8b90a3);
+fn ibtn(cx: &App, id: impl Into<ElementId>, ic: &'static str) -> Stateful<Div> {
+    let p = &theme(cx).css;
+    let what = match ic {
+        "cp-folder" => "Mở thư mục chứa file",
+        "cp-copy" => "Chép đường dẫn",
+        _ => "Gỡ font",
+    };
     div()
         .id(id)
         .size(px(24.))
@@ -85,8 +136,9 @@ fn ibtn(id: impl Into<ElementId>, ic: &'static str) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x23242e)))
-        .child(icon(ic, 14., p))
+        .hover(|d| d.bg(p.s1))
+        .tooltip(synk_ui::widgets::tip(what))
+        .child(icon(ic, 14., p.t2))
 }
 
 fn chip(text: impl Into<SharedString>, tone: Rgba) -> Div {
@@ -149,10 +201,7 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                             cx.spawn(async move |cx| {
                                 let r = task.await;
                                 cx.update(|cx| {
-                                    match r {
-                                        Ok(m) => flash(cx, m),
-                                        Err(e) => flash(cx, format!("Cài font lỗi: {e}")),
-                                    }
+                                    note(cx, r.map_err(|e| format!("Cài font lỗi: {e}")));
                                 });
                             })
                             .detach();
@@ -395,11 +444,11 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                         .child(div().flex_none().w(px(52.)).text_size(px(10.)).text_color(p.t3).child(fsz(f.files.iter().map(|x| x.bytes).sum())))
                         .when(!first.is_empty(), |d| {
                             let (o, c) = (first.clone(), first.clone());
-                            d.child(ibtn(("fm-fo", i), "cp-folder").on_click(move |_, _, cx| {
+                            d.child(ibtn(cx, ("fm-fo", i), "cp-folder").on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 fontmay::reveal(&o);
                             }))
-                            .child(ibtn(("fm-cp", i), "cp-copy").on_click(move |_, _, cx| {
+                            .child(ibtn(cx, ("fm-cp", i), "cp-copy").on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = synk_core::capture::set_text(&c);
                                 flash(cx, format!("Đã chép {first_name}"));
@@ -424,31 +473,21 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                         .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(FONT_MONO).text_size(px(9.5)).text_color(p.t2).child(ff.path.clone()))
                         .child(chip(if ff.sys { "máy" } else { "chỉ tôi" }, if ff.sys { p.t3 } else { rgb(0x64d5f0) }))
                         .child(div().flex_none().w(px(48.)).text_size(px(9.5)).text_color(p.t3).child(fsz(ff.bytes)))
-                        .child(ibtn(ElementId::named_usize(format!("fm-fo2-{i}"), j), "cp-folder").on_click(move |_, _, cx| {
+                        .child(ibtn(cx, ElementId::named_usize(format!("fm-fo2-{i}"), j), "cp-folder").on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             fontmay::reveal(&o);
                         }))
-                        .child(ibtn(ElementId::named_usize(format!("fm-cp2-{i}"), j), "cp-copy").on_click(move |_, _, cx| {
+                        .child(ibtn(cx, ElementId::named_usize(format!("fm-cp2-{i}"), j), "cp-copy").on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = synk_core::capture::set_text(&c);
                             flash(cx, "Đã chép đường dẫn".into());
                         }));
                     if !ff.sys {
                         let rm = ff.path.clone();
-                        rowd = rowd.child(ibtn(ElementId::named_usize(format!("fm-rm2-{i}"), j), "cb-trash").on_click(move |_, _, cx| {
+                        rowd = rowd.child(ibtn(cx, ElementId::named_usize(format!("fm-rm2-{i}"), j), "cb-trash").on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            let rm = rm.clone();
-                            let task = cx.background_spawn(async move { synk_core::fontmay::uninstall_font(std::path::Path::new(&rm)) });
-                            cx.spawn(async move |cx| {
-                                let r = task.await;
-                                cx.update(|cx| {
-                                    match r {
-                                        Ok(m) => flash(cx, m),
-                                        Err(e) => flash(cx, e),
-                                    }
-                                });
-                            })
-                            .detach();
+                            cx.global_mut::<Fm>().ask = Some(rm.clone());
+                            redraw(cx);
                         }));
                     }
                     det = det.child(rowd);
@@ -529,9 +568,6 @@ pub fn pane(window: &Window, cx: &App) -> Div {
         .child(stats)
         .child(nguon)
         .child(list_card)
-        .when(g.msg.1.is_some_and(|t| t.elapsed() < Duration::from_millis(2500)), |d| {
-            d.child(div().flex().items_center().gap(px(6.)).child(chip(g.msg.0.clone(), p.ok)))
-        })
         .child(
             div()
                 .p(px(10.))
@@ -539,6 +575,6 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                 .bg(p.s1)
                 .text_size(px(10.))
                 .text_color(p.t3)
-                .child("Danh sách đọc từ sổ đăng ký Windows — font của máy (C:\\Windows\\Fonts) và font cài riêng cho bạn (%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts). Font trên ổ USB nạp tạm không nằm ở đây: xem Cài đặt › Font đi theo ổ."),
+                .child("Danh sách đọc từ sổ đăng ký Windows — font của máy (C:\\Windows\\Fonts) và font cài riêng cho bạn (%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts). Font trên ổ USB nạp tạm không nằm ở đây: xem Cài đặt › Font theo ổ."),
         )
 }

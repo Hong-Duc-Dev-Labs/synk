@@ -128,7 +128,7 @@ pub struct ActionDef {
 
 /// Hành động có sẵn của S.ynk (id được `crates/synk/src/spotlight.rs` thực thi).
 pub const ACTIONS: &[ActionDef] = &[
-    ActionDef { id: "cap-region", title: "Chụp vùng / cửa sổ", subtitle: "Chụp màn hình rồi vẽ chú thích, OCR", keywords: &["chup", "vung", "cua so", "screenshot", "capture", "region"], icon: "image", destructive: false },
+    ActionDef { id: "cap-region", title: "Chụp vùng", subtitle: "Chụp màn hình rồi vẽ chú thích, OCR", keywords: &["chup", "vung", "cua so", "screenshot", "capture", "region"], icon: "image", destructive: false },
     ActionDef { id: "cap-full", title: "Chụp toàn màn hình", subtitle: "Chụp màn đang có con trỏ, lưu & chép ngay", keywords: &["chup", "toan man", "full", "screenshot"], icon: "image", destructive: false },
     ActionDef { id: "rec", title: "Quay / dừng quay màn hình", subtitle: "Ghi video màn hình đang có con trỏ", keywords: &["quay", "video", "record", "screen"], icon: "pulse", destructive: false },
     ActionDef { id: "pick", title: "Hút màu màn hình", subtitle: "Chọn điểm, chép mã HEX", keywords: &["hut mau", "color", "pick", "hex"], icon: "palette", destructive: false },

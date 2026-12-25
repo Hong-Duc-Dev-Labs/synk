@@ -65,6 +65,10 @@ pub struct State {
     pub cleaning: bool,
     /// 09/12: tên các tiến trình S.ynk đã tự tắt lần dọn gần nhất (hiện "Đã tự tắt: …")
     pub cleaned: Vec<String>,
+    /// đang sao lưu trước khi tháo (giao diện hiện tiến độ + Bỏ qua / Huỷ tháo)
+    pub backing: bool,
+    /// sao lưu trước khi tháo chưa xong / chưa đủ: chờ người dùng chọn tháo tiếp hay dừng ("" = không có)
+    pub bk_fail: String,
 }
 
 static ST: LazyLock<Mutex<State>> = LazyLock::new(|| {
@@ -87,6 +91,8 @@ static ST: LazyLock<Mutex<State>> = LazyLock::new(|| {
         closing_all: false,
         cleaning: false,
         cleaned: vec![],
+        backing: false,
+        bk_fail: String::new(),
     })
 });
 
@@ -122,6 +128,10 @@ fn do_scan(l: char) {
         match r {
             Ok(r) => {
                 let old = std::mem::take(&mut s.blockers);
+                // app cuối cùng vừa nhả ổ → câu "Còn … chưa đóng" hết đúng
+                if !old.is_empty() && r.holders.is_empty() && s.note.starts_with("Còn ") {
+                    s.note.clear();
+                }
                 s.blockers = r
                     .holders
                     .into_iter()
@@ -396,16 +406,22 @@ fn shown_name(b: &Blk) -> String {
 pub fn ej_kill_tools(letter: String) {
     let Some(l) = letter_of(&letter) else { return };
     std::thread::spawn(move || {
-        let names = kill_kinds(&["tool"]);
+        let names = kill_kinds(&["tool"], false);
         with(|s| s.cleaned = names);
         std::thread::sleep(Duration::from_millis(500));
         do_scan(l);
     });
 }
 
+/// App chạy nền đang mở file trên ổ (có thể đang render / chép): phải hỏi rồi mới được tắt.
+pub fn needs_ask(h: &Holder) -> bool {
+    h.kind == "bg" && h.files > 0
+}
+
 /// Tắt thẳng các dòng thuộc nhóm `kinds` (bỏ qua tiến trình hệ thống), trả về tên đã tắt.
-fn kill_kinds(kinds: &[&str]) -> Vec<String> {
-    let rows: Vec<Blk> = ST.lock().unwrap().blockers.iter().filter(|b| kinds.contains(&b.h.kind)).cloned().collect();
+/// `asked`: người dùng đã đồng ý tắt cả app nền đang mở file.
+fn kill_kinds(kinds: &[&str], asked: bool) -> Vec<String> {
+    let rows: Vec<Blk> = ST.lock().unwrap().blockers.iter().filter(|b| kinds.contains(&b.h.kind) && (asked || !needs_ask(&b.h))).cloned().collect();
     let mut done = vec![];
     for b in rows {
         if closeapp::protected(&b.h.exe) {
@@ -427,7 +443,7 @@ fn kill_kinds(kinds: &[&str]) -> Vec<String> {
 /// Trượt khi còn app giữ ổ (giao diện đã hỏi 1 lần nếu có Claude / VS Code — `quit_hosts`):
 /// 1) tắt tiến trình dòng lệnh + helper nền không cửa sổ · 2) thoát hẳn host · 3) đóng lịch sự app có cửa sổ, chờ ≤ 8 s
 /// → còn app chưa đóng thì dừng, báo tên (không buộc tắt app có dữ liệu); hết sạch thì tháo luôn.
-pub fn ej_clean_eject(letter: String, quit_hosts: bool) {
+pub fn ej_clean_eject(letter: String, quit_hosts: bool, skip_backup: bool) {
     let Some(l) = letter_of(&letter) else { return };
     {
         let mut s = ST.lock().unwrap();
@@ -443,7 +459,7 @@ pub fn ej_clean_eject(letter: String, quit_hosts: bool) {
         if quit_hosts {
             kinds.push("host");
         }
-        let mut cleaned = kill_kinds(&kinds);
+        let mut cleaned = kill_kinds(&kinds, quit_hosts);
         with(|s| s.cleaned = cleaned.clone());
         std::thread::sleep(Duration::from_millis(600));
         do_scan(l);
@@ -463,7 +479,7 @@ pub fn ej_clean_eject(letter: String, quit_hosts: bool) {
             do_scan(l);
         }
         // tool / helper mới nảy ra trong lúc chờ (vd node tự khởi động lại) → tắt nốt
-        let more = kill_kinds(&["tool", "bg"]);
+        let more = kill_kinds(&["tool", "bg"], quit_hosts);
         for n in more {
             if !cleaned.contains(&n) {
                 cleaned.push(n);
@@ -483,7 +499,7 @@ pub fn ej_clean_eject(letter: String, quit_hosts: bool) {
             }
         });
         if left.is_empty() {
-            run_eject(l);
+            run_eject(l, skip_backup);
         }
     });
 }
@@ -537,7 +553,7 @@ pub fn veto_text(v: i32) -> &'static str {
     }
 }
 
-pub fn ej_eject(letter: String) {
+pub fn ej_eject(letter: String, skip_backup: bool) {
     let Some(l) = letter_of(&letter) else { return };
     {
         let s = ST.lock().unwrap();
@@ -545,14 +561,69 @@ pub fn ej_eject(letter: String) {
             return;
         }
     }
-    std::thread::spawn(move || run_eject(l));
+    std::thread::spawn(move || run_eject(l, skip_backup));
 }
 
-fn run_eject(l: char) {
-    *AFTER.lock().unwrap() = After { gone: false, since: None };
+/// Người dùng bấm "Bỏ qua" lúc đang sao lưu trước khi tháo.
+static BK_SKIP: AtomicBool = AtomicBool::new(false);
+
+/// Đang sao lưu trước khi tháo: `skip` = thôi sao lưu, tháo luôn; không thì huỷ tháo.
+pub fn ej_backup_stop(skip: bool) {
+    BK_SKIP.store(skip, Ordering::SeqCst);
+    crate::backup::bk_cancel();
+}
+
+/// Đóng câu hỏi "sao lưu chưa đủ" (không tháo).
+pub fn ej_backup_dismiss() {
+    with(|s| s.bk_fail.clear());
+}
+
+/// Sao lưu trước khi tháo. true = tháo tiếp được. Chạy sau khi các app đã đóng nên chép được bản vừa lưu.
+fn backup_first(l: char, name: &str) -> bool {
+    BK_SKIP.store(false, Ordering::SeqCst);
+    with(|s| {
+        s.phase = "ejecting";
+        s.letter = Some(l);
+        s.name = name.to_string();
+        s.note.clear();
+        s.backing = true;
+        s.steps = vec![Step { t: "Đang sao lưu trước khi tháo".into(), st: "run" }];
+        s.steps_show = true;
+    });
+    let label = if name.is_empty() { "Ổ USB".to_string() } else { name.to_string() }; // cùng tên thư mục với nút Sao lưu ngay
+    let bad = match crate::backup::bk_run(l.to_string(), Some(label)) {
+        Ok(r) => r.problem(),
+        Err(_) if BK_SKIP.load(Ordering::SeqCst) => None,
+        Err(e) => Some(e),
+    };
+    let Some(why) = bad else {
+        with(|s| s.backing = false);
+        return true;
+    };
+    with(|s| {
+        s.backing = false;
+        s.phase = "live";
+        s.steps_show = false;
+        if why == "đã huỷ" {
+            s.note = format!("Đã dừng sao lưu, ổ {l}: vẫn đang cắm");
+        } else {
+            s.bk_fail = why.clone();
+            s.note = format!("Sao lưu chưa đủ nên chưa tháo: {why}");
+        }
+    });
+    do_scan(l);
+    false
+}
+
+fn run_eject(l: char, skip_backup: bool) {
     let d = drives::info(l);
     let name = d.as_ref().map(|d| if d.product.is_empty() { d.label.clone() } else { d.product.clone() }).unwrap_or_default();
     let serial = d.map(|d| d.serial).unwrap_or_default();
+    with(|s| s.bk_fail.clear());
+    if !skip_backup && crate::backup::wanted(l, &serial) && !backup_first(l, &name) {
+        return;
+    }
+    *AFTER.lock().unwrap() = After { gone: false, since: None };
     let nf = crate::fonts::count(); // 0.9: font nạp từ ổ → bước gỡ đứng đầu
     let off = usize::from(nf > 0);
     with(|s| {

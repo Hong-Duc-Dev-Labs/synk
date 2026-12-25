@@ -1,6 +1,5 @@
 //! Razer Viper V3 Pro (DevMouse.svelte): Độ nhạy / Pin & nguồn / Tần số gửi.
 //! Thật: DPI (− / + / đặt mức), sửa-thêm-bớt mức DPI, bật tắt nhiều mức, tần số gửi, pin, firmware.
-//! Mẫu: ngủ khi rảnh, tiết kiệm pin (chưa có lệnh ghi tương ứng).
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,7 +8,7 @@ use synk_ui::theme::{alpha, theme};
 use synk_ui::widgets::controls::{pin, Btn, Toggle};
 
 use super::ui::*;
-use super::{demo_slider, live_get, mouse_write, upd, Tb};
+use super::{live_get, mouse_write, upd, Tb};
 
 const SC: [u32; 5] = [0xff453a, 0x30d158, 0x0a84ff, 0x64d2ff, 0xffd60a];
 const L0: f32 = 4.605_17; // ln 100
@@ -59,8 +58,7 @@ fn dpi(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
         .gap(px(8.))
         .child(lab(cx, "Các mức"))
         .child(Toggle::new("vp-stages-on", on).on_toggle(|v, _, cx| {
-            upd(cx, |tb| tb.mau.mouse.stages_on = v);
-            push_stages(cx, if v { "Bật nhiều mức DPI" } else { "Tắt nhiều mức DPI" });
+            toggle_stages(cx, v);
         }))
         .into_any_element();
     let mut c = card(cx).child(dh(cx, "gauge", "Độ nhạy (DPI)", Some(right)));
@@ -208,7 +206,6 @@ fn dpi(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
 
 fn power(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
     let p = &theme(cx).css;
-    let mm = &tb.mau.mouse;
     let wired = tb.mouse_pid == Some(0x00C0);
     let right = lab(cx, if wired { "đang cắm dây" } else { "không dây" }).into_any_element();
     let mut c = card(cx).child(dh(cx, "power", "Pin & nguồn điện", Some(right)));
@@ -218,8 +215,6 @@ fn power(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
             (if b >= 100 { "Đã sạc đầy" } else { "Đang sạc" }, None)
         } else if b <= 15 {
             ("Pin yếu — cắm sạc sớm", Some(p.bad))
-        } else if b as i32 <= mm.low_power {
-            ("Đang ở chế độ tiết kiệm pin", Some(p.warn))
         } else if b <= 35 {
             ("Pin còn ít", Some(p.warn))
         } else {
@@ -283,17 +278,6 @@ fn power(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
     } else {
         c = c.child(t("Chuột chưa báo pin.", 12., p.t3));
     }
-    c = c
-        .child(
-            kr(cx, false)
-                .child(kl(cx, "clock", "Ngủ khi không dùng"))
-                .child(div().flex().items_center().gap(px(8.)).child(badge(cx, "Bản mẫu")).child(demo_slider(cx, "vp-sleep", (1., 15., 1.), mm.sleep_min as f32, Some(120.), format!("{} phút", mm.sleep_min), |m, v| m.mouse.sleep_min = v as i32))),
-        )
-        .child(
-            kr(cx, false)
-                .child(kl(cx, "bolt", "Tiết kiệm pin khi dưới"))
-                .child(div().flex().items_center().gap(px(8.)).child(badge(cx, "Bản mẫu")).child(demo_slider(cx, "vp-low", (5., 100., 5.), mm.low_power as f32, Some(120.), format!("{} %", mm.low_power), |m, v| m.mouse.low_power = v as i32))),
-        );
     c
 }
 
@@ -335,6 +319,44 @@ fn use_stage(cx: &mut App, i: usize, dpi: u16) {
 }
 
 /// Ghi toàn bộ bảng mức DPI hiện tại xuống bộ nhớ chuột (`set_dpi_stages`, có đọc lại xác nhận).
+const STAGES_KEY: &str = "viper_stages";
+
+/// "mức đang dùng;400,800,1600"
+fn save_stages(m: &super::mau::MouseM) {
+    if m.seeded && m.stages.len() > 1 {
+        let list = m.stages.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
+        synk_core::settings::set_setting(STAGES_KEY, &format!("{};{list}", m.stage_on));
+    }
+}
+fn saved_stages() -> Option<(usize, Vec<u16>)> {
+    parse_stages(&synk_core::settings::setting(STAGES_KEY)?)
+}
+fn parse_stages(v: &str) -> Option<(usize, Vec<u16>)> {
+    let (on, list) = v.split_once(';')?;
+    let st: Vec<u16> = list.split(',').filter_map(|x| x.trim().parse().ok()).filter(|d| (100..=35000).contains(d)).take(5).collect();
+    (st.len() > 1).then(|| (on.trim().parse().unwrap_or(1).clamp(1, st.len()), st))
+}
+
+/// Tắt = chuột chỉ còn 1 mức trong bộ nhớ → nhớ các mức vào cài đặt để bật lại là có đủ.
+fn toggle_stages(cx: &mut App, v: bool) {
+    if v {
+        let old = saved_stages();
+        upd(cx, |tb| {
+            let mm = &mut tb.mau.mouse;
+            mm.stages_on = true;
+            if let Some((on, st)) = old.filter(|_| mm.stages.len() < 2) {
+                mm.stage_ids = (1..=st.len() as u8).collect();
+                mm.stage_on = on;
+                mm.stages = st;
+            }
+        });
+    } else {
+        save_stages(&cx.global::<Tb>().mau.mouse);
+        upd(cx, |tb| tb.mau.mouse.stages_on = false);
+    }
+    push_stages(cx, if v { "Bật nhiều mức DPI" } else { "Tắt nhiều mức DPI" });
+}
+
 fn push_stages(cx: &mut App, what: impl Into<String>) {
     let tb = cx.global::<Tb>();
     if !matches!(tb.mouse, Some(Ok(_))) {
@@ -421,8 +443,7 @@ fn hero(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
         .gap(px(8.))
         .child(lab(cx, "Nút DPI dưới chuột"))
         .child(Toggle::new("vp-stages-on", on).on_toggle(|v, _, cx| {
-            upd(cx, |tb| tb.mau.mouse.stages_on = v);
-            push_stages(cx, if v { "Bật nhiều mức DPI" } else { "Tắt nhiều mức DPI" });
+            toggle_stages(cx, v);
         }))
         .into_any_element();
     let now = div()
@@ -580,7 +601,6 @@ fn hero(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
 
 fn row3(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
     let p = &theme(cx).css;
-    let mm = &tb.mau.mouse;
     let small = |ico: &str, title: &str, right: Option<AnyElement>| {
         div()
             .flex()
@@ -602,8 +622,6 @@ fn row3(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
         (if b >= 100 { "Đã sạc đầy" } else { "Đang sạc" }, None)
     } else if b <= 15 {
         ("Pin yếu — cắm sạc sớm", Some(p.bad))
-    } else if b as i32 <= mm.low_power {
-        ("Đang tiết kiệm pin", Some(p.warn))
     } else if b <= 35 {
         ("Pin còn ít", Some(p.warn))
     } else {
@@ -640,12 +658,25 @@ fn row3(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
     let fw = m.firmware.clone().unwrap_or("—".into());
     let row = |label: &str, el: Div| div().flex().items_center().gap(px(8.)).child(t(label.to_string(), 11.5, p.t2).w(px(72.)).flex_none()).child(el.flex_1().min_w_0());
     let pow_c = cell()
-        .child(small("clock", "Nguồn", Some(mono(format!("fw {fw}"), 11., p.t3).into_any_element())))
-        .child(row("Ngủ sau", demo_slider(cx, "vp-sleep", (1., 15., 1.), mm.sleep_min as f32, None, format!("{} ph", mm.sleep_min), |m, v| m.mouse.sleep_min = v as i32)))
-        .child(row("Tiết kiệm <", demo_slider(cx, "vp-low", (5., 100., 5.), mm.low_power as f32, None, format!("{}%", mm.low_power), |m, v| m.mouse.low_power = v as i32)));
+        .child(small("info", "Kết nối", Some(mono(format!("fw {fw}"), 11., p.t3).into_any_element())))
+        .child(row("Kết nối", t(if tb.mouse_pid == Some(0x00C0) { "Cắm dây" } else { "Không dây" }, 11.5, p.t1)))
+        .child(t("Giờ ngủ và mức tiết kiệm pin chỉnh trong Razer Synapse.", 10.5, p.t3));
     div().flex().gap(px(10.)).items_stretch().child(pin_c).child(poll_c).child(pow_c)
 }
 
 fn lin_ico(cx: &App, ico: &str) -> impl IntoElement {
     synk_ui::icons::lin(ico, 14., theme(cx).css.t2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_stages;
+
+    #[::core::prelude::v1::test]
+    fn nho_muc_dpi() {
+        assert_eq!(parse_stages("2;400,800,1600"), Some((2, vec![400, 800, 1600])));
+        assert_eq!(parse_stages("9;400,800"), Some((2, vec![400, 800])));
+        assert_eq!(parse_stages("1;800"), None);
+        assert_eq!(parse_stages("hong"), None);
+    }
 }

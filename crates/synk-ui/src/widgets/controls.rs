@@ -24,7 +24,7 @@ pub enum BtnKind {
     /// `.btn` nền s3 viền line2
     #[default]
     Normal,
-    /// `.btn.ghost` trong suốt, chữ t3
+    /// `.btn.ghost` trong suốt, chữ t2
     Ghost,
     /// `.btn.pri` nền nhấn
     Pri,
@@ -93,7 +93,7 @@ impl RenderOnce for Btn {
         let p = &th.css;
         let (bg, border, fg) = match self.kind {
             BtnKind::Normal => (p.s3, p.line2, p.t1),
-            BtnKind::Ghost => (clear(), clear(), p.t3),
+            BtnKind::Ghost => (clear(), clear(), p.t2),
             BtnKind::Pri => skin::btn_pri(th),
             BtnKind::Danger => (p.s3, p.line2, p.bad),
             BtnKind::DlgDanger => (p.bad, p.bad, rgb(0x160a0a)),
@@ -101,6 +101,7 @@ impl RenderOnce for Btn {
         let fg = self.fg.unwrap_or(fg);
         let (h, fs, lh) = if self.wide { (32., 13., 18.85) } else { (26., 11., 15.95) };
         let gap = if self.kind == BtnKind::Pri { 7. } else { 6. };
+        let flat = matches!(self.kind, BtnKind::Normal | BtnKind::Ghost | BtnKind::Danger);
         div()
             .id(self.id)
             .flex()
@@ -118,7 +119,7 @@ impl RenderOnce for Btn {
             .bg(bg)
             .when(self.disabled, |d| d.opacity(0.5))
             .child(label(window, self.text, fs, true, lh, fg))
-            .when_some(self.on_click.filter(|_| !self.disabled), |d, f| d.cursor_pointer().on_click(f))
+            .when_some(self.on_click.filter(|_| !self.disabled), |d, f| d.cursor_pointer().hover(move |s| if flat { s.bg(p.s1).border_color(p.line2) } else { s.opacity(0.88) }).on_click(f))
     }
 }
 
@@ -269,8 +270,8 @@ impl RenderOnce for Seg {
                     .px(px(10.))
                     .rounded(px(999.))
                     .when(on, |d| d.bg(p.s3))
-                    .child(mono_label(window, t, 11., true, 14.52, if on { p.t1 } else { p.t3 }))
-                    .when_some(pick, |d, f| d.cursor_pointer().on_click(move |_, w, cx| f(i, w, cx)))
+                    .child(mono_label(window, t, 11., true, 14.52, if on { p.t1 } else { p.t2 }))
+                    .when_some(pick, |d, f| d.cursor_pointer().when(!on, |d| d.hover(|s| s.bg(p.s2))).on_click(move |_, w, cx| f(i, w, cx)))
             }))
     }
 }
@@ -318,7 +319,7 @@ impl RenderOnce for Toggle {
             .bg(bg)
             .when(self.disabled, |d| d.opacity(0.5))
             .child(div().absolute().left(px(x)).top(px(3.)).size(px(14.)).rounded(px(7.)).bg(knob))
-            .when_some(self.on_toggle.filter(|_| !self.disabled), |d, f| d.cursor_pointer().on_click(move |_, w, cx| f(!on, w, cx)))
+            .when_some(self.on_toggle.filter(|_| !self.disabled), |d, f| d.cursor_pointer().hover(|s| s.border_color(p.t2)).on_click(move |_, w, cx| f(!on, w, cx)))
     }
 }
 

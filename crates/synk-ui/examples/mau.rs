@@ -91,7 +91,7 @@ fn home_state(path: &str) -> HomeState {
     HomeState {
         t,
         label: ss(&d["label"]), fs: ss(&d["fs"]), bus: ss(&d["bus"]), total: u(&d["total"]), free: u(&d["free"]),
-        fonts, backup, media, blockers, cleaned: vec![], devices: vec![], tools: vec![], keys_on: true, tool_order: vec![], hview_au: false, au_cap: false, au: vec![], au_msg: "".into(),
+        fonts, backup, media, blockers, cleaned: vec![], cleaning: false, devices: vec![], tools: vec![], keys_on: true, tool_order: vec![], hview_au: false, au_cap: false, au: vec![], au_msg: "".into(),
         scanned: e["scanned"].as_bool().unwrap_or(true), scanning: false, closing_all: false,
         denied: e["denied"].as_u64().unwrap_or(0) as usize, self_on_drive: e["selfOnDrive"].as_bool().unwrap_or(false),
         others,

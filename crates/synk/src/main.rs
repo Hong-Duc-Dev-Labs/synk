@@ -75,7 +75,15 @@ fn handle(m: Msg, cx: &mut App) {
             thietbi::on_drives(cx, &m.drives);
             trayicon::on_metrics(cx);
         }
-        Msg::Core(sink::Event::Eject(s)) => cx.global_mut::<model::Model>().apply_eject(&s),
+        Msg::Core(sink::Event::Eject(s)) => {
+            // tháo từ khay mà cần sao lưu / cần hỏi: mở cửa sổ chính để hiện hộp thoại
+            let ask = |e: &synk_core::eject::State| (e.backing, !e.bk_fail.is_empty());
+            let (was, now) = (ask(&model::model(cx).ej), ask(&s));
+            cx.global_mut::<model::Model>().apply_eject(&s);
+            if (now.0 && !was.0) || (now.1 && !was.1) {
+                chinh::open_home(cx);
+            }
+        }
         Msg::Core(sink::Event::FontMay) => fontmay::on_event(cx),
         Msg::Core(sink::Event::Bluetooth(devs)) => thietbi::on_bluetooth(cx, devs),
         Msg::Core(sink::Event::DeviceChange) => thietbi::on_device_change(cx),
@@ -112,6 +120,16 @@ fn quit(cx: &mut App) {
     synk_core::spotlight::clip::stop_capture();
     let n = synk_core::fonts::unload_all(); // font đi theo ổ đã nạp → gỡ (như RunEvent::Exit của 0.9.0)
     synk_core::history::flush();
+    if synk_core::rec::is_on() {
+        // đang quay mà thoát: dừng và chờ ghi xong file, không để hỏng video
+        synk_core::rec::stop();
+        for _ in 0..80 {
+            if !synk_core::rec::is_on() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
     log(format!("thoat (go {n} font)"));
     capnhat::on_quit(cx);
     cx.quit();

@@ -10,6 +10,7 @@ use synk_core::{hardware, history, netconn, procrules, startup};
 use synk_ui::icons::{icon, lin};
 use synk_ui::theme::{alpha, theme, FONT_MONO};
 use synk_ui::widgets::controls::{Btn, Pill, Seg, Tone, Toggle};
+use synk_ui::widgets::dialog::{self, Dialog};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -24,6 +25,10 @@ pub enum Tab {
 pub enum Confirm {
     CloseTcp(netconn::Conn),
     KillPid(u32, String),
+    /// đặt kiểu khởi động của dịch vụ thành Tắt (tên, tên hiển thị)
+    SvcOff(String, String),
+    /// dừng dịch vụ đang chạy
+    SvcStop(String, String),
 }
 
 pub struct ProcEdit {
@@ -261,16 +266,18 @@ pub fn tick(cx: &mut App) {
 
 fn fmt_bytes(b: u64) -> String {
     let f = b as f64;
+    // 1024 như Windows và các tab khác
+    const K: f64 = 1024.;
     if b == 0 {
         "0 MB".into()
-    } else if f >= 1e12 {
-        format!("{:.2} TB", f / 1e12).replace('.', ",")
-    } else if f >= 1e9 {
-        format!("{:.1} GB", f / 1e9).replace('.', ",")
-    } else if f >= 1e6 {
-        format!("{:.0} MB", f / 1e6)
+    } else if f >= K * K * K * K {
+        format!("{:.2} TB", f / (K * K * K * K)).replace('.', ",")
+    } else if f >= K * K * K {
+        format!("{:.1} GB", f / (K * K * K)).replace('.', ",")
+    } else if f >= K * K {
+        format!("{:.0} MB", f / (K * K))
     } else {
-        format!("{:.0} KB", (f / 1e3).max(1.))
+        format!("{:.0} KB", (f / K).max(1.))
     }
 }
 
@@ -365,6 +372,82 @@ fn subhead(cx: &App, t: &str) -> Div {
     div().mt(px(8.)).pt(px(8.)).border_t_1().border_color(p.line).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.t2).child(t.to_string())
 }
 
+fn set_start(cx: &mut App, name: String, k: usize) {
+    let key = ["auto", "manual", "disabled"][k.min(2)];
+    let name_d = name.clone();
+    cx.global_mut::<SysUi>().boot_at = None;
+    bg(cx, move || (startup::service_set_start(&name, key), startup::list_services()), move |cx, (r, list)| {
+        if let Ok(l) = list {
+            cx.global_mut::<SysUi>().svcs = l;
+        }
+        match r {
+            Ok(()) => say(cx, format!("{name_d}: kiểu khởi động {}", ["tự động", "thủ công", "tắt"][k.min(2)])),
+            Err(e) => say(cx, e),
+        }
+    });
+}
+
+fn set_run(cx: &mut App, name: String, v: bool) {
+    cx.global_mut::<SysUi>().boot_at = None;
+    bg(cx, move || (if v { startup::service_start(&name) } else { startup::service_stop(&name) }, name.clone(), startup::list_services()), move |cx, (r, name, list)| {
+        if let Ok(l) = list {
+            cx.global_mut::<SysUi>().svcs = l;
+        }
+        match r {
+            Ok(()) => say(cx, format!("{name}: {}", if v { "đã chạy" } else { "đã dừng" })),
+            Err(e) => say(cx, e),
+        }
+    });
+}
+
+/// Câu báo đang hiện (chinh.rs vẽ nổi trên cửa sổ, cuộn tới đâu cũng thấy).
+pub fn toast(cx: &App) -> Option<String> {
+    cx.try_global::<SysUi>().map(|s| s.msg.clone()).filter(|m| !m.is_empty())
+}
+
+/// Hộp hỏi trước khi ngắt kết nối, kết thúc tiến trình, tắt / dừng dịch vụ.
+pub fn dialog(window: &Window, cx: &mut App) -> Option<Div> {
+    let c = cx.try_global::<SysUi>()?.conn_confirm.clone()?;
+    let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
+    let svc = "Phần mềm dùng dịch vụ này (driver, bản quyền, đồng bộ, chống virus…) có thể ngừng chạy. Bật lại được ở chính dòng này.";
+    let d = match &c {
+        Confirm::CloseTcp(k) => Dialog::new("Ngắt kết nối này?").list([format!("{}:{} → {}:{}", k.local_addr, k.local_port, k.remote_addr, k.remote_port)]).body(format!("Của {} (pid {}). App thường tự nối lại.", if k.process.is_empty() { "tiến trình không rõ" } else { &k.process }, k.pid)).ok("Ngắt"),
+        Confirm::KillPid(pid, name) => Dialog::new(format!("Kết thúc {name}?")).body(format!("Pid {pid}. Việc đang làm dừng ngay, phần chưa lưu của app sẽ mất.")).ok("Kết thúc"),
+        Confirm::SvcOff(_, d) => Dialog::new(format!("Không cho {d} khởi động nữa?")).body(svc).ok("Tắt"),
+        Confirm::SvcStop(_, d) => Dialog::new(format!("Dừng {d}?")).body(svc).ok("Dừng"),
+    };
+    let d = d.danger(true).width(w).on_pick(move |id, _, cx| {
+        cx.global_mut::<SysUi>().conn_confirm = None;
+        if id == "ok" {
+            cx.global_mut::<SysUi>().conn_at = None;
+            match c.clone() {
+                Confirm::SvcOff(name, _) => set_start(cx, name, 2),
+                Confirm::SvcStop(name, _) => set_run(cx, name, false),
+                Confirm::CloseTcp(k) => bg(cx, move || netconn::close_tcp(&k), |cx, r| say(cx, r.map_or_else(|e| e, |_| "Đã ngắt kết nối TCP".into()))),
+                Confirm::KillPid(pid, name) => bg(cx, move || netconn::kill_process(pid), move |cx, r| say(cx, r.map_or_else(|e| e, |_| format!("Đã kết thúc {name} (pid {pid})")))),
+            }
+        }
+        redraw(cx);
+    });
+    Some(div().absolute().inset_0().child(dialog::backdrop().child(d)))
+}
+
+fn ask(cx: &mut App, c: Confirm) {
+    cx.global_mut::<SysUi>().conn_confirm = Some(c);
+    redraw(cx);
+}
+
+fn state_vi(s: &str) -> &str {
+    match s {
+        "running" => "đang chạy",
+        "stopped" => "đã dừng",
+        "starting" | "continuing" => "đang khởi động",
+        "stopping" | "pausing" => "đang dừng",
+        "paused" => "tạm dừng",
+        x => x,
+    }
+}
+
 fn msg_el(cx: &App, text: &str) -> Div {
     let p = &theme(cx).css;
     div()
@@ -396,7 +479,7 @@ pub fn pane(cx: &App) -> Div {
         Tab::Proc => 3,
         Tab::Boot => 4,
     };
-    let mut root = div()
+    let root = div()
         .w_full()
         .max_w(px(820.))
         .mx_auto()
@@ -424,9 +507,6 @@ pub fn pane(cx: &App) -> Div {
                     }),
                 ),
         );
-    if !s.msg.is_empty() {
-        root = root.child(msg_el(cx, &s.msg));
-    }
     let body = match tab {
         Tab::Hw => hw_pane(cx),
         Tab::Hist => hist_pane(cx),
@@ -802,7 +882,6 @@ fn conn_pane(cx: &App) -> Div {
     let focus = s.conn_focus.clone();
     let q = s.conn_q.clone();
     let err = s.conn_err.clone();
-    let confirm = s.conn_confirm.clone();
     let list = netconn::search(&s.conns, &q);
     let total = s.conns.len();
     let head = card(cx, "Kết nối TCP/UDP & cổng đang nghe", "cloud");
@@ -874,48 +953,6 @@ fn conn_pane(cx: &App) -> Div {
     }
     if !err.is_empty() {
         root = root.child(msg_el(cx, &err));
-    }
-    if let Some(c) = confirm {
-        let (text, danger) = match &c {
-            Confirm::CloseTcp(k) => (format!("Ngắt kết nối TCP {}:{} → {}:{} (pid {})?", k.local_addr, k.local_port, k.remote_addr, k.remote_port, k.pid), true),
-            Confirm::KillPid(pid, name) => (format!("Kết thúc tiến trình {name} (pid {pid})? Dữ liệu chưa lưu của app có thể mất."), true),
-        };
-        let _ = danger;
-        root = root.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(14.))
-                .py(px(10.))
-                .rounded(px(14.))
-                .bg(alpha(p.bad, 0.12))
-                .border_1()
-                .border_color(alpha(p.bad, 0.4))
-                .child(div().flex_1().text_size(px(11.)).text_color(p.t1).child(text))
-                .child(Btn::new("conn-cancel", "Huỷ").on_click(|_, _, cx| {
-                    cx.global_mut::<SysUi>().conn_confirm = None;
-                    redraw(cx);
-                }))
-                .child(Btn::new("conn-ok", "Xác nhận").danger().on_click(move |_, _, cx| {
-                    let c = cx.global_mut::<SysUi>().conn_confirm.take();
-                    cx.global_mut::<SysUi>().conn_at = None;
-                    if let Some(c) = c {
-                        bg(
-                            cx,
-                            move || match c {
-                                Confirm::CloseTcp(k) => netconn::close_tcp(&k).map(|_| "Đã ngắt kết nối TCP".to_string()),
-                                Confirm::KillPid(pid, name) => netconn::kill_process(pid).map(|_| format!("Đã kết thúc {name} (pid {pid})")),
-                            },
-                            |cx, r| match r {
-                                Ok(m) => say(cx, m),
-                                Err(e) => say(cx, e),
-                            },
-                        );
-                    }
-                    redraw(cx);
-                })),
-        );
     }
     let shown = list.len().min(100);
     let mut listel = div().flex().flex_col();
@@ -1176,6 +1213,16 @@ fn boot_pane(cx: &App) -> Div {
     for (i, sv) in s.svcs.iter().take(80).enumerate() {
         let (name, display, state, start, pid, driver) = (sv.name.clone(), sv.display.clone(), sv.state.clone(), sv.start.clone(), sv.pid, sv.driver);
         let running = state == "running";
+        // driver (gồm loại Boot / System): chỉ xem. Đổi nhầm là Windows có thể không khởi động được
+        let ro = driver || !matches!(start.as_str(), "auto" | "manual" | "disabled");
+        let start_vi = match start.as_str() {
+            "boot" => "Boot",
+            "system" => "System",
+            "auto" => "Tự động",
+            "manual" => "Thủ công",
+            "disabled" => "Tắt",
+            _ => "Không rõ",
+        };
         let sidx = match start.as_str() {
             "auto" => 0,
             "disabled" => 2,
@@ -1183,6 +1230,7 @@ fn boot_pane(cx: &App) -> Div {
         };
         let name_s = name.clone();
         let name_k = name.clone();
+        let (disp_s, disp_k) = (display.clone(), display.clone());
         c3 = c3.child(
             div()
                 .flex()
@@ -1191,35 +1239,27 @@ fn boot_pane(cx: &App) -> Div {
                 .py(px(4.))
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).overflow_hidden().whitespace_nowrap().text_ellipsis().child(display))
-                    .child(div().font_family(FONT_MONO).text_size(px(9.5)).text_color(p.t3).overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("{name} · {state}{} · {}{}", if running && pid > 0 { format!(" pid {pid}") } else { String::new() }, if driver { "driver · " } else { "" }, sv.binary))))
-                .child(Seg::new(("svc-start", i), start_labels, sidx).on_pick(move |k, _, cx| {
-                    let key = ["auto", "manual", "disabled"][k.min(2)];
-                    let name = name_s.clone();
-                    let name_d = name.clone();
-                    cx.global_mut::<SysUi>().boot_at = None;
-                    bg(cx, move || (startup::service_set_start(&name, key), startup::list_services()), move |cx, (r, list)| {
-                        if let Ok(l) = list {
-                            cx.global_mut::<SysUi>().svcs = l;
+                    .child(div().font_family(FONT_MONO).text_size(px(9.5)).text_color(p.t3).overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("{name} · {}{} · {}{}", state_vi(&state), if running && pid > 0 { format!(" pid {pid}") } else { String::new() }, if driver { "driver · " } else { "" }, sv.binary))))
+                .when(ro, |d| d.child(Pill::new(if running { Tone::Ok } else { Tone::Idle }, format!("{start_vi} · chỉ xem")).small(true)))
+                .when(!ro, |d| {
+                    d.child(Seg::new(("svc-start", i), start_labels, sidx).on_pick(move |k, _, cx| {
+                        if k == sidx {
+                            return;
                         }
-                        match r {
-                            Ok(()) => say(cx, format!("{name_d}: kiểu khởi động {}", ["tự động", "thủ công", "tắt"][k.min(2)])),
-                            Err(e) => say(cx, e),
+                        if k == 2 {
+                            ask(cx, Confirm::SvcOff(name_s.clone(), disp_s.clone()));
+                        } else {
+                            set_start(cx, name_s.clone(), k);
                         }
-                    });
-                }))
-                .child(Toggle::new(("svc-run", i), running).on_toggle(move |v, _, cx| {
-                    let name = name_k.clone();
-                    cx.global_mut::<SysUi>().boot_at = None;
-                    bg(cx, move || (if v { startup::service_start(&name) } else { startup::service_stop(&name) }, name.clone(), startup::list_services()), move |cx, (r, name, list)| {
-                        if let Ok(l) = list {
-                            cx.global_mut::<SysUi>().svcs = l;
+                    }))
+                    .child(Toggle::new(("svc-run", i), running).on_toggle(move |v, _, cx| {
+                        if v {
+                            set_run(cx, name_k.clone(), true);
+                        } else {
+                            ask(cx, Confirm::SvcStop(name_k.clone(), disp_k.clone()));
                         }
-                        match r {
-                            Ok(()) => say(cx, format!("{name}: {}", if v { "đã bật" } else { "đã tắt" })),
-                            Err(e) => say(cx, e),
-                        }
-                    });
-                })),
+                    }))
+                }),
         );
     }
     root.child(c3)

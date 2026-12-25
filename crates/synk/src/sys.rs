@@ -724,6 +724,32 @@ pub fn set_hotkey_setting(slot: &str, combo: &str) {
     reload_hotkeys();
 }
 
+/// Đặt `combo` cho `slot`; chức năng khác đang dùng đúng tổ hợp đó thì bị gỡ phím. Trả về tên các chức năng bị gỡ.
+pub fn take_hotkey(slot: &str, combo: &str) -> Vec<&'static str> {
+    let want = combo_tokens(combo);
+    let mut lost = vec![];
+    for (s, _) in HOTKEY_SLOTS {
+        if s != slot && !want.is_empty() && combo_tokens(&hotkey_setting(s)) == want {
+            synk_core::settings::set_setting(&setting_key(s), "");
+            lost.push(match s {
+                "cap" => "Chụp vùng",
+                "full" => "Chụp toàn màn hình",
+                "rec" => "Quay màn hình",
+                "hut" => "Hút màu",
+                "home" => "Mở Trang chủ",
+                _ => "Spotlight",
+            });
+        }
+    }
+    set_hotkey_setting(slot, combo);
+    lost
+}
+
+/// Thôi chờ tổ hợp phím mới.
+pub fn stop_capture_hotkey() {
+    *HK_CAPTURE.lock().unwrap() = None;
+}
+
 static HK_CFG: LazyLock<Mutex<Vec<(&'static str, Hotkey)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static HK_CAPTURE: LazyLock<Mutex<Option<async_channel::Sender<String>>>> = LazyLock::new(|| Mutex::new(None));
 

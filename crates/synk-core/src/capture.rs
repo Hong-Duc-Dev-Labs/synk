@@ -107,13 +107,18 @@ impl Shot {
         enc.write_header().map_err(|e| e.to_string())?.write_image_data(&self.px).map_err(|e| e.to_string())?;
         Ok(out)
     }
-    /// Ghi vào thư mục lưu (S.ynk_<ngày>_<giờ>.png) + đặt clipboard. Trả đường dẫn file.
+    /// Đặt clipboard rồi ghi vào thư mục lưu (S.ynk_<ngày>_<giờ>.png). Trả đường dẫn file.
+    /// Clipboard làm trước: ổ lưu vừa rút hay đầy thì ảnh vẫn dán được.
     pub fn save_and_copy(&self) -> Result<PathBuf, String> {
         let png = self.png()?;
+        let copied = set_clipboard(&png, self.w as u32, self.h as u32, &self.px);
         let f = new_file();
-        std::fs::write(&f, &png).map_err(|e| e.to_string())?;
-        set_clipboard(&png, self.w as u32, self.h as u32, &self.px)?;
-        Ok(f)
+        match (std::fs::write(&f, &png), copied) {
+            (Ok(()), Ok(())) => Ok(f),
+            (Ok(()), Err(e)) => Err(format!("đã lưu {} nhưng chưa chép được vào clipboard: {e}", f.display())),
+            (Err(e), Ok(())) => Err(format!("ảnh đã nằm trong clipboard (dán được ngay) nhưng chưa lưu được vào {}: {e}", f.display())),
+            (Err(e), Err(c)) => Err(format!("không lưu được ({e}) và không chép được ({c})")),
+        }
     }
 }
 
