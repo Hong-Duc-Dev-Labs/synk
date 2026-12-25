@@ -1,6 +1,6 @@
 <script lang="ts">
   // 0.7.3 — Cài đặt chung + Giới thiệu. Phiên bản lấy thẳng từ app (tauri.conf.json qua getVersion) — không gõ tay.
-  // "Có gì mới" = app-rs/CHANGELOG.md nhúng lúc build (một bản duy nhất, dùng chung với app Rust). Kiểm tra bản mới: chờ S.ynk lên GitHub Releases.
+  // "Có gì mới" = CHANGELOG.md ở gốc kho nhúng lúc build (một bản duy nhất, dùng chung với app Rust). Kiểm tra bản mới: chờ S.ynk lên GitHub Releases.
   import { onMount } from 'svelte';
   import { isTauri } from './state.svelte';
   import Logo from './Logo.svelte';
@@ -10,7 +10,7 @@
   import { F, fontDir, famCount, loadFonts, unloadFonts, setFontsOn, setFontDir, openFontDir } from './fonts.svelte';
   import { S as SS } from './state.svelte';
   import { B, MAX_SRC, busy as bkBusy, destOf, ago as bkAgo, fsz as bkSz, pct as bkPct, setBackupOn, addSource, removeSource, pickDest, openDest, runBackup, cancelBackup } from './backup.svelte';
-  import changelog from '../../../app-rs/CHANGELOG.md?raw';
+  import changelog from '../../../CHANGELOG.md?raw';
   import { KV, setEnabled as hpOn } from './hienphim.svelte';
 
   let { onKeys, onHienPhim, onClose, onFonts }: { onKeys: () => void; onHienPhim: () => void; onClose: () => void; onFonts: () => void } = $props();
