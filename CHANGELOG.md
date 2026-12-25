@@ -1,4 +1,13 @@
-﻿## [1.1.0] — 2026-12-20
+﻿## [1.2.0] — 2026-12-26
+
+- **Cài đặt & giao diện:** Cài đặt mới chia 9 mục, thêm Hệ sinh thái, Khám phá, Phím tắt, Ủng hộ; 5 kiểu nút trượt tháo, 2 màu Studio, thanh đầu mới.
+- **Ổ đĩa:** trang T7 và T7 Shield, khay đóng được app đang giữ ổ, nhận lại ổ khi cắm lại sau khi tháo, tháo hỏng thì nói rõ lý do. Bỏ nút Tháo một chạm, chỉ còn nút trượt.
+- **Chụp & quay:** bôi đen chữ trong ảnh, mũi tên cong / hai đầu / gấp khúc, thanh Chữ và Dịch; ảnh được chép trước khi lưu, bỏ video và bỏ nét vẽ phải xác nhận.
+- **An toàn dữ liệu:** sao lưu thiếu thư mục thì báo, dọn dẹp chỉ đụng Thùng rác ổ C, hỏi lại trước khi gỡ font, dừng dịch vụ, tắt app đang mở file.
+- **Thiết bị:** đồng hồ mic đo thật (TP35, Seiren), Viper nhớ các mức DPI khi tắt rồi bật lại.
+- **Cập nhật:** hiện % tải, cài khi thoát. Hộp thoại nhận Esc và Enter, chữ mờ dễ đọc hơn, đặt phím tắt trùng thì gỡ phím cũ và báo.
+
+## [1.1.0] — 2026-12-20
 
 - **Chụp & quay màn hình:** thêm nút quay màn hình trong lớp phủ chụp (quay toàn màn khi chưa khoanh vùng, hoặc đúng vùng đã chọn); hiện tooltip tên chức năng khi rê chuột; OCR cho phép chọn từng dòng/đoạn và bấm “Chép phần chọn”.
 - **Spotlight — widget & tìm app:** thêm widget CPU, bộ nhớ, ổ đĩa, top CPU và top RAM; tìm thấy ứng dụng MSIX/Microsoft Store (như Claude…). Sửa nhiều lỗi: Telex tắt mặc định trong ô tìm (có công tắc bật), nhiệt độ SSD, App Paths, pin Bluetooth, Top CPU, tranh chấp cập nhật widget…
