@@ -28,9 +28,9 @@ pub struct Last {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BState {
-    on: bool,
-    sources: Vec<String>,
-    dest: String,
+    pub on: bool,
+    pub sources: Vec<String>,
+    pub dest: String,
     def_root: String,
     last: Option<Last>,
     status: &'static str,

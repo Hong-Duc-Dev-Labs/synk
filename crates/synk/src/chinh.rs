@@ -14,7 +14,7 @@ use synk_core::eject;
 use synk_ui::screens::home::{Blocker, DevAct, DriveHealth, Home, HomeState, Layout, Media, OtherDrive, Split, PRESETS};
 use synk_ui::screens::tray::{Phase, View};
 use synk_ui::widgets::dialog::{self, Dialog};
-use synk_ui::widgets::menu::{menu_box, ThemeMenu};
+use synk_ui::widgets::menu::menu_box;
 use synk_ui::widgets::titlebar::TitleBar;
 
 use crate::khay::CfgG;
@@ -361,7 +361,7 @@ enum Pane {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
-    Theme,
+    Eco,
     Layout,
 }
 
@@ -373,6 +373,8 @@ pub struct MainWin {
     upd_skip: String,
     pane: Pane,
     menu: Option<Menu>,
+    /// vừa bấm Tải lại: icon quay một vòng
+    reloading: bool,
     /// khe bento đang kéo
     split: Option<Split>,
     /// hộp đổi tên / màu ổ
@@ -435,7 +437,7 @@ impl MainWin {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.global_mut::<Chinh>().root_focus = Some(focus.clone());
-        Self { drag: 0., dlg: None, upd_skip: String::new(), pane: Pane::Home, menu: None, split: None, drive_edit: None, focus, _tasks: vec![anim, scan] }
+        Self { drag: 0., dlg: None, upd_skip: String::new(), pane: Pane::Home, menu: None, reloading: false, split: None, drive_edit: None, focus, _tasks: vec![anim, scan] }
             .with_dev_pane()
     }
 
@@ -545,6 +547,9 @@ impl MainWin {
             }
             let _ = this.update(cx, |t, cx| {
                 t.drag = 0.;
+                if x < max * 0.03 {
+                    synk_ui::widgets::truot::nudge(cx, "hero-eject");
+                }
                 if x > max * 0.8 {
                     if let Some(hosts) = try_eject(cx) {
                         t.dlg = Some(Dlg::QuitHost(hosts));
@@ -649,6 +654,54 @@ pub fn tray_eject(cx: &mut App) {
     .detach();
 }
 
+/// Tháo đúng ổ `l`: chưa theo dõi ổ đó thì chuyển sang nó, quét app đang giữ rồi mới tháo như nút trượt.
+pub fn eject_letter(cx: &mut App, l: char) {
+    let m = model(cx);
+    if m.st.phase != Phase::Live {
+        return;
+    }
+    if m.target == Some(l) {
+        tray_eject(cx);
+        return;
+    }
+    let Some(d) = m.drives.iter().find(|d| d.letter == l) else { return };
+    synk_core::drive_stats::select(&synk_core::drive_stats::drive_key(d));
+    cx.spawn(async move |cx| {
+        let mut scan = false;
+        for _ in 0..70 {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            if cx.update(|cx| model(cx).target) != Some(l) {
+                continue;
+            }
+            let st = eject::ej_state();
+            if !scan {
+                scan = true;
+                eject::ej_scan(l.to_string());
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+            } else if st.scanned && !st.scanning {
+                cx.update(tray_eject);
+                return;
+            }
+        }
+        log(format!("thao o {l}: khong chuyen sang o nay duoc"));
+    })
+    .detach();
+}
+
+/// Mở hộp đổi tên / màu của ổ (từ tab Thiết bị).
+pub fn edit_drive(cx: &mut App, serial: String) {
+    cx.defer(move |cx| {
+        let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
+        let _ = w.update(cx, |t, window, cx| {
+            let p = synk_core::drive_stats::profile(&serial);
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            t.drive_edit = Some(DriveEdit { serial, name: p.name, color: p.color, focus });
+            cx.notify();
+        });
+    });
+}
+
 /// Nút "Kết nối lại ổ" ở khay.
 pub fn tray_reconnect() {
     log("ket noi lai o (khay)");
@@ -741,6 +794,45 @@ fn gbf(b: f64, d: usize) -> String {
     format!("{:.*}", d, b / 1073741824.).replace('.', ",")
 }
 
+/// App giữ ổ và tiến trình nền giữ ổ, dùng chung cho Trang chủ và khay.
+/// Công cụ / tiến trình nền (node, bash, cargo…) gộp một dòng, tự tắt khi trượt.
+pub fn holders(m: &Model) -> (Vec<Blocker>, Vec<SharedString>) {
+    let tools: Vec<SharedString> = m.ej.blockers.iter().filter(|b| matches!(b.h.kind, "tool" | "bg")).map(|b| SharedString::from(b.h.name.clone())).collect();
+    let blockers = m
+        .ej
+        .blockers
+        .iter()
+        .filter(|b| !matches!(b.h.kind, "tool" | "bg"))
+        .map(|b| {
+            let h = &b.h;
+            let (bg, fg) = if h.kind == "explorer" { PAL[2] } else { PAL[(hash(&h.exe) % PAL.len() as u32) as usize] };
+            let more = if h.paths.len() > 1 { format!("  +{} mục", h.paths.len() - 1) } else { String::new() };
+            Blocker {
+                id: h.pid.to_string().into(),
+                name: h.name.clone().into(),
+                short: if h.kind == "explorer" { "Ex".into() } else { initials(&h.name).into() },
+                bg: rgb(bg),
+                fg: rgb(fg),
+                why: h.why.clone().into(),
+                files: format!("{}{more}", h.paths.first().cloned().unwrap_or_default()).into(),
+                act: match h.kind {
+                    "explorer" => "Đóng cửa sổ",
+                    "host" => "Thoát hẳn",
+                    "console" | "bg" => "Đóng",
+                    _ => "Lưu & đóng",
+                }
+                .into(),
+                write: if h.files > 0 { 1. } else { 0. },
+                resolved: false,
+                busy: b.closing,
+                stuck: b.stuck,
+                msg: b.msg.clone().into(),
+            }
+        })
+        .collect();
+    (blockers, tools)
+}
+
 fn home_state(m: &Model, layout: Layout) -> HomeState {
     let mut t = m.st.clone();
     t.shift = (m.last_tick.elapsed().as_secs_f32() * 1000. / t.step_ms.max(1.)).clamp(0., 1.);
@@ -825,40 +917,7 @@ fn home_state(m: &Model, layout: Layout) -> HomeState {
             total_read: total.read,
         }
     });
-    // 09/12: công cụ / tiến trình nền (node, bash, cargo…) gộp 1 dòng "Tiến trình chạy nền", tự tắt khi trượt
-    let tools: Vec<SharedString> = m.ej.blockers.iter().filter(|b| matches!(b.h.kind, "tool" | "bg")).map(|b| SharedString::from(b.h.name.clone())).collect();
-    let blockers = m
-        .ej
-        .blockers
-        .iter()
-        .filter(|b| !matches!(b.h.kind, "tool" | "bg"))
-        .map(|b| {
-            let h = &b.h;
-            let (bg, fg) = if h.kind == "explorer" { PAL[2] } else { PAL[(hash(&h.exe) % PAL.len() as u32) as usize] };
-            let more = if h.paths.len() > 1 { format!("  +{} mục", h.paths.len() - 1) } else { String::new() };
-            Blocker {
-                id: h.pid.to_string().into(),
-                name: h.name.clone().into(),
-                short: if h.kind == "explorer" { "Ex".into() } else { initials(&h.name).into() },
-                bg: rgb(bg),
-                fg: rgb(fg),
-                why: h.why.clone().into(),
-                files: format!("{}{more}", h.paths.first().cloned().unwrap_or_default()).into(),
-                act: match h.kind {
-                    "explorer" => "Đóng cửa sổ",
-                    "host" => "Thoát hẳn",
-                    "console" | "bg" => "Đóng",
-                    _ => "Lưu & đóng",
-                }
-                .into(),
-                write: if h.files > 0 { 1. } else { 0. },
-                resolved: false,
-                busy: b.closing,
-                stuck: b.stuck,
-                msg: b.msg.clone().into(),
-            }
-        })
-        .collect();
+    let (blockers, tools) = holders(m);
     let info = m.info.as_ref();
     let gpu_sub: SharedString = match (info.and_then(|i| i.gpu_name.clone()), m.vram_used) {
         (Some(n), Some(v)) => format!(
@@ -980,7 +1039,7 @@ impl Render for MainWin {
             Pane::Set | Pane::Fm => usize::MAX,
         };
         let btn_on = match self.menu {
-            Some(Menu::Theme) => Some("palette"),
+            Some(Menu::Eco) => Some("eco"),
             Some(Menu::Layout) => Some("layout"),
             None if pane == Pane::Set => Some("gear"),
             None => None,
@@ -990,6 +1049,7 @@ impl Render for MainWin {
         let tb = TitleBar::new(active)
             .sub(host)
             .btn_on(btn_on)
+            .turning(self.reloading)
             .on_tab(move |i, _, cx| {
                 let p = [Pane::Home, Pane::Cap, Pane::Clean, Pane::Dev, Pane::Keys, Pane::Pr, Pane::Sys][i.min(6)];
                 if p == Pane::Sys {
@@ -1024,13 +1084,33 @@ impl Render for MainWin {
                     window.remove_window();
                     closed(cx);
                 }
-                "gear" => me_btn.update(cx, |t, cx| {
-                    t.pane = if t.pane == Pane::Set { Pane::Home } else { Pane::Set };
-                    t.menu = None;
-                    cx.notify();
-                }),
-                "palette" | "layout" => me_btn.update(cx, |t, cx| {
-                    let m = if id == "palette" { Menu::Theme } else { Menu::Layout };
+                "gear" => {
+                    if me_btn.read(cx).pane == Pane::Set {
+                        go_tab(cx, "home");
+                    } else {
+                        crate::caidat::open(cx, crate::caidat::Tab::Ui);
+                    }
+                }
+                "give" => crate::caidat::open(cx, crate::caidat::Tab::Give),
+                "update" => crate::caidat::open(cx, crate::caidat::Tab::About),
+                "reload" => {
+                    rescan(cx);
+                    crate::thietbi::refresh(cx);
+                    me_btn.update(cx, |t, cx| {
+                        t.reloading = true;
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(900)).await;
+                            let _ = this.update(cx, |t, cx| {
+                                t.reloading = false;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    });
+                }
+                "eco" | "layout" => me_btn.update(cx, |t, cx| {
+                    let m = if id == "eco" { Menu::Eco } else { Menu::Layout };
                     t.menu = if t.menu == Some(m) { None } else { Some(m) };
                     if m == Menu::Layout {
                         t.pane = Pane::Home; // bố cục chỉ có ở Trang chủ
@@ -1130,7 +1210,7 @@ impl Render for MainWin {
                 // 1.0.8: chip trên thẻ ổ
                 "backup" => crate::caidat::backup_now(cx),
                 "fonts" => go_tab(cx, "fm"),
-                "backup-set" => go_tab(cx, "set"),
+                "backup-set" => crate::caidat::open(cx, crate::caidat::Tab::Backup),
                 // 1.0.9: hàng tiện ích dưới thẻ Thiết bị
                 "go-clean" => go_tab(cx, "clean"),
                 "go-keys" => go_tab(cx, "keys"),
@@ -1236,7 +1316,7 @@ impl Render for MainWin {
                 let w = (f32::from(window.viewport_size().width) - 32.).min(420.);
                 div().absolute().inset_0().child(
                     dialog::backdrop().child(
-                        Dialog::new("Về nhà lúc 17:30?")
+                        Dialog::new("Tháo ổ trước khi về?")
                             .body(format!("Ổ {l}: đang cắm. Tháo an toàn trước khi về để không mất dữ liệu đang ghi.\nS.ynk sẽ flush, đóng/đóng lịch sự app đang giữ ổ rồi tháo — app có dữ liệu chưa lưu vẫn hỏi bạn."))
                             .ok("Tháo an toàn")
                             .width(w)
@@ -1475,7 +1555,7 @@ impl Render for MainWin {
             let Upd::Newer { ver, url, asset, sum, .. } = crate::capnhat::state(cx) else { return None };
             let local = crate::capnhat::is_local(&url);
             let remote = asset.clone().zip(sum.clone());
-            if (!local && remote.is_none()) || self.upd_skip == ver {
+            if (!local && remote.is_none()) || self.upd_skip == ver || synk_core::settings::setting(crate::capnhat::SKIP).is_some_and(|s| s == ver) {
                 return None;
             }
             let me = cx.entity();
@@ -1501,7 +1581,7 @@ impl Render for MainWin {
                                     let r = if local {
                                         crate::capnhat::install_local(&url2, &v2)
                                     } else if let Some((a, s)) = remote2.clone() {
-                                        crate::capnhat::install_remote(cx, &a, &s, &v2, redraw);
+                                        crate::capnhat::download(cx, &a, &s, &v2, true, redraw);
                                         Ok(())
                                     } else {
                                         Err("thiếu gói cài trong release".to_string())
@@ -1534,7 +1614,7 @@ impl Render for MainWin {
             Pane::Home => home.into_any_element(),
             other => {
                 let inner: AnyElement = match other {
-                    Pane::Dev => crate::thietbi::pane(cx).into_any_element(),
+                    Pane::Dev => crate::thietbi::pane(cx, window).into_any_element(),
                     Pane::Keys => crate::tabphim::pane(window, cx).into_any_element(),
                     Pane::Set => crate::caidat::pane(cx, window).into_any_element(),
                     Pane::Clean => crate::dondep::pane(window, cx).into_any_element(),
@@ -1566,13 +1646,17 @@ impl Render for MainWin {
                     cx.notify();
                 })
             };
-            let close2 = close.clone();
             let panel: AnyElement = match m {
-                Menu::Theme => ThemeMenu::new()
-                    .on_pick(move |id, _, cx| {
-                        set_theme(id, cx);
-                        close2(cx);
-                    })
+                Menu::Eco => menu_box(cx)
+                    .id("eco-pop")
+                    .font_family(synk_ui::theme::FONT_UI)
+                    .w(px(376.))
+                    .max_h(px(620.))
+                    .overflow_y_scroll()
+                    .p(px(14.))
+                    .rounded(px(18.))
+                    .child(div().mx(px(6.)).mb(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Hệ sinh thái SCCTLM"))
+                    .children(crate::caidat::eco_list(cx))
                     .into_any_element(),
                 Menu::Layout => layout_menu(cx, move |cx| {
                     me2.update(cx, |t, cx| {
@@ -1592,7 +1676,11 @@ impl Render for MainWin {
                         .id("menu-panel")
                         .absolute()
                         .top(px(50.))
-                        .right(px(if m == Menu::Theme { 100. } else { 136. }))
+                        .right(px(match (m, self.pane) {
+                            (Menu::Layout, _) => 114.,
+                            (Menu::Eco, Pane::Home) => 218.,
+                            (Menu::Eco, _) => 192.,
+                        }))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(panel),
                 )
@@ -1615,10 +1703,14 @@ impl Render for MainWin {
                     });
                 }
             })
-            .on_key_down(move |e, _, cx| {
+            .on_key_down(move |e, window, cx| {
                 let k = &e.keystroke;
                 if k.key == "escape" {
                     me_key.update(cx, |t, cx| {
+                        // Esc đóng Cài đặt, trừ khi đang gõ trong một ô
+                        if t.menu.is_none() && t.pane == Pane::Set && t.focus.is_focused(window) {
+                            t.pane = Pane::Home;
+                        }
                         t.menu = None;
                         cx.notify();
                     });
@@ -1720,9 +1812,10 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
     cx.spawn(async move |cx| {
         let wait = |ms: u64| cx.background_executor().timer(Duration::from_millis(ms));
         wait(4000).await;
-        let steps: [(&str, u64); 17] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-menu-chu-de", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700), ("13-he-thong-phan-cung", 2500), ("14-he-thong-lich-su", 1500), ("15-he-thong-ket-noi", 1500), ("16-he-thong-tien-trinh", 1500), ("17-he-thong-khoi-dong", 3500)];
+        let steps: [(&str, u64); 17] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-he-sinh-thai", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700), ("13-he-thong-phan-cung", 2500), ("14-he-thong-lich-su", 1500), ("15-he-thong-ket-noi", 1500), ("16-he-thong-tien-trinh", 1500), ("17-he-thong-khoi-dong", 3500)];
         let saved = cx.update(|cx| bento_now(cx));
-        for (name, ms) in steps {
+        let only_set = std::env::var("SYNK_CHUP").is_ok_and(|v| v == "caidat"); // chỉ chụp phần Cài đặt
+        for (name, ms) in steps.into_iter().filter(|_| !only_set) {
             cx.update(|cx| {
                 let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
                 let _ = h.update(cx, |t, _, cx| {
@@ -1734,7 +1827,7 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
                             b.preset = "mon".into();
                             b.layout = Layout::preset("mon");
                         }
-                        "4-menu-chu-de" => t.menu = Some(Menu::Theme),
+                        "4-he-sinh-thai" => t.menu = Some(Menu::Eco),
                         "5-thiet-bi" => {
                             t.menu = None;
                             t.pane = Pane::Dev;
@@ -1780,7 +1873,28 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
             cx.update(|cx| {
                 let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
                 let _ = h.update(cx, |_, window, _| {
-                    let r = synk_ui::shot::hwnd_of(window).ok_or("khong co HWND".to_string()).and_then(|hw| synk_ui::shot::capture(hw, &out));
+                    let r = synk_ui::shot::hwnd_of(window).inspect(|h| sys::unminimize(*h)).ok_or("khong co HWND".to_string()).and_then(|hw| synk_ui::shot::capture(hw, &out));
+                    log(format!("chup chinh: {r:?} → {}", out.display()));
+                });
+            });
+        }
+        // từng mục Cài đặt, rồi hai màu Studio (không ghi vào cài đặt)
+        let old = cx.update(|cx| synk_ui::theme::theme(cx).id);
+        for (i, (name, tab, th)) in crate::caidat::shots().into_iter().enumerate() {
+            cx.update(|cx| {
+                synk_ui::theme::set_theme(th.unwrap_or(old), cx);
+                match tab {
+                    Some(t) => crate::caidat::open(cx, t),
+                    None => go_tab(cx, "home"),
+                }
+                cx.refresh_windows();
+            });
+            wait(900).await;
+            let out = dir.join(format!("{}-{name}.png", 18 + i));
+            cx.update(|cx| {
+                let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
+                let _ = h.update(cx, |_, window, _| {
+                    let r = synk_ui::shot::hwnd_of(window).inspect(|h| sys::unminimize(*h)).ok_or("khong co HWND".to_string()).and_then(|hw| synk_ui::shot::capture(hw, &out));
                     log(format!("chup chinh: {r:?} → {}", out.display()));
                 });
             });

@@ -4,6 +4,7 @@ pub mod controls;
 pub mod dialog;
 pub mod menu;
 pub mod titlebar;
+pub mod truot;
 pub mod wave;
 
 use crate::theme::{FONT_MONO, FONT_UI};

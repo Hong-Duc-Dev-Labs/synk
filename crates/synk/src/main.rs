@@ -113,6 +113,7 @@ fn quit(cx: &mut App) {
     let n = synk_core::fonts::unload_all(); // font đi theo ổ đã nạp → gỡ (như RunEvent::Exit của 0.9.0)
     synk_core::history::flush();
     log(format!("thoat (go {n} font)"));
+    capnhat::on_quit(cx);
     cx.quit();
 }
 
@@ -171,7 +172,7 @@ fn main() {
     sys::init_log();
     let args: Vec<String> = std::env::args().collect();
     // --chup-chinh (dev) chạy được cạnh bản đã cài đang chạy: không giành khoá 1 bản
-    let _one = if args.iter().any(|a| a == "--chup-chinh" || a == "--vung-thu" || a == "--chup-spot") {
+    let _one = if args.iter().any(|a| a == "--chup-chinh" || a == "--chup" || a == "--vung-thu" || a == "--chup-spot") {
         None
     } else {
         let Some(one) = sys::single_instance() else {
@@ -216,6 +217,7 @@ fn main() {
         let mut m = model::Model::new(View::parse(&c.tray_view()), c.wave());
         m.apply_eject(&synk_core::eject::ej_state());
         cx.set_global(m);
+        synk_ui::widgets::truot::choose(cx, c.slider());
         cx.set_global(khay::CfgG(c));
 
         // thông tin tĩnh (NVML mở ~0,1 s) ở luồng nền
@@ -236,7 +238,7 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_secs(20));
                     if synk_core::settings::setting("home_remind").as_deref() == Some("1") {
                         let now = synk_core::cleanup::chrono_now();
-                        if now.len() >= 16 && &now[11..16] == "17:30" && last != &now[..10] {
+                        if now.len() >= 16 && now[11..16] == synk_core::settings::remind_at() && last != &now[..10] {
                             last = now[..10].to_string();
                             let _ = txr.send_blocking(Msg::Menu("home_remind".into()));
                         }

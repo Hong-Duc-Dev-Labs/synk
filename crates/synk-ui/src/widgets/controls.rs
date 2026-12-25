@@ -699,3 +699,46 @@ pub fn pin(cx: &App, pct: u8, charging: bool, h: f32) -> Div {
             d.child(div().absolute().left(px(8. * k)).top(px(2. * k)).child(crate::icons::lin("bolt", 16. * k, p.t1)))
         })
 }
+
+/// Ổ cứng trên thẻ thiết bị (SsdStat.svelte): icon ổ đầy theo % + nhiệt kế đổi màu theo mức báo nóng.
+/// `temp` = None khi ổ không trả nhiệt độ → "—". `h` = cao icon.
+pub fn drive_gauge(window: &Window, cx: &App, used: u8, temp: Option<i32>, full: u8, hot: i32, h: f32, fs: f32) -> Div {
+    let p = &theme(cx).css;
+    let k = h / 20.; // khung gốc ổ 32 × 20, nhiệt kế 13 × 20
+    let dc = if used >= full { p.warn } else { p.ok };
+    let tc = match temp {
+        Some(t) if t >= hot => p.bad,
+        Some(t) if t >= hot - 10 => p.warn,
+        Some(_) => p.ok,
+        None => p.t3,
+    };
+    let line = px((1.6 * k).max(1.));
+    let abs = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(x * k)).top(px(y * k)).w(px(w * k)).h(px(h * k));
+    let disk = div()
+        .relative()
+        .flex_none()
+        .w(px(32. * k))
+        .h(px(h))
+        .child(abs(1., 3., 30., 14.).rounded(px(3.5 * k)).border(line).border_color(dc))
+        .child(abs(3.2, 5.2, 20. * used.min(100) as f32 / 100., 9.6).rounded(px(2. * k)).bg(alpha(dc, 0.85)))
+        .child(abs(25., 8.4, 3.2, 3.2).rounded(px(1.6 * k)).bg(dc));
+    let level = temp.map_or(0., |t| ((t - 20) as f32 / (hot - 20).max(1) as f32 * 8.).clamp(1.5, 8.));
+    let thermo = div()
+        .relative()
+        .flex_none()
+        .w(px(13. * k))
+        .h(px(h))
+        .child(abs(3.5, 1.5, 6., 13.).rounded(px(3. * k)).border(line).border_color(tc))
+        .child(abs(1.5, 10., 10., 10.).rounded(px(5. * k)).border(line).border_color(tc).bg(p.s3))
+        .child(abs(4., 12.5, 5., 5.).rounded(px(2.5 * k)).bg(tc))
+        .child(abs(5.6, 14. - level, 1.8, level).bg(tc));
+    let text = |t: String, c: Rgba| label(window, t, fs, false, fs * 1.45, c);
+    let pair = |icon: Div, t: Div| div().flex().flex_none().items_center().gap(px(4.)).child(icon).child(t);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .child(pair(disk, text(format!("{used}%"), p.t2)))
+        .child(pair(thermo, text(temp.map_or("—".to_string(), |t| format!("{t}°C")), if temp.is_some() { p.t2 } else { p.t3 })))
+}

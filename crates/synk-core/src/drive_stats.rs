@@ -23,6 +23,23 @@ pub struct Profile {
     pub color: String,
 }
 
+/// Mức báo và việc làm khi cắm, riêng cho từng ổ.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Care {
+    /// báo nóng từ (°C)
+    pub hot: i32,
+    /// báo gần đầy từ (%)
+    pub full: u8,
+    /// mở ổ trong Explorer ngay khi cắm
+    pub open: bool,
+}
+impl Default for Care {
+    fn default() -> Self {
+        Self { hot: 60, full: 90, open: false }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct DayUsage {
     pub write: u64,
@@ -71,6 +88,8 @@ pub struct DriveRecord {
     /// Unix ms lần đọc SMART gần nhất
     pub smart_at: u64,
     pub last_name: String,
+    #[serde(default)]
+    pub care: Care,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -179,6 +198,19 @@ pub fn set_profile(serial: &str, name: &str, color: &str) {
         r.profile = Profile { name: name.trim().to_string(), color: color.to_string() };
     });
     flush();
+}
+
+pub fn care(serial: &str) -> Care {
+    with_store(|s| s.drives.get(&key_of_serial(serial)).map(|r| r.care).unwrap_or_default())
+}
+
+pub fn set_care(serial: &str, care: Care) {
+    let key = key_of_serial(serial);
+    if key.is_empty() {
+        return;
+    }
+    with_store(|s| s.drives.entry(key).or_default().care = care);
+    DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn today() -> String {

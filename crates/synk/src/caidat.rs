@@ -14,11 +14,25 @@ use synk_ui::widgets::wave::WaveSpeed;
 use crate::capnhat::{self, Upd};
 use crate::hienphim;
 
+mod giaodien;
+mod gioithieu;
+pub use gioithieu::eco_list;
+
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 /// Trạng thái riêng của màn Cài đặt (tiến độ sao lưu, mở rộng danh sách…).
 #[derive(Default)]
 pub struct Cd {
+    tab: Tab,
+    /// nút trượt đang kéo thử (px) và nút vừa kéo thử xong
+    try_drag: Option<(synk_ui::widgets::truot::Kind, f32)>,
+    try_done: Option<synk_ui::widgets::truot::Kind>,
+    /// ô tìm và chủ đề ở trang Khám phá
+    ex_q: String,
+    ex_topic: usize,
+    ex_focus: Option<FocusHandle>,
+    /// số tài khoản vừa chép
+    copied: Option<usize>,
     bk_busy: bool,
     bk_prog: Option<backup::Prog>,
     bk_err: String,
@@ -466,15 +480,98 @@ fn built_txt() -> String {
     format!("{d}/{mo}/{y} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
+/// Mục của Cài đặt (cột trái), thứ tự như mock-ui Settings.svelte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Ui,
+    Gen,
+    Font,
+    Backup,
+    Eco,
+    Explore,
+    Keys,
+    About,
+    Give,
+}
+const NAV: [(Tab, &str, &str); 9] = [
+    (Tab::Ui, "ui", "Giao diện"),
+    (Tab::Gen, "gen", "Chung"),
+    (Tab::Font, "font", "Font theo ổ"),
+    (Tab::Backup, "backup", "Sao lưu"),
+    (Tab::Eco, "eco", "Hệ sinh thái"),
+    (Tab::Explore, "explore", "Khám phá"),
+    (Tab::Keys, "keys", "Phím tắt"),
+    (Tab::About, "about", "Thông tin"),
+    (Tab::Give, "give", "Ủng hộ"),
+];
+
+/// Các màn cho `--chup-chinh`: tên ảnh, mục Cài đặt (None = Trang chủ), chủ đề thử.
+pub fn shots() -> Vec<(String, Option<Tab>, Option<char>)> {
+    let mut v: Vec<_> = NAV.iter().map(|n| (format!("cai-dat-{}", n.1), Some(n.0), None)).collect();
+    for t in ['e', 'f'] {
+        v.push((format!("mau-{t}-cai-dat"), Some(Tab::Ui), Some(t)));
+        v.push((format!("mau-{t}-trang-chu"), None, Some(t)));
+    }
+    v
+}
+
+/// Mở Cài đặt đúng mục.
+pub fn open(cx: &mut App, tab: Tab) {
+    cd_mut(cx).tab = tab;
+    crate::chinh::go_tab(cx, "set");
+    crate::chinh::redraw(cx);
+}
+
+/// Cột mục bên trái + nội dung cuộn bên phải.
 pub fn pane(cx: &mut App, window: &mut Window) -> Div {
     let p = &theme(cx).css;
-    let st = core::set_get();
-    let drive = crate::model::model(cx).st.drive.clone();
-    let letter = drive.as_ref().map(|d| d.1.to_string());
-    let dname = drive.as_ref().map(|d| d.0.to_string()).unwrap_or_default();
-
-    // ---------------- thanh trên: "Cài đặt" + ✕ đóng
+    let tab = cd(cx).tab;
+    let (_, key, title) = NAV[tab as usize];
+    // cửa sổ trừ viền 2 và lề 28; cột mục 178, cách 10
+    let w = (f32::from(window.viewport_size().width) - 30.).min(940.) - 188.;
+    let rows: Vec<AnyElement> = match tab {
+        Tab::Ui => giaodien::page(cx, w),
+        Tab::Gen => page_gen(cx, window),
+        Tab::Font => page_font(cx),
+        Tab::Backup => page_backup(cx),
+        Tab::Eco => gioithieu::eco(cx),
+        Tab::Explore => gioithieu::explore(cx, window),
+        Tab::Keys => gioithieu::keys(cx),
+        Tab::About => page_about(cx),
+        Tab::Give => gioithieu::give(cx),
+    };
+    let nav = div()
+        .w(px(178.))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .p(px(4.))
+        .child(div().mt(px(8.)).mx(px(12.)).mb(px(10.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Cài đặt"))
+        .children(NAV.iter().map(|&(t, k, n)| {
+            let on = t == tab;
+            let c = if on { p.t1 } else { p.t2 };
+            div()
+                .id(SharedString::from(format!("nav-{k}")))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(38.))
+                .px(px(12.))
+                .rounded(px(12.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.s2).font_weight(FontWeight::SEMIBOLD))
+                .when(!on, |d| d.hover(|s| s.bg(p.s1)))
+                .child(icon(&format!("nav-{k}"), 17., c))
+                .child(div().text_size(px(13.)).text_color(c).child(n))
+                .on_click(move |_, _, cx| {
+                    cd_mut(cx).tab = t;
+                    crate::chinh::redraw(cx);
+                })
+        }));
     let top = div()
+        .flex_none()
         .flex()
         .items_center()
         .justify_between()
@@ -483,7 +580,7 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
         .py(px(6.))
         .rounded(px(999.))
         .bg(p.s2)
-        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Cài đặt"))
+        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(title))
         .child(
             div()
                 .id("set-x")
@@ -498,7 +595,21 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
                 .child(icon("close-sm", 13., p.t2))
                 .on_click(|_, _, cx| crate::chinh::go_tab(cx, "home")),
         );
+    // id theo mục: đổi mục là về đầu trang
+    let body = div().id(SharedString::from(format!("set-{key}"))).flex_1().min_h_0().overflow_y_scroll().child(div().flex().flex_col().gap(px(10.)).children(rows));
+    div()
+        .size_full()
+        .max_w(px(940.))
+        .mx_auto()
+        .flex()
+        .gap(px(10.))
+        .child(nav)
+        .child(div().flex_1().min_w_0().h_full().flex().flex_col().gap(px(10.)).child(top).child(body))
+}
 
+fn page_gen(cx: &mut App, window: &mut Window) -> Vec<AnyElement> {
+    let p = &theme(cx).css;
+    let st = core::set_get();
     // ---------------- Chung
     let tr_en = crate::chup::tr_en(cx);
     let home_remind = synk_core::settings::setting("home_remind").map(|v| v == "1").unwrap_or(false);
@@ -545,8 +656,8 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
             ),
             row(
                 cx,
-                "Nhắc về nhà lúc 17:30",
-                "Mỗi ngày lúc 17:30, nếu đang cắm ổ USB: mở Trang chủ và hỏi tháo an toàn trước khi về. App có dữ liệu chưa lưu vẫn hỏi bạn trước khi đóng.",
+                &format!("Nhắc tháo ổ lúc {}", synk_core::settings::remind_at()),
+                "Đến giờ mà ổ USB vẫn cắm: mở Trang chủ và hỏi tháo an toàn trước khi về. Đổi giờ ở tab Thiết bị, trang của ổ. App có dữ liệu chưa lưu vẫn hỏi bạn trước khi đóng.",
                 Toggle::new("set-home-remind", home_remind).on_toggle(|on, _, cx| {
                     synk_core::settings::set_setting("home_remind", if on { "1" } else { "0" });
                     crate::chinh::redraw(cx);
@@ -585,22 +696,6 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
                     crate::chinh::redraw(cx);
                 })),
         )],
-    );
-
-    // ---------------- Màn chấm sáng
-    let lv = cx.global::<crate::khay::CfgG>().0.wave();
-    let wave = card_t(
-        cx,
-        "Màn chấm sáng",
-        None,
-        vec![div()
-            .py(px(10.))
-            .child(WaveSpeed::new("set-wave", lv).inline().on_pick(|i, _, cx| {
-                cx.global_mut::<crate::khay::CfgG>().0.set_wave(i);
-                cx.global_mut::<crate::model::Model>().st.wave = i;
-                cx.refresh_windows();
-            }))
-            .into_any_element()],
     );
 
     // ---------------- Ảnh & video
@@ -655,6 +750,110 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
         ],
     );
 
+    // ---------------- Khay & monitor
+    let cfg = &cx.global::<crate::khay::CfgG>().0;
+    let tmode = cfg.tray_monitor();
+    let tmode_i = match tmode.as_str() {
+        "cpu" => 1,
+        "ram" => 2,
+        _ => 0,
+    };
+    let ttip = cfg.tray_tip();
+    let mmon = cfg.mini_mon();
+    let khay_card = card_t(
+        cx,
+        "Khay & monitor",
+        None,
+        vec![
+            row(
+                cx,
+                "Icon khay hiển thị",
+                "Chọn số hiển thị ngay trên icon khay thay vì logo: % CPU hoặc % RAM cập nhật thời gian thực (xanh ≤60 %, vàng ≤85 %, đỏ >85 %).",
+                Seg::new("set-tmon", ["Logo", "CPU", "RAM"], tmode_i).on_pick(|i, _, cx| {
+                    crate::trayicon::set_mode(cx, ["off", "cpu", "ram"][i.min(2)]);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+            row(
+                cx,
+                "Tooltip khay",
+                "Rê chuột vào icon khay: CPU %, RAM %, tốc độ mạng xuống / lên.",
+                Toggle::new("set-ttip", ttip).on_toggle(|on, _, cx| {
+                    crate::trayicon::set_tip(cx, on);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+            row(
+                cx,
+                "Ô monitor nổi",
+                "Ô nhỏ luôn nằm trên cùng hiện CPU / RAM / mạng (cập nhật 2 lần/giây). Kéo dải trên để di chuyển — vị trí nhớ trong ui.json; nút × trên ô cũng tắt mục này.",
+                Toggle::new("set-mmon", mmon).on_toggle(|on, _, cx| {
+                    crate::monitor::set_enabled(cx, on);
+                    crate::chinh::redraw(cx);
+                }),
+            ),
+        ],
+    );
+
+    // ---------------- Quy tắc tiến trình
+    let rules = synk_core::procrules::list_rules();
+    let mut rrows: Vec<AnyElement> = Vec::new();
+    if rules.is_empty() {
+        rrows.push(div().py(px(10.)).text_size(px(10.5)).text_color(p.t3).child("Chưa có quy tắc — mở tab Hệ thống › Tiến trình, bấm Đặt… và bật “Lưu thành quy tắc theo tên exe”.").into_any_element());
+    } else {
+        for (i, r) in rules.iter().enumerate() {
+            let exe = r.exe.clone();
+            let desc = format!(
+                "Ưu tiên: {}{}",
+                synk_core::procrules::prio_label(&r.priority),
+                match r.eco {
+                    Some(true) => " · EcoQoS bật",
+                    Some(false) => " · EcoQoS tắt",
+                    None => "",
+                }
+            );
+            rrows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(7.))
+                    .child(lin("chip", 13., p.t3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().font_family(FONT_MONO).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(r.exe.clone()))
+                            .child(div().text_size(px(10.)).text_color(p.t3).child(desc)),
+                    )
+                    .child(Btn::new(("rule-x", i), "Xoá").danger().on_click(move |_, _, cx| {
+                        synk_core::procrules::remove_rule(&exe);
+                        crate::chinh::redraw(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+    }
+    rrows.push(div().pt(px(8.)).text_size(px(10.)).text_color(p.t3).child("Quy tắc tự áp dụng khi tiến trình khởi động (theo dõi nền 3 giây/lần, chỉ khi có quy tắc).").into_any_element());
+    let rules_card = card_t(cx, "Quy tắc tiến trình", Some((&format!("{} quy tắc", rules.len()), false)), rrows);
+
+    vec![
+        chung.into_any_element(),
+        spot_card(cx, window).into_any_element(),
+        widgets_card(cx, window).into_any_element(),
+        hp.into_any_element(),
+        media.into_any_element(),
+        khay_card.into_any_element(),
+        rules_card.into_any_element(),
+    ]
+}
+
+fn page_font(cx: &mut App) -> Vec<AnyElement> {
+    let p = &theme(cx).css;
+    let drive = crate::model::model(cx).st.drive.clone();
+    let letter = drive.as_ref().map(|d| d.1.to_string());
     // ---------------- Font đi theo ổ
     let fs = fonts::fn_state();
     let fdir = match &letter {
@@ -820,6 +1019,14 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
     );
     let fonts_card = card_t(cx, "Font đi theo ổ", None, frows);
 
+    vec![fonts_card.into_any_element()]
+}
+
+fn page_backup(cx: &mut App) -> Vec<AnyElement> {
+    let p = &theme(cx).css;
+    let drive = crate::model::model(cx).st.drive.clone();
+    let letter = drive.as_ref().map(|d| d.1.to_string());
+    let dname = drive.as_ref().map(|d| d.0.to_string()).unwrap_or_default();
     // ---------------- Sao lưu nhanh
     let bs = serde_json::to_value(backup::bk_state()).unwrap_or_default();
     let b_on = bs["on"].as_bool().unwrap_or(true);
@@ -986,25 +1193,65 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
         ],
     );
 
+    vec![bk_card.into_any_element()]
+}
+
+/// Nút theo từng bước cập nhật; bước chính đứng cuối.
+fn upd_buttons(upd: &Upd, skipped: &str) -> Vec<Btn> {
+    let check = |off: bool| Btn::new("upd-check", "Kiểm tra").disabled(off).on_click(|_, _, cx| capnhat::check(cx, crate::chinh::redraw));
+    match upd {
+        Upd::Newer { ver, .. } if ver == skipped => vec![check(false)],
+        Upd::Newer { ver, url, asset, sum, .. } => {
+            let (v, v2) = (ver.clone(), ver.clone());
+            let skip = Btn::new("upd-skip", "Bỏ qua").on_click(move |_, _, cx| {
+                synk_core::settings::set_setting(capnhat::SKIP, &v);
+                crate::chinh::redraw(cx);
+            });
+            let go = if capnhat::is_local(url) {
+                let u = url.clone();
+                Btn::new("upd-go", "Cập nhật").on_click(move |_, _, cx| capnhat::install_now(cx, &u, &v2))
+            } else if let (Some(a), Some(s)) = (asset.clone(), sum.clone()) {
+                Btn::new("upd-go", "Cập nhật").on_click(move |_, _, cx| capnhat::download(cx, &a, &s, &v2, false, crate::chinh::redraw))
+            } else {
+                let u = url.clone();
+                Btn::new("upd-go", "Mở trang tải").on_click(move |_, _, cx| cx.open_url(&u))
+            };
+            vec![skip, go.pri()]
+        }
+        Upd::Loading { .. } => vec![Btn::new("upd-stop", "Huỷ").on_click(|_, _, _| capnhat::cancel())],
+        Upd::Ready { ver, pkg } => {
+            let (v, k) = (ver.clone(), pkg.clone());
+            vec![
+                Btn::new("upd-later", "Khi thoát app").on_click(|_, _, cx| capnhat::queue(cx, crate::chinh::redraw)),
+                Btn::new("upd-now", "Cài ngay").pri().on_click(move |_, _, cx| capnhat::install_now(cx, &k, &v)),
+            ]
+        }
+        Upd::Queued { .. } => vec![],
+        Upd::Checking => vec![check(true)],
+        _ => vec![check(false)],
+    }
+}
+
+fn page_about(cx: &mut App) -> Vec<AnyElement> {
+    let p = &theme(cx).css;
     // ---------------- Giới thiệu + cập nhật
     let cfg = &cx.global::<crate::khay::CfgG>().0;
     let auto = cfg.update_auto();
     let upd = capnhat::state(cx);
+    let skipped = synk_core::settings::setting(capnhat::SKIP).unwrap_or_default();
     let (head, sub, tone): (String, String, Rgba) = match &upd {
-        Upd::Idle => ("Chưa kiểm tra".into(), "Bấm Kiểm tra để hỏi GitHub Releases (bản cài được xác thực SHA256 trước khi chạy).".into(), p.t3),
-        Upd::Checking => ("Đang kiểm tra…".into(), "Hỏi GitHub Releases".into(), p.t3),
-        Upd::Installing { ver } => (format!("Đang tải và cài bản {ver}…"), "S.ynk sẽ tự tắt, thay bản mới rồi mở lại.".into(), p.warn),
-        Upd::Latest { at } => (format!("Đang là bản mới nhất · kiểm lúc {at}"), String::new(), p.ok),
-        Upd::Newer { ver, notes, at, .. } => (format!("Có bản mới {ver} · kiểm lúc {at}"), notes.lines().take(3).collect::<Vec<_>>().join(" · "), p.warn),
+        Upd::Idle => ("Chưa kiểm tra".into(), "Bấm Kiểm tra để hỏi GitHub.".into(), p.t3),
+        Upd::Checking => ("Đang kiểm tra…".into(), "Hỏi GitHub".into(), p.t3),
+        Upd::Latest { at } => ("Đang là bản mới nhất".into(), format!("Kiểm tra lúc {at}"), p.ok),
+        Upd::Newer { ver, .. } if *ver == skipped => (format!("Đã bỏ qua bản {ver}"), "S.ynk sẽ báo khi có bản sau.".into(), p.t3),
+        Upd::Newer { ver, .. } => (format!("Có bản {ver}"), "Tải về rồi cài đè, giữ nguyên cài đặt của bạn.".into(), p.warn),
+        Upd::Loading { ver, pct } => (format!("Đang tải bản {ver}"), if *pct > 0 { format!("{pct}%") } else { "Đang kết nối…".into() }, p.warn),
+        Upd::Ready { ver, .. } => (format!("Bản {ver} đã tải xong"), "Cài ngay, hoặc để S.ynk cài khi bạn thoát app. Cài xong S.ynk tự mở lại.".into(), p.ok),
+        Upd::Queued { ver, .. } => (format!("Sẽ cài bản {ver} khi thoát app"), "Bạn cứ làm tiếp.".into(), p.ok),
         Upd::Err(e) => ("Không kiểm tra được".into(), e.clone(), p.bad),
     };
-    let local_new = if let Upd::Newer { url, ver, .. } = &upd { Some((url.clone(), ver.clone())).filter(|(u, _)| capnhat::is_local(u)) } else { None };
-    let remote_new = if let Upd::Newer { ver, asset: Some(a), sum: Some(s), .. } = &upd {
-        Some((a.clone(), s.clone(), ver.clone()))
-    } else {
-        None
-    };
-    let page_url = if let Upd::Newer { url, .. } = &upd { remote_new.is_none().then(|| url.clone()) } else { None };
+    let bar = if let Upd::Loading { pct, .. } = &upd { Some(*pct as f32 / 100.) } else { None };
+    let acts = upd_buttons(&upd, &skipped);
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let appdata = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default());
     let ab_head = div()
@@ -1044,33 +1291,10 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
                 .flex_col()
                 .gap(px(3.))
                 .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(head))
-                .when(!sub.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.t3).child(sub))),
+                .when(!sub.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.t3).child(sub)))
+                .when_some(bar, |d, f| d.child(div().mt(px(5.)).h(px(4.)).rounded(px(2.)).bg(p.s3).overflow_hidden().child(div().h_full().w(relative(f)).rounded(px(2.)).bg(rgb(0x32c879))))),
         )
-        .when_some(page_url, |d, url| {
-            d.child(Btn::new("upd-open", "Mở trang tải").pri().on_click(move |_, _, _| {
-                let _ = std::process::Command::new("explorer.exe").arg(&url).spawn();
-            }))
-        })
-        .when_some(local_new, |d, (pkg, ver)| {
-            d.child(Btn::new("upd-install", "Cài bản này").pri().on_click(move |_, _, cx| {
-                if let Err(e) = capnhat::install_local(&pkg, &ver) {
-                    crate::sys::log(format!("cai ban cap nhat loi: {e}"));
-                    crate::sys::tell_user(&format!("Không cài được bản {ver}:\n{e}"));
-                } else {
-                    cx.quit();
-                }
-            }))
-        })
-        .when_some(remote_new, |d, (asset, sum, ver)| {
-            d.child(Btn::new("upd-install", "Tải & cài").pri().on_click(move |_, _, cx| {
-                capnhat::install_remote(cx, &asset, &sum, &ver, crate::chinh::redraw);
-            }))
-        })
-        .child(
-            Btn::new("upd-check", "Kiểm tra")
-                .disabled(matches!(upd, Upd::Checking | Upd::Installing { .. }))
-                .on_click(|_, _, cx| capnhat::check(cx, crate::chinh::redraw)),
-        )
+        .children(acts)
         .into_any_element();
     let logd = appdata.join("S.ynk-rs");
     let rows_ab: Vec<AnyElement> = vec![
@@ -1102,117 +1326,11 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
     for (i, r) in rows_ab.into_iter().enumerate() {
         list = list.child(div().when(i > 0, |d| d.border_t_1().border_color(p.line)).child(r));
     }
-    // ---------------- Khay & monitor
-    let cfg = &cx.global::<crate::khay::CfgG>().0;
-    let tmode = cfg.tray_monitor();
-    let tmode_i = match tmode.as_str() {
-        "cpu" => 1,
-        "ram" => 2,
-        _ => 0,
-    };
-    let ttip = cfg.tray_tip();
-    let mmon = cfg.mini_mon();
-    let khay_card = card_t(
-        cx,
-        "Khay & monitor",
-        None,
-        vec![
-            row(
-                cx,
-                "Icon khay hiển thị",
-                "Chọn số hiển thị ngay trên icon khay thay vì logo: % CPU hoặc % RAM cập nhật thời gian thực (xanh ≤60 %, vàng ≤85 %, đỏ >85 %).",
-                Seg::new("set-tmon", ["Logo", "CPU", "RAM"], tmode_i).on_pick(|i, _, cx| {
-                    crate::trayicon::set_mode(cx, ["off", "cpu", "ram"][i.min(2)]);
-                    crate::chinh::redraw(cx);
-                }),
-            ),
-            row(
-                cx,
-                "Tooltip khay",
-                "Rê chuột vào icon khay: CPU %, RAM %, tốc độ mạng xuống / lên.",
-                Toggle::new("set-ttip", ttip).on_toggle(|on, _, cx| {
-                    crate::trayicon::set_tip(cx, on);
-                    crate::chinh::redraw(cx);
-                }),
-            ),
-            row(
-                cx,
-                "Ô monitor nổi",
-                "Ô nhỏ luôn nằm trên cùng hiện CPU / RAM / mạng (cập nhật 2 lần/giây). Kéo dải trên để di chuyển — vị trí nhớ trong ui.json; nút × trên ô cũng tắt mục này.",
-                Toggle::new("set-mmon", mmon).on_toggle(|on, _, cx| {
-                    crate::monitor::set_enabled(cx, on);
-                    crate::chinh::redraw(cx);
-                }),
-            ),
-        ],
-    );
-
-    // ---------------- Quy tắc tiến trình
-    let rules = synk_core::procrules::list_rules();
-    let mut rrows: Vec<AnyElement> = Vec::new();
-    if rules.is_empty() {
-        rrows.push(div().py(px(10.)).text_size(px(10.5)).text_color(p.t3).child("Chưa có quy tắc — mở tab Hệ thống › Tiến trình, bấm Đặt… và bật “Lưu thành quy tắc theo tên exe”.").into_any_element());
-    } else {
-        for (i, r) in rules.iter().enumerate() {
-            let exe = r.exe.clone();
-            let desc = format!(
-                "Ưu tiên: {}{}",
-                synk_core::procrules::prio_label(&r.priority),
-                match r.eco {
-                    Some(true) => " · EcoQoS bật",
-                    Some(false) => " · EcoQoS tắt",
-                    None => "",
-                }
-            );
-            rrows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .py(px(7.))
-                    .child(lin("chip", 13., p.t3))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().font_family(FONT_MONO).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(r.exe.clone()))
-                            .child(div().text_size(px(10.)).text_color(p.t3).child(desc)),
-                    )
-                    .child(Btn::new(("rule-x", i), "Xoá").danger().on_click(move |_, _, cx| {
-                        synk_core::procrules::remove_rule(&exe);
-                        crate::chinh::redraw(cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-    }
-    rrows.push(div().pt(px(8.)).text_size(px(10.)).text_color(p.t3).child("Quy tắc tự áp dụng khi tiến trình khởi động (theo dõi nền 3 giây/lần, chỉ khi có quy tắc).").into_any_element());
-    let rules_card = card_t(cx, "Quy tắc tiến trình", Some((&format!("{} quy tắc", rules.len()), false)), rrows);
-
     let about = div().flex().flex_col().px(px(16.)).py(px(14.)).rounded(px(18.)).bg(p.s2).border_1().border_color(p.line).child(ab_head).child(list);
 
-    div()
-        .w_full()
-        .max_w(px(760.))
-        .mx_auto()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(top)
-        .child(chung)
-        .child(spot_card(cx, window))
-        .child(widgets_card(cx, window))
-        .child(hp)
-        .child(wave)
-        .child(media)
-        .child(fonts_card)
-        .child(bk_card)
-        .child(khay_card)
-        .child(rules_card)
-        .child(about)
-        .child(news(cx))
+    let mut v = vec![about.into_any_element(), news(cx).into_any_element()];
+    v.extend(gioithieu::team(cx));
+    v
 }
 
 /// Tên hiển thị cho khoá tuỳ chọn (app / hành động / đường dẫn).
@@ -2157,7 +2275,7 @@ fn news(cx: &App) -> Div {
                         .pl(px(4.))
                         .mt(px(2.))
                         .child(div().text_size(px(10.5)).text_color(p.t2).child("•"))
-                        .child(div().flex_1().text_size(px(10.5)).line_height(px(16.)).text_color(p.t2).child(clean(it))),
+                        .child(div().flex_1().min_w_0().text_size(px(10.5)).line_height(px(16.)).text_color(p.t2).child(clean(it))),
                 );
             }
             b = b.child(g);

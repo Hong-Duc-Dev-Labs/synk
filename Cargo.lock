@@ -7108,8 +7108,10 @@ name = "synk-ui"
 version = "1.1.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "png 0.18.1",
  "raw-window-handle",
+ "resvg",
  "serde_json",
  "windows 0.61.3",
 ]

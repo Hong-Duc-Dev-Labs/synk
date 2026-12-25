@@ -19,6 +19,31 @@ pub fn set_setting(key: &str, val: &str) {
 }
 
 /// ghi 1 dòng số đo vào %LOCALAPPDATA%\S.ynk\<file> (chup.log / dich.log), tối đa ~200 KB
+/// Giờ nhắc tháo ổ cuối ngày, "HH:MM" (mặc định 17:30).
+pub fn remind_at() -> String {
+    setting("home_remind_at").filter(|v| minutes(v).is_some()).unwrap_or_else(|| "17:30".into())
+}
+/// Dời giờ nhắc đi `by` phút, vòng qua nửa đêm.
+pub fn shift_remind(by: i32) {
+    let now = minutes(&remind_at()).unwrap_or(0);
+    let m = (now + by).rem_euclid(24 * 60);
+    set_setting("home_remind_at", &format!("{:02}:{:02}", m / 60, m % 60));
+}
+fn minutes(v: &str) -> Option<i32> {
+    let (h, m) = v.split_once(':')?;
+    let (h, m) = (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?);
+    (v.len() == 5 && (0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
+}
+#[cfg(test)]
+mod remind_tests {
+    use super::minutes;
+    #[test]
+    fn only_real_times_count() {
+        assert_eq!(minutes("17:30"), Some(1050));
+        assert_eq!((minutes("24:00"), minutes("7:30"), minutes("ab:cd"), minutes("")), (None, None, None, None));
+    }
+}
+
 pub fn perf(file: &str, line: &str) {
     use std::io::Write;
     let p = settings_file().with_file_name(file);

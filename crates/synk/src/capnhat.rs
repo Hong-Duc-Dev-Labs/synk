@@ -5,11 +5,18 @@
 
 use gpui_kit::*;
 use std::os::windows::process::CommandExt;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
 
 use crate::khay::CfgG;
 use crate::sys::log;
 
 pub const CUR: &str = env!("CARGO_PKG_VERSION");
+/// Khoá cài đặt: bản người dùng bấm "Bỏ qua".
+pub const SKIP: &str = "update_skip";
+const CANCELLED: &str = "đã huỷ";
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static PCT: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone, Debug, Default)]
 pub enum Upd {
@@ -27,7 +34,12 @@ pub enum Upd {
         /// URL asset `checksums.txt` / `SHA256SUMS.txt` của cùng release
         sum: Option<String>,
     },
-    Installing { ver: String },
+    /// đang tải, 0–100 % (0 = chưa biết)
+    Loading { ver: String, pct: u8 },
+    /// tải xong, SHA256 khớp; `pkg` = đường dẫn bộ cài
+    Ready { ver: String, pkg: String },
+    /// chờ thoát app rồi cài
+    Queued { ver: String, pkg: String },
     Err(String),
 }
 
@@ -308,18 +320,44 @@ pub fn install_local(pkg: &str, ver: &str) -> Result<(), String> {
         .map_err(|e| format!("không chạy được bộ cài: {e}"))
 }
 
-fn curl_get(url: &str, out: &std::path::Path) -> Result<(), String> {
+/// Dung lượng file sắp tải (byte), hỏi đầu trả lời của máy chủ; không biết thì None.
+fn remote_len(url: &str) -> Option<u64> {
+    let out = std::process::Command::new("curl.exe").args(["-fsSLI", "--max-time", "15", url]).creation_flags(0x0800_0000).output().ok()?;
+    last_len(&String::from_utf8_lossy(&out.stdout))
+}
+/// Content-Length của chặng cuối (GitHub chuyển hướng nên có nhiều khối đầu).
+fn last_len(head: &str) -> Option<u64> {
+    head.lines().filter_map(|l| l.split_once(':')).filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).last()?.1.trim().parse().ok().filter(|n| *n > 0)
+}
+
+/// Tải `url` ra `out`; `total` để tính phần trăm, bấm Huỷ là dừng và xoá phần đã tải.
+fn curl_get(url: &str, out: &std::path::Path, total: Option<u64>) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("địa chỉ tải không dùng HTTPS".to_string());
     }
     let _ = std::fs::remove_file(out);
-    let res = std::process::Command::new("curl.exe")
-        .args(["-fsSL", "--retry", "2", "--retry-delay", "1", "--max-time", "180", "-o"])
+    let mut res = std::process::Command::new("curl.exe")
+        .args(["-fsSL", "--retry", "2", "--retry-delay", "1", "--max-time", "900", "-o"])
         .arg(out)
         .arg(url)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("không chạy được curl.exe: {e}"))?;
+    while res.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if STOP.load(SeqCst) {
+            let _ = res.kill();
+            let _ = res.wait();
+            let _ = std::fs::remove_file(out);
+            return Err(CANCELLED.into());
+        }
+        if let (Some(t), Ok(m)) = (total, std::fs::metadata(out)) {
+            PCT.store((m.len() * 100 / t).min(100) as u8, SeqCst);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let res = res.wait_with_output().map_err(|e| e.to_string())?;
     if !res.status.success() {
         let _ = std::fs::remove_file(out);
         let err = String::from_utf8_lossy(&res.stderr);
@@ -339,8 +377,8 @@ pub fn download_release(asset: &str, sum: &str, ver: &str) -> Result<std::path::
         .join(ver);
     std::fs::create_dir_all(&dir).map_err(|e| format!("không tạo được {}: {e}", dir.display()))?;
     let pkg = dir.join(format!("S.ynk-Setup-v{ver}.exe"));
-    curl_get(asset, &pkg)?;
-    if let Err(e) = curl_get(sum, &dir.join("checksums.txt")) {
+    curl_get(asset, &pkg, remote_len(asset))?;
+    if let Err(e) = curl_get(sum, &dir.join("checksums.txt"), None) {
         let _ = std::fs::remove_file(&pkg);
         return Err(e);
     }
@@ -351,48 +389,95 @@ pub fn download_release(asset: &str, sum: &str, ver: &str) -> Result<std::path::
     Ok(pkg)
 }
 
-/// Tải, xác thực và cài bản trên GitHub Releases ở nền; thành công thì thoát để bộ cài thay file.
-pub fn install_remote(cx: &mut App, asset: &str, sum: &str, ver: &str, redraw: fn(&mut App)) {
-    if matches!(state(cx), Upd::Installing { .. } | Upd::Checking) {
+/// Tải và xác thực bản trên GitHub Releases ở nền. `then_install`: xong là cài luôn, không thì dừng ở "Đã tải xong".
+pub fn download(cx: &mut App, asset: &str, sum: &str, ver: &str, then_install: bool, redraw: fn(&mut App)) {
+    let before = state(cx);
+    if matches!(before, Upd::Loading { .. } | Upd::Checking) {
         return;
     }
-    if !safe_ver(ver) {
-        let e = format!("số phiên bản không hợp lệ: {ver}");
-        log(format!("cap nhat: {e}"));
-        cx.set_global(UpdG(Upd::Err(e)));
-        redraw(cx);
-        return;
-    }
-    cx.set_global(UpdG(Upd::Installing { ver: ver.to_string() }));
+    STOP.store(false, SeqCst);
+    PCT.store(0, SeqCst);
+    cx.set_global(UpdG(Upd::Loading { ver: ver.to_string(), pct: 0 }));
     redraw(cx);
-    let (asset, sum, v_task, v_msg) = (asset.to_string(), sum.to_string(), ver.to_string(), ver.to_string());
-    let task = cx.background_spawn(async move {
-        let pkg = download_release(&asset, &sum, &v_task)?;
-        install_local(&pkg.to_string_lossy(), &v_task)
-    });
-    cx.spawn(async move |cx| {
-        let r: Result<(), String> = task.await;
-        cx.update(|cx| match r {
-            Ok(()) => {
-                log(format!("cap nhat: đã tải và chạy bộ cài {v_msg}"));
-                cx.quit();
-            }
-            Err(e) => {
-                let msg = format!("Không cài được bản {v_msg}: {e}");
-                log(format!("cap nhat: {msg}"));
-                cx.set_global(UpdG(Upd::Err(e)));
-                crate::sys::tell_user(&msg);
+    let (asset, sum, v_task, ver) = (asset.to_string(), sum.to_string(), ver.to_string(), ver.to_string());
+    let task = cx.background_spawn(async move { download_release(&asset, &sum, &v_task) });
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+        let go = cx.update(|cx| {
+            let Upd::Loading { ver, pct } = state(cx) else { return false };
+            let now = PCT.load(SeqCst);
+            if now != pct {
+                cx.set_global(UpdG(Upd::Loading { ver, pct: now }));
                 redraw(cx);
             }
+            true
+        });
+        if !go {
+            break;
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        let r = task.await;
+        cx.update(|cx| {
+            match r {
+                Ok(pkg) => {
+                    let pkg = pkg.to_string_lossy().to_string();
+                    log(format!("cap nhat: đã tải bản {ver}"));
+                    cx.set_global(UpdG(Upd::Ready { ver: ver.clone(), pkg: pkg.clone() }));
+                    if then_install {
+                        install_now(cx, &pkg, &ver);
+                    }
+                }
+                Err(e) if e == CANCELLED => cx.set_global(UpdG(before)),
+                Err(e) => {
+                    log(format!("cap nhat: không tải được bản {ver}: {e}"));
+                    cx.set_global(UpdG(Upd::Err(e)));
+                }
+            }
+            redraw(cx);
         });
     })
     .detach();
 }
 
+pub fn cancel() {
+    STOP.store(true, SeqCst);
+}
+
+/// Chạy bộ cài rồi thoát để nó thay file.
+pub fn install_now(cx: &mut App, pkg: &str, ver: &str) {
+    match install_local(pkg, ver) {
+        Ok(()) => cx.quit(),
+        Err(e) => {
+            log(format!("cai ban cap nhat loi: {e}"));
+            crate::sys::tell_user(&format!("Không cài được bản {ver}:\n{e}"));
+        }
+    }
+}
+
+/// Để dành bản đã tải, cài lúc người dùng thoát app.
+pub fn queue(cx: &mut App, redraw: fn(&mut App)) {
+    if let Upd::Ready { ver, pkg } = state(cx) {
+        cx.set_global(UpdG(Upd::Queued { ver, pkg }));
+        redraw(cx);
+    }
+}
+
+/// Gọi ngay trước khi thoát hẳn.
+pub fn on_quit(cx: &App) {
+    if let Upd::Queued { ver, pkg } = state(cx) {
+        if let Err(e) = install_local(&pkg, &ver) {
+            log(format!("cai ban cap nhat loi: {e}"));
+        }
+    }
+}
+
 /// Kiểm tra (nút "Kiểm tra", tự kiểm khi mở cửa sổ chính và định kỳ). Ưu tiên gói trên ổ cục bộ, rồi GitHub Releases.
 pub fn check(cx: &mut App, redraw: fn(&mut App)) {
     let repo = cx.global::<CfgG>().0.update_repo();
-    if matches!(state(cx), Upd::Checking | Upd::Installing { .. }) {
+    // đang tải, đã tải xong hoặc đang chờ cài: giữ nguyên, lượt kiểm tra định kỳ không được đè lên
+    if matches!(state(cx), Upd::Checking | Upd::Loading { .. } | Upd::Ready { .. } | Upd::Queued { .. }) {
         return;
     }
     let had_newer = matches!(state(cx), Upd::Newer { .. });
@@ -481,6 +566,12 @@ mod tests {
         assert_eq!(super::asset_url(&r, "S.ynk-Setup-v1.0.30.exe").as_deref(), Some("https://example.test/setup.exe"));
         assert_eq!(super::asset_url(&r, "checksums.txt").as_deref(), Some("https://example.test/checksums.txt"));
         assert!(super::asset_url(&r, "other.exe").is_none());
+    }
+    #[::core::prelude::v1::test]
+    fn size_comes_from_the_last_hop() {
+        let h = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 52428800\r\n";
+        assert_eq!(super::last_len(h), Some(52_428_800));
+        assert_eq!(super::last_len("HTTP/1.1 200 OK\r\n"), None);
     }
     #[::core::prelude::v1::test]
     fn semver() {

@@ -5,6 +5,7 @@
 //! Mọi thao tác với thiết bị chạy ở luồng nền (HID / Core Audio có thể chặn vài chục ms) rồi cập nhật Global `Tb`.
 
 mod dac;
+mod drive;
 mod mau;
 mod mx;
 mod seiren;
@@ -56,6 +57,8 @@ pub struct Tb {
     drives: Vec<synk_core::drives::Drive>,
     /// ổ lưu trữ đang xem (None = xem thiết bị USB / Bluetooth)
     drv_sel: Option<char>,
+    /// chữ cái các ổ ngoài ở nhịp trước (None = chưa đọc lần nào)
+    plugged: Option<Vec<char>>,
     /// đang gom thông báo cắm/rút dồn dập rồi mới đọc lại
     dev_debounce: bool,
     /// đã đọc thiết bị lần đầu (để không báo "đã nhận" cho danh sách sẵn có lúc mở app)
@@ -89,6 +92,11 @@ pub fn on_drives(cx: &mut App, drives: &[synk_core::drives::Drive]) {
     let changed = {
         let tb = cx.global_mut::<Tb>();
         let before = drive_sig(&tb.drives);
+        // ổ cắm thêm từ sau lần đọc đầu (kể cả khi tab Thiết bị chưa từng mở)
+        let now = synk_core::drives::storage(drives);
+        if let Some(old) = tb.plugged.replace(now.iter().map(|d| d.letter).collect()) {
+            now.iter().filter(|d| !old.contains(&d.letter)).for_each(drive::plugged);
+        }
         let msg = set_drives(tb, drives.to_vec());
         let changed = drive_sig(&tb.drives) != before || msg.is_some();
         if let Some(m) = msg {
@@ -165,14 +173,6 @@ fn gb_text(b: u64) -> String {
     }
 }
 
-fn drive_status(d: &synk_core::drives::Drive) -> String {
-    if d.total > 0 {
-        format!("còn {}", gb_text(d.free))
-    } else {
-        "đã kết nối".into()
-    }
-}
-
 /// Đổi danh sách ổ lưu trữ; trả thông báo cắm/rút nếu danh sách chữ cái ổ đổi.
 fn set_drives(tb: &mut Tb, drives: Vec<synk_core::drives::Drive>) -> Option<String> {
     let old = synk_core::drives::storage(&tb.drives);
@@ -244,7 +244,12 @@ pub fn init(cx: &mut App) {
     // cờ dev cho `--chup-chinh`: SYNK_TB=tp35:1 → mở sẵn thiết bị tp35, cuộn tới mục thứ 2
     if let Ok(v) = std::env::var("SYNK_TB") {
         let (d, s) = v.split_once(':').unwrap_or((v.as_str(), "0"));
-        tb.sel = d.to_string();
+        // ổ viết cả chữ ổ: SYNK_TB=t7s:G
+        if s.parse::<usize>().is_ok() {
+            tb.sel = d.to_string();
+        } else {
+            tb.drv_sel = s.chars().next();
+        }
         tb.mau.ui.sec = s.parse().unwrap_or(0);
         tb.mau.ui.scroll.scroll_to_item(tb.mau.ui.sec);
     }
@@ -630,6 +635,7 @@ pub fn home_devs(cx: &mut App, read: bool) -> Vec<synk_ui::screens::home::DevCar
             led: None,
             low: low_bat(l.battery, l.charging),
             quick,
+            gauge: None,
         });
     }
     if let Some(Ok(m)) = &tb.mouse {
@@ -643,6 +649,7 @@ pub fn home_devs(cx: &mut App, read: bool) -> Vec<synk_ui::screens::home::DevCar
             led: None,
             low: low_bat(m.battery, ch),
             quick: DevQuick::Dpi(m.dpi_stages.iter().map(|s| s.0).collect(), m.dpi_stage.map(|s| s.saturating_sub(1) as usize)),
+            gauge: None,
         });
     }
     if let Some(e) = seiren(tb) {
@@ -655,6 +662,7 @@ pub fn home_devs(cx: &mut App, read: bool) -> Vec<synk_ui::screens::home::DevCar
             led: None,
             low: e.muted,
             quick: DevQuick::Mute(e.muted),
+            gauge: None,
         });
     }
     if let Some(Ok(_)) = &tb.dac {
@@ -679,6 +687,7 @@ pub fn home_devs(cx: &mut App, read: bool) -> Vec<synk_ui::screens::home::DevCar
             led,
             low: false,
             quick: DevQuick::Eq { cur: d.preset.clone().into(), groups, open: tb.eq_menu },
+            gauge: None,
         });
     } else if tb.tp35_plain {
         v.push(DevCard {
@@ -690,8 +699,10 @@ pub fn home_devs(cx: &mut App, read: bool) -> Vec<synk_ui::screens::home::DevCar
             led: None,
             low: false,
             quick: DevQuick::None,
+            gauge: None,
         });
     }
+    v.extend(drive::cards(crate::model::model(cx)));
     // 1.0.27: thiết bị Bluetooth đang kết nối — pin đọc từ PnP (thiết bị không báo pin vẫn hiện để xem giải thích)
     for d in tb.bt.iter().take(8) {
         let low = d.battery.is_some_and(|b| b <= 20);
@@ -704,6 +715,7 @@ pub fn home_devs(cx: &mut App, read: bool) -> Vec<synk_ui::screens::home::DevCar
             led: None,
             low,
             quick: DevQuick::None,
+            gauge: None,
         });
     }
     v
@@ -719,6 +731,7 @@ pub fn dev_act(cx: &mut App, a: synk_ui::screens::home::DevAct) -> bool {
         DevAct::EqMenu(o) => eq_menu(cx, o),
         DevAct::EqPick(n) => eq_pick(cx, &n),
         DevAct::Switch(k) => mx_switch(cx, k),
+        DevAct::Drive(l, b) => drive::act(cx, l, b),
     }
     false
 }
@@ -914,6 +927,13 @@ pub fn pick_dev(cx: &mut App, id: &str) {
             return;
         }
         tb.bt_sel = None;
+        // ổ: "t7s:G"
+        if let Some(l) = id.strip_prefix("t7s:").or(id.strip_prefix("t7:")).and_then(|x| x.chars().next()) {
+            tb.drv_sel = Some(l);
+            tb.sel.clear();
+            reconcile_sel(tb);
+            return;
+        }
         tb.drv_sel = None;
         tb.sel = id;
         tb.mau.ui.sec = 0;
@@ -925,7 +945,7 @@ pub fn pick_dev(cx: &mut App, id: &str) {
 }
 
 /// Nội dung tab Thiết bị của cửa sổ chính (Devices.svelte v5).
-pub fn pane(cx: &App) -> Div {
+pub fn pane(cx: &App, window: &Window) -> Div {
     let p = &theme(cx).css;
     let tb = cx.global::<Tb>();
     let rows = rows(tb);
@@ -1123,6 +1143,7 @@ pub fn pane(cx: &App) -> Div {
         for (i, d) in storage.iter().enumerate() {
             let on = drv_cur.as_ref().is_some_and(|x| x.letter == d.letter);
             let letter = d.letter;
+            let (used, tmp, full, hot) = drive::gauge(crate::model::model(cx), d);
             col = col.child(
                 div()
                     .id(("tb-drv", i))
@@ -1138,14 +1159,17 @@ pub fn pane(cx: &App) -> Div {
                     .hover(|s| s.bg(p.s1))
                     .child(
                         div()
-                            .size(px(34.))
+                            .size(px(46.))
                             .flex_none()
-                            .rounded(px(9.))
+                            .rounded(px(10.))
                             .bg(p.s3)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(synk_ui::icons::layered("drive", 18., 18., &[("c0", p.t2), ("c1", p.ok)])),
+                            .map(|e| match drive::kind(&d.product, &d.label).and_then(synk_ui::devimg::dev_card) {
+                                Some(im) => e.child(img(im).w(px(40.)).h(px(38.)).object_fit(ObjectFit::Contain)),
+                                None => e.child(synk_ui::icons::layered("drive", 18., 18., &[("c0", p.t2), ("c1", p.ok)])),
+                            }),
                     )
                     .child(
                         div()
@@ -1154,14 +1178,14 @@ pub fn pane(cx: &App) -> Div {
                             .flex()
                             .flex_col()
                             .gap(px(1.))
-                            .child(bold(t(drive_name(d), 11., p.t1)).overflow_hidden().whitespace_nowrap().text_ellipsis())
+                            .child(bold(t(drive::name(d), 11., p.t1)).overflow_hidden().whitespace_nowrap().text_ellipsis())
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(5.))
                                     .child(mono(format!("{}:", d.letter), 10., p.t3))
-                                    .child(mono(drive_status(d), 10., p.t3)),
+                                    .child(synk_ui::widgets::controls::drive_gauge(window, cx, used, tmp, full, hot, 11., 10.)),
                             ),
                     )
                     .on_click(move |_, _, cx| {
@@ -1190,7 +1214,7 @@ pub fn pane(cx: &App) -> Div {
     let main = if let Some(bt) = &bt_cur {
         bt_page(cx, bt)
     } else if let Some(d) = &drv_cur {
-        drive_page(cx, d)
+        drive::page(cx, d, window)
     } else {
         match cur {
             None => div().flex_1().min_w_0().flex().flex_col().items_center().gap(px(8.)).pt(px(70.)).child(lin("mouse", 26., p.t3)).child(bold(t(if tb.busy { "Đang quét thiết bị…" } else { "Chưa thấy thiết bị nào S.ynk hỗ trợ" }, 13., p.t1))).child(t("Đang hỗ trợ: Logitech MX Master 3 · Razer Viper V3 Pro · Razer Seiren V3 Chroma · EPZ TP35 Pro · thiết bị Bluetooth · ổ lưu trữ USB", 11., p.t3)),
@@ -1301,77 +1325,6 @@ fn bt_page(cx: &App, d: &synk_core::bluetooth::BtDevice) -> Div {
     div().flex_1().min_w_0().flex().flex_col().gap(px(10.)).child(c)
 }
 
-/// 1.0.32: trang chi tiết một ổ lưu trữ ngoài (trạng thái kết nối, dung lượng, chính sách tháo).
-fn drive_page(cx: &App, d: &synk_core::drives::Drive) -> Div {
-    let p = &theme(cx).css;
-    let name = drive_name(d);
-    let mut c = card(cx);
-    c = c.child(dh(
-        cx,
-        "stack",
-        &name,
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(lab(cx, format!("Ổ lưu trữ · {}:", d.letter)))
-                .into_any_element(),
-        ),
-    ));
-    let used = d.total.saturating_sub(d.free);
-    let pct = if d.total > 0 { (used as f32 / d.total as f32).clamp(0., 1.) } else { 0. };
-    let mut b = inner(cx).flex().items_center().gap(px(14.)).px(px(14.)).py(px(12.)).mb(px(12.));
-    b = b.child(
-        div()
-            .flex_none()
-            .size(px(46.))
-            .rounded(px(12.))
-            .bg(p.s3)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(synk_ui::icons::layered("drive", 24., 24., &[("c0", p.t2), ("c1", p.ok)])),
-    );
-    b = b.child(
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(t("Đã kết nối", 12., p.ok).font_weight(FontWeight::MEDIUM))
-            .child(mono(format!("còn {} / {}", gb_text(d.free), gb_text(d.total)), 12., p.t1))
-            .child(
-                div()
-                    .h(px(5.))
-                    .w_full()
-                    .rounded(px(3.))
-                    .bg(p.line2)
-                    .child(div().h_full().w(relative(pct)).rounded(px(3.)).bg(if pct > 0.9 { p.warn } else { p.ok })),
-            ),
-    );
-    c = c.child(b);
-    let vendor_model = format!("{} {}", d.vendor.trim(), d.product.trim()).trim().to_string();
-    let info_rows = [
-        ("Ổ", format!("{}:", d.letter)),
-        ("Tên", name.clone()),
-        ("Nhãn", if d.label.trim().is_empty() { "—".into() } else { d.label.trim().to_string() }),
-        ("Model", if vendor_model.is_empty() { "—".into() } else { vendor_model }),
-        ("Hệ tệp", if d.fs.is_empty() { "—".into() } else { d.fs.clone() }),
-        ("Bus", if d.bus.is_empty() { "—".into() } else { d.bus.clone() }),
-        ("Serial", if d.serial.trim().is_empty() { "—".into() } else { d.serial.trim().to_string() }),
-        ("Chính sách tháo", d.policy.map(|x| synk_core::devices::policy_text(x).to_string()).unwrap_or_else(|| "—".into())),
-    ];
-    let mut info = inner(cx).px(px(14.)).py(px(10.)).flex().flex_col();
-    for (i, (k, v)) in info_rows.into_iter().enumerate() {
-        info = info.child(ui::kr(cx, i == 0).child(lab(cx, k)).child(mono(v, 11.5, p.t1)));
-    }
-    c = c.child(info);
-    c = c.child(hint(cx, "info", "Tự cập nhật khi cắm / rút ổ. Dùng thao tác tháo an toàn ở Trang chủ trước khi rút ổ.", false));
-    div().flex_1().min_w_0().flex().flex_col().gap(px(10.)).child(c)
-}
-
 fn dev_main(cx: &App, id: &'static str) -> Div {
     let p = &theme(cx).css;
     let tb = cx.global::<Tb>();
@@ -1477,8 +1430,8 @@ fn dev_main(cx: &App, id: &'static str) -> Div {
 pub struct TbWin;
 
 impl Render for TbWin {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &theme(cx).css;
-        div().size_full().bg(p.bg).font_family(synk_ui::theme::FONT_UI).p(px(14.)).child(pane(cx))
+        div().size_full().bg(p.bg).font_family(synk_ui::theme::FONT_UI).p(px(14.)).child(pane(cx, window))
     }
 }
