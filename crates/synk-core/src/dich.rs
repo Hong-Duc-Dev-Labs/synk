@@ -11,6 +11,8 @@ use windows::Web::Http::{HttpClient, HttpStringContent};
 pub struct OcrLine {
     pub text: String,
     pub h: f32,
+    /// từng từ kèm khung (px của ảnh đưa vào)
+    pub words: Vec<(String, [f32; 4])>,
 }
 pub struct OcrOut {
     pub lines: Vec<OcrLine>,
@@ -89,13 +91,14 @@ fn ocr_raw(bgra: &[u8], w: u32, h: u32, sc: f32) -> Result<OcrOut, String> {
     let mut lines = vec![];
     for l in res.Lines().map_err(e2s)? {
         let mut hmax = 0f32;
-        let mut any = false;
+        let mut words = vec![];
         for wd in l.Words().map_err(e2s)? {
-            any = true;
-            hmax = hmax.max(wd.BoundingRect().map_err(e2s)?.Height / sc);
+            let r = wd.BoundingRect().map_err(e2s)?;
+            hmax = hmax.max(r.Height / sc);
+            words.push((wd.Text().map(|t| t.to_string()).unwrap_or_default(), [r.X / sc, r.Y / sc, r.Width / sc, r.Height / sc]));
         }
-        if any {
-            lines.push(OcrLine { text: l.Text().map(|t| t.to_string()).unwrap_or_default(), h: hmax });
+        if !words.is_empty() {
+            lines.push(OcrLine { text: l.Text().map(|t| t.to_string()).unwrap_or_default(), h: hmax, words });
         }
     }
     Ok(OcrOut { lines, lang })

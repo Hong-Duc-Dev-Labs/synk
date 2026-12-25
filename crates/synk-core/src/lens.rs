@@ -2,6 +2,7 @@
 //! như Google Lens. Dùng khoá công khai của Chrome Lens (cùng cách chrome-lens-py). Chỉ gửi ảnh khi người dùng
 //! bấm Dịch / Copy chữ / Lens.
 
+use crate::textsel::Word;
 use windows::core::HSTRING;
 use windows::Foundation::Uri;
 use windows::Storage::Streams::{DataReader, DataWriter};
@@ -36,6 +37,8 @@ pub struct LensOut {
     pub switched: bool,
     /// có bản dịch: các dòng đã dịch kèm khung dòng gốc; không có: các dòng chữ gốc kèm khung
     pub lines: Vec<LensLine>,
+    /// từng từ của chữ gốc kèm khung 0..1, theo thứ tự đọc (để bôi đen)
+    pub words: Vec<Word>,
 }
 
 fn e2s(e: windows::core::Error) -> String {
@@ -263,6 +266,8 @@ fn parse_geom(b: &[u8]) -> Option<BoxN> {
 struct OcrLine {
     text: String,
     geo: Option<BoxN>,
+    /// (chữ, phần ngăn với từ sau, khung)
+    words: Vec<(String, String, Option<BoxN>)>,
 }
 
 fn parse_ocr_line(b: &[u8]) -> OcrLine {
@@ -272,13 +277,15 @@ fn parse_ocr_line(b: &[u8]) -> OcrLine {
         (1, Val::B(w)) => {
             let mut txt = String::new();
             let mut sep = String::new();
-            walk(w, |f2, v2| match f2 {
-                2 => txt = s_of(v2),
-                3 => sep = s_of(v2),
+            let mut wg = None;
+            walk(w, |f2, v2| match (f2, v2) {
+                (2, v) => txt = s_of(v),
+                (3, v) => sep = s_of(v),
+                (4, Val::B(g)) => wg = parse_geom(g),
                 _ => {}
             });
             if !txt.is_empty() {
-                words.push((txt, sep));
+                words.push((txt, sep, wg));
             }
         }
         (2, Val::B(g)) => {
@@ -287,11 +294,11 @@ fn parse_ocr_line(b: &[u8]) -> OcrLine {
         _ => {}
     });
     let mut text = String::new();
-    for (t, s) in words {
-        text.push_str(&t);
-        text.push_str(&s);
+    for (t, s, _) in &words {
+        text.push_str(t);
+        text.push_str(s);
     }
-    OcrLine { text: text.trim().to_string(), geo }
+    OcrLine { text: text.trim().to_string(), geo, words }
 }
 
 #[derive(Default)]
@@ -459,6 +466,33 @@ fn union_box(lines: &[OcrLine], fallback: Option<BoxN>) -> Option<BoxN> {
     .or(fallback)
 }
 
+/// Từng từ kèm khung. Từ thiếu khung thì chia khung của dòng theo số ký tự.
+fn words_of(p: &Parsed) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut line = 0;
+    for l in p.paras.iter().flat_map(|q| &q.lines) {
+        let n: usize = l.words.iter().map(|w| w.0.chars().count() + w.1.chars().count()).sum();
+        let mut at = 0;
+        let before = out.len();
+        for (t, s, g) in &l.words {
+            let len = t.chars().count();
+            let b = g.filter(|b| b.w > 0. && b.h > 0.).or_else(|| {
+                let b = l.geo?;
+                let k = b.w / n.max(1) as f32;
+                Some(BoxN { cx: b.cx - b.w / 2. + (at as f32 + len as f32 / 2.) * k, w: len as f32 * k, ..b })
+            });
+            at += len + s.chars().count();
+            if let Some(b) = b {
+                out.push(Word { text: t.clone(), sep: s.clone(), line, x: b.cx - b.w / 2., y: b.cy - b.h / 2., w: b.w, h: b.h });
+            }
+        }
+        if out.len() > before {
+            line += 1;
+        }
+    }
+    out
+}
+
 fn outline(p: &Parsed, to: Option<&str>, switched: bool) -> LensOut {
     let mut text_parts = Vec::new();
     for para in &p.paras {
@@ -525,6 +559,7 @@ fn outline(p: &Parsed, to: Option<&str>, switched: bool) -> LensOut {
         to: if has_tr { if actual_to.is_empty() { to.unwrap_or("").to_string() } else { actual_to } } else { String::new() },
         switched,
         lines: out_lines,
+        words: words_of(p),
     }
 }
 
@@ -669,6 +704,22 @@ mod tests {
         assert!((l.w - 0.5).abs() < 1e-5 && (l.x - 0.25).abs() < 1e-5);
         assert_eq!(l.fg, 0x121212);
         assert_eq!(l.bg, 0xfbfbfb);
+    }
+
+    #[test]
+    fn words_without_a_box_share_the_line_box() {
+        let line = OcrLine {
+            text: "ab cd".into(),
+            geo: Some(BoxN { cx: 0.5, cy: 0.5, w: 0.5, h: 0.1 }),
+            words: vec![("ab".into(), " ".into(), None), ("cd".into(), String::new(), Some(BoxN { cx: 0.7, cy: 0.5, w: 0.1, h: 0.1 }))],
+        };
+        let p = Parsed { paras: vec![OcrPara { lines: vec![OcrLine::default(), line], geo: None }], lang: "vi".into(), trs: vec![], err: 0 };
+        let w = words_of(&p);
+        assert_eq!(w.len(), 2);
+        assert!((w[0].x - 0.25).abs() < 1e-5 && (w[0].w - 0.2).abs() < 1e-5);
+        assert!((w[1].x - 0.65).abs() < 1e-5);
+        assert_eq!((w[0].line, w[1].line), (0, 0));
+        assert_eq!(crate::textsel::text(&w, (0, 1)), "ab cd");
     }
 
     #[test]

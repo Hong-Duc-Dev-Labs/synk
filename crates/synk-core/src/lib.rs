@@ -34,6 +34,7 @@ pub mod periph;
 pub mod procrules;
 pub mod procs;
 pub mod rec;
+pub mod textsel;
 pub mod startup;
 pub mod spotlight;
 pub mod telex;
