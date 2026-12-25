@@ -4,7 +4,7 @@
 // Đổi chủ đề = lưu localStorage (dùng chung cho cửa sổ chính + khay) rồi tải lại → mọi canvas/CSS đồng bộ.
 import { C, CAT, CAT2, T, type Cat } from './lcd';
 
-export type ThemeId = 'a' | 'b' | 'c' | 'd';
+export type ThemeId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f';
 type Theme = { name: string; hint: string; sw: string[]; css?: Record<string, string>; C?: Partial<typeof C>; CAT?: Cat; CAT2?: Cat; T?: Partial<typeof T> };
 
 export const THEMES: Record<ThemeId, Theme> = {
@@ -45,6 +45,24 @@ export const THEMES: Record<ThemeId, Theme> = {
     CAT: { cpu: '#34b85a', gpu: '#a765f0', ram: '#5b6cff', ssd: '#1aa7e0', net: '#f0588e' },
     CAT2: { cpu: '#a5e3b6', gpu: '#d6b5fa', ram: '#b3bbff', ssd: '#8fd8f5', net: '#f8b0c9' },
     T: { lcdBg: '#101010', smallBg: '#151515', sep: '#262626', idle: '#3a3a3a', axis: '#6c6c67', grid: 'rgba(255,255,255,.07)', tipBg: 'rgba(30,30,30,.97)' },
+  },
+  e: {   // màu của Mạc Họa Kỳ Studio
+    name: 'Studio · Tối', hint: 'Xám đen và xanh lá, giống Mạc Họa Kỳ Studio', sw: ['#1c1c1e', '#32c879', '#d984f7', '#64d5f0'],
+    css: { '--bg': '#0d0d0e', '--s1': '#151517', '--s2': '#1c1c1e', '--s3': '#2b2b2e', '--line': '#29292c', '--line2': '#38383c',
+      '--t1': '#f5f5f6', '--t2': '#9b9ba1', '--t3': '#77777d', '--ok': '#32c879', '--acc': '#d984f7', '--dot-off': '#242427', '--lcd-bg': '#111113' },
+    C: { ok: '#32c879', off: '#242427', acc: '#d984f7' },
+    CAT: { cpu: '#32c879', gpu: '#d984f7', ram: '#64d5f0', ssd: '#eb947f', net: '#b8ee8a' },
+    CAT2: { cpu: '#b5efcd', gpu: '#f0ccfc', ram: '#c3eefa', ssd: '#f8d3ca', net: '#e2f9d0' },
+    T: { lcdBg: '#111113', smallBg: '#151517', sep: '#29292c', idle: '#38383c', axis: '#77777d', grid: 'rgba(255,255,255,.07)', tipBg: '#2b2b2e' },
+  },
+  f: {   // màu của Mạc Họa Kỳ Studio
+    name: 'Studio · Mạc Họa Kỳ', hint: 'Xanh rêu đậm, giống Mạc Họa Kỳ Studio', sw: ['#0c3735', '#32c879', '#b8ee8a', '#eb947f'],
+    css: { '--bg': '#082b2a', '--s1': '#0a302f', '--s2': '#0c3735', '--s3': '#144946', '--line': '#164441', '--line2': '#1f5b57',
+      '--t1': '#f1fbf5', '--t2': '#a3c4bd', '--t3': '#7ba39b', '--ok': '#32c879', '--acc': '#d984f7', '--dot-off': '#134441', '--lcd-bg': '#072625' },
+    C: { ok: '#32c879', off: '#134441', acc: '#d984f7' },
+    CAT: { cpu: '#32c879', gpu: '#d984f7', ram: '#64d5f0', ssd: '#eb947f', net: '#b8ee8a' },
+    CAT2: { cpu: '#b5efcd', gpu: '#f0ccfc', ram: '#c3eefa', ssd: '#f8d3ca', net: '#e2f9d0' },
+    T: { lcdBg: '#072625', smallBg: '#0a302f', sep: '#164441', idle: '#1f5b57', axis: '#7ba39b', grid: 'rgba(255,255,255,.07)', tipBg: '#144946' },
   },
 };
 

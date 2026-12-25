@@ -4,6 +4,11 @@
   import { onMount } from 'svelte';
   import { isTauri } from './state.svelte';
   import Logo from './Logo.svelte';
+  import About from './About.svelte';
+  import EcoList from './EcoList.svelte';
+  import Slider from './Slider.svelte';
+  import { SL, SLIDERS, setSlider } from './kieutruot.svelte';
+  import { THEMES, currentTheme, setTheme, type ThemeId } from './theme';
   import Lin from './Lin.svelte';
   import Gi from './Gi.svelte';
   import WaveSpeed from './WaveSpeed.svelte';
@@ -13,7 +18,7 @@
   import changelog from '../../../CHANGELOG.md?raw';
   import { KV, setEnabled as hpOn } from './hienphim.svelte';
 
-  let { onKeys, onHienPhim, onClose, onFonts }: { onKeys: () => void; onHienPhim: () => void; onClose: () => void; onFonts: () => void } = $props();
+  let { tab = $bindable('ui'), onKeys, onHienPhim, onClose, onFonts }: { tab?: string; onKeys: () => void; onHienPhim: () => void; onClose: () => void; onFonts: () => void } = $props();
   // 09/12: nút ✕ đóng Cài đặt (thói quen UX) + phím Esc
   const onEsc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target as HTMLElement)?.closest?.('input,textarea,select')) onClose(); };
 
@@ -81,28 +86,49 @@
   let showAll = $state(false);
 
   /* ---------- 09/12 Kiểm tra bản mới (capnhat.rs: GitHub Releases của kho trong ui.json update_repo) ---------- */
-  type Upd = { st: 'idle' | 'norepo' | 'checking' | 'latest' | 'newer' | 'err'; at?: string; ver?: string; notes?: string; e?: string };
+  /* Trạng thái như Mạc Họa Kỳ Studio: kiểm tra → có bản mới → tải (% + Huỷ) → sẵn sàng cài */
+  type Upd = { st: 'idle' | 'checking' | 'latest' | 'newer' | 'skipped' | 'loading' | 'ready' | 'queued' | 'err'; at?: string; pct?: number };
+  const NEW = '1.2.0';
   let upd = $state<Upd>({ st: 'idle' });
   let updAuto = $state(localStorage.getItem('synk.updAuto') !== '0');
-  let updSim = $state<'norepo' | 'latest' | 'newer' | 'err'>('norepo');   // chỉ bản web: chọn kết quả giả lập
+  let updSim = $state<'latest' | 'newer' | 'err'>('newer');   // chỉ bản web: chọn kết quả giả lập
+  let updT = 0;
+  onMount(() => () => clearInterval(updT));
   function checkUpd() {
-    if (upd.st === 'checking') return;
-    if (updSim === 'norepo') { upd = { st: 'norepo' }; return; }
-    upd = { st: 'checking' };
-    setTimeout(() => {
-      const at = new Date().toTimeString().slice(0, 5);
-      upd = updSim === 'latest' ? { st: 'latest', at } : updSim === 'newer' ? { st: 'newer', at, ver: '1.0.0-alpha.2', notes: 'Tab Thiết bị · Cài đặt Hiện phím · bento kéo khe' }
-        : { st: 'err', e: 'không kết nối được GitHub (curl: (6) Could not resolve host)' };
-    }, 900);
+    clearInterval(updT); upd = { st: 'checking' };
+    setTimeout(() => { upd = { st: updSim, at: new Date().toTimeString().slice(0, 5) }; }, 900);
+  }
+  function loadUpd() {
+    upd = { st: 'loading', pct: 0 };
+    updT = setInterval(() => { const n = Math.min(100, (upd.pct ?? 0) + 4); upd = { st: 'loading', pct: n }; if (n === 100) { clearInterval(updT); upd = { st: 'ready' }; } }, 120) as unknown as number;
   }
   const updHead = $derived(({
-    idle: ['Chưa kiểm tra', 'Bấm Kiểm tra để hỏi GitHub Releases.'],
-    norepo: ['Chưa có nơi phát hành', 'Khi S.ynk lên GitHub: thêm "update_repo": "chủ/tên-kho" vào ui.json rồi bấm Kiểm tra.'],
-    checking: ['Đang kiểm tra…', 'Hỏi GitHub Releases'],
-    latest: [`Đang là bản mới nhất · kiểm lúc ${upd.at}`, ''],
-    newer: [`Có bản mới ${upd.ver} · kiểm lúc ${upd.at}`, upd.notes ?? ''],
-    err: ['Không kiểm tra được', upd.e ?? ''],
+    idle: ['Chưa kiểm tra', 'Bấm Kiểm tra để hỏi GitHub.'],
+    checking: ['Đang kiểm tra…', 'Hỏi GitHub'],
+    latest: ['Đang là bản mới nhất', `Kiểm tra lúc ${upd.at}`],
+    newer: [`Có bản ${NEW}`, 'Tải về rồi cài đè, giữ nguyên cài đặt của bạn.'],
+    skipped: [`Đã bỏ qua bản ${NEW}`, 'S.ynk sẽ báo khi có bản sau.'],
+    loading: [`Đang tải bản ${NEW}`, `${upd.pct ?? 0}%`],
+    ready: [`Bản ${NEW} đã tải xong`, 'Cài ngay, hoặc để S.ynk cài khi bạn thoát app.'],
+    queued: [`Sẽ cài bản ${NEW} khi thoát app`, 'Bạn cứ làm tiếp.'],
+    err: ['Không kiểm tra được', 'Không kết nối được GitHub. Kiểm tra mạng rồi thử lại.'],
   } as Record<string, string[]>)[upd.st]);
+  const cur = currentTheme(), themes = Object.keys(THEMES) as ThemeId[];
+  const NAV: [string, string, string][] = [
+    ['ui', 'Giao diện', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 7l6-1M12 12h9M12 17l6 1'],
+    ['gen', 'Chung', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5'],
+    ['font', 'Font theo ổ', 'M5 19l6-14h2l6 14M7.500 13.500h9'],
+    ['backup', 'Sao lưu', 'M4 7c0-2 16-2 16 0v10c0 2-16 2-16 0zM4 7c0 2 16 2 16 0M4 12c0 2 16 2 16 0'],
+    ['eco', 'Hệ sinh thái', 'M3.500 5.500a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2zM13.500 5.500a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2zM3.500 15.500a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2zM17 13.500v7M13.500 17h7'],
+    ['explore', 'Khám phá', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.800 8.200l-2.100 5.500-5.500 2.100 2.100-5.500z'],
+    ['keys', 'Phím tắt', 'M4.500 6h15a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM6 10h1M10 10h1M14 10h1M7 14h10'],
+    ['about', 'Thông tin', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8h.01'],
+    ['give', 'Ủng hộ', 'M12 20.300l-7.700-7.500a5 5 0 0 1 7.100-7.100l.6.6.6-.6a5 5 0 0 1 7.100 7.100z'],
+  ];
+  let tried = $state(''), triedT = 0;
+  const trySl = (k: string) => { tried = k; clearTimeout(triedT); triedT = setTimeout(() => (tried = ''), 1800) as unknown as number; };
+  let body = $state<HTMLElement>();
+  $effect(() => { tab; body?.scrollTo({ top: 0 }); });
 
   /* ---------- 09/12 Hiện phím / chuột (inputviz.rs Config) ---------- */
   const hp = $derived(KV.cfg);
@@ -141,8 +167,13 @@
 </script>
 
 <svelte:window onkeydown={onEsc} />
-<div class="pane cp2 set2">
-  <div class="set-top"><b>Cài đặt</b><button class="set-x" onclick={onClose} title="Đóng Cài đặt (Esc)" aria-label="Đóng Cài đặt"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+<div class="pane cp2 setw">
+  <nav class="snav" aria-label="Cài đặt"><h2>Cài đặt</h2>
+    {#each NAV as [k, n, d]}<button class:on={tab === k} aria-current={tab === k ? 'page' : undefined} onclick={() => (tab = k)}><svg viewBox="0 0 24 24"><path {d} /></svg>{n}</button>{/each}
+  </nav>
+  <div class="sbody set2" bind:this={body}>
+  <div class="set-top"><b>{NAV.find(x => x[0] === tab)?.[1] ?? ''}</b><button class="set-x" onclick={onClose} title="Đóng Cài đặt (Esc)" aria-label="Đóng Cài đặt"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+  {#if tab === 'gen'}
   <section class="card cp-set">
     <h3><Lin k="gear" />Chung</h3>
     <div class="rows">
@@ -164,7 +195,6 @@
       </div>
     </div>
   </section>
-
   <section class="card cp-set" id="set-keys">
     <h3><Lin k="keyboard" />Hiện phím / chuột <em class="tag">mới</em></h3>
     <div class="rows">
@@ -175,12 +205,6 @@
       </div>
     </div>
   </section>
-
-  <section class="card cp-set">
-    <h3><Lin k="dots" />Màn chấm sáng</h3>
-    <div class="rows"><div class="r wv-r"><WaveSpeed inline /></div></div>
-  </section>
-
   <section class="card cp-set">
     <h3><Lin k="image" />Ảnh &amp; video</h3>
     <div class="rows">
@@ -200,7 +224,7 @@
       </div>
     </div>
   </section>
-
+  {:else if tab === 'font'}
   <section class="card cp-set fonts" id="set-fonts">
     <h3><Lin k="font" />Font đi theo ổ</h3>
     <div class="rows">
@@ -250,7 +274,7 @@
       <div class="note-box ftip">Mở Illustrator / Photoshop / Premiere <b>sau</b> khi cắm ổ — Adobe chỉ đọc danh sách font lúc khởi động. App đang mở thì tắt đi mở lại để thấy font mới.</div>
     </div>
   </section>
-
+  {:else if tab === 'backup'}
   <section class="card cp-set backup" id="set-backup">
     <h3><Lin k="backup" />Sao lưu nhanh</h3>
     <div class="rows">
@@ -284,7 +308,11 @@
       </div>
     </div>
   </section>
-
+  {:else if tab === 'eco'}
+  <section class="card cp-set"><EcoList /></section>
+  {:else if tab === 'explore' || tab === 'keys' || tab === 'give'}
+  <About page={tab} {say} go={p => (tab = p)} />
+  {:else if tab === 'about'}
   <section class="card cp-set about">
     <div class="ab-head">
       <Logo />
@@ -293,15 +321,16 @@
     </div>
     <div class="rows">
       <div class="r">
-        <i class="udot" class:ok={upd.st === 'latest'} class:warn={upd.st === 'newer'} class:bad={upd.st === 'err'}></i>
-        <div><b>{updHead[0]}</b>{#if updHead[1]}<span>{updHead[1]}</span>{/if}</div>
+        <i class="udot" class:ok={upd.st === 'latest' || upd.st === 'ready'} class:warn={upd.st === 'newer'} class:bad={upd.st === 'err'}></i>
+        <div><b>{updHead[0]}</b><span>{updHead[1]}</span>{#if upd.st === 'loading'}<div class="ubar"><i style="width:{upd.pct}%"></i></div>{/if}</div>
         <div class="acts">
           <select class="usim" bind:value={updSim} title="Chỉ có ở bản web: chọn kết quả giả lập">
-            <option value="norepo">giả lập: chưa đặt kho</option><option value="latest">giả lập: mới nhất</option>
-            <option value="newer">giả lập: có bản mới</option><option value="err">giả lập: lỗi mạng</option>
+            <option value="newer">thử: có bản mới</option><option value="latest">thử: mới nhất</option><option value="err">thử: lỗi mạng</option>
           </select>
-          {#if upd.st === 'newer'}<button class="btn pri sm" onclick={() => say('App sẽ mở trang GitHub Releases của bản mới')}>Mở trang tải</button>{/if}
-          <button class="btn sm" onclick={checkUpd} disabled={upd.st === 'checking'}>Kiểm tra</button>
+          {#if upd.st === 'newer'}<button class="btn sm" onclick={() => (upd = { st: 'skipped' })}>Bỏ qua</button><button class="btn sm grn" onclick={loadUpd}>Cập nhật</button>
+          {:else if upd.st === 'loading'}<button class="btn sm" onclick={() => { clearInterval(updT); upd = { st: 'newer' }; }}>Huỷ</button>
+          {:else if upd.st === 'ready'}<button class="btn sm" onclick={() => (upd = { st: 'queued' })}>Khi thoát app</button><button class="btn sm grn" onclick={() => say('Bản thử: app sẽ đóng, cài bản mới rồi mở lại')}>Cài ngay</button>
+          {:else}<button class="btn sm" onclick={checkUpd} disabled={upd.st === 'checking'}>Kiểm tra</button>{/if}
         </div>
       </div>
       <div class="r">
@@ -318,7 +347,6 @@
       </div>
     </div>
   </section>
-
   <section class="card cp-set news">
     <h3><Lin k="sparkle" />Có gì mới {#if !inLog}<em class="tag warn" title="CHANGELOG.md chưa có mục cho bản đang chạy">thiếu mục {ver}</em>{/if}</h3>
     {#each showAll ? rels : rels.slice(0, 2) as r (r.v)}
@@ -333,6 +361,25 @@
     {/each}
     {#if rels.length > 2}<button class="lnk more" onclick={() => (showAll = !showAll)}>{showAll ? 'Thu gọn' : `Xem cả ${rels.length} phiên bản`}</button>{/if}
   </section>
+  <About page="team" {say} go={p => (tab = p)} />
+  {:else}
+  <section class="card cp-set">
+    <h3>Màu giao diện</h3>
+    <div class="ths">{#each themes as id}<button class:on={id === cur} title={THEMES[id].hint} onclick={() => { if (id !== cur) { localStorage.setItem('synk.openPane', 'set'); setTheme(id); } }}><span class="th" style="background:{THEMES[id].css?.['--bg']}"><i style="background:{THEMES[id].css?.['--s2']}"></i>{#each THEMES[id].sw.slice(1) as c}<u style="background:{c}"></u>{/each}</span>{THEMES[id].name}</button>{/each}</div>
+  </section>
+  <section class="card cp-set">
+    <h3>Nút trượt tháo ổ</h3>
+    <p class="sub">Kéo thử ngay tại đây. Bấm tên để dùng cho Trang chủ và khay.</p>
+    <div class="sls">{#each SLIDERS as x (x.id)}<div class="sl" class:on={SL.kind === x.id}>
+      <Slider kind={x.id} label={tried === x.id ? 'Đã ngắt · rút cáp' : 'Trượt để tháo'} done={tried === x.id} onfull={() => trySl(x.id)} />
+      <button onclick={() => { setSlider(x.id); say(`Đang dùng nút ${x.name}`); }} aria-pressed={SL.kind === x.id}><i></i><b>{x.name}</b><span>{x.hint}</span></button></div>{/each}</div>
+  </section>
+  <section class="card cp-set">
+    <h3><Lin k="dots" />Màn chấm sáng</h3>
+    <div class="rows"><div class="r wv-r"><WaveSpeed inline /></div></div>
+  </section>
+  {/if}
+  </div>
   {#if toast}<div class="pill ok toast"><i></i>{toast}</div>{/if}
 </div>
 
@@ -345,4 +392,15 @@
   .udot{width:8px;height:8px;border-radius:4px;flex:none;background:var(--t3)}
   .udot.ok{background:var(--ok)} .udot.warn{background:var(--warn)} .udot.bad{background:var(--bad)}
   .usim{background:var(--s1);color:var(--t3);border:1px dashed var(--line2);border-radius:8px;font-size:10.5px;padding:3px 6px}
+  .setw{display:grid;grid-template-columns:178px minmax(0,1fr);gap:10px;overflow:hidden;width:100%;max-width:940px;margin:0 auto;min-height:0;height:100%;box-sizing:border-box}
+  .snav{display:flex;flex-direction:column;gap:2px;padding:4px} .snav h2{margin:8px 12px 10px;font-size:15px;font-weight:600;color:var(--t1)}
+  .snav button{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:38px;padding:0 12px;border-radius:12px;font-size:13px;color:var(--t2)} .snav button:hover{color:var(--t1);background:var(--s1)} .snav button.on{background:var(--s2);color:var(--t1);font-weight:600} .snav button:focus-visible{outline:2px solid #32c879}
+  .snav svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .sbody{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:10px;max-width:none!important;scrollbar-width:thin} .sbody > :global(*){flex-shrink:0}
+  .sub{margin:2px 0 10px;font-size:11px;color:var(--t3)}
+  .ths{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:10px} .ths button{all:unset;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:8px;font-size:10px;color:var(--t2);text-align:center} .ths .th{position:relative;display:flex;align-items:flex-end;gap:4px;width:76px;height:50px;padding:8px;border-radius:12px;box-sizing:border-box;border:1px solid var(--line2)} .ths .th i{position:absolute;left:8px;right:8px;top:8px;height:16px;border-radius:5px} .ths .th u{position:relative;width:9px;height:9px;border-radius:50%} .ths .on{color:var(--t1);font-weight:600} .ths .on .th{box-shadow:0 0 0 2px var(--s2),0 0 0 4px #32c879}
+  .sls{display:grid;grid-template-columns:1fr 1fr;gap:14px} .sl{padding:10px;border-radius:18px;background:var(--s1);border:1px solid var(--line)} .sl.on{border-color:#32c879}
+  .sl > button{all:unset;cursor:pointer;display:grid;grid-template-columns:16px auto 1fr;align-items:center;gap:8px;width:100%;margin-top:10px;font-size:11px;color:var(--t3)} .sl > button b{color:var(--t1);font-weight:600} .sl > button i{width:14px;height:14px;box-sizing:border-box;border-radius:50%;border:1.5px solid var(--t3)} .sl.on > button i{border:4px solid #32c879} .sl > button:focus-visible{outline:2px solid #32c879;outline-offset:3px;border-radius:8px}
+  .ubar{height:4px;border-radius:2px;background:var(--s3);margin-top:8px;overflow:hidden} .ubar i{display:block;height:100%;background:#32c879}
+  .btn.grn{background:#32c879;border-color:#32c879;color:#06140c} .btn.grn:hover{background:#44d98a}
 </style>

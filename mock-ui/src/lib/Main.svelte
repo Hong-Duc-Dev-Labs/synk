@@ -7,7 +7,7 @@
   import TChip from './TChip.svelte';
   import WaveSpeed from './WaveSpeed.svelte';
   import CatIco from './CatIco.svelte';
-  import ThemeMenu from './ThemeMenu.svelte';
+  import EcoMenu from './EcoMenu.svelte';
   import Clean from './Clean.svelte';
   import Capture from './Capture.svelte';
   import { CAT, CAT2 } from './lcd';
@@ -30,6 +30,7 @@
   import { D as DV, DEVICES, ensureRead as devRead, refresh as devRefresh, devStatus, openDev, type DevId } from './thietbi.svelte';
   import { IMG, CARD } from './devimg';
   import Pin from './Pin.svelte';
+  import SsdStat from './SsdStat.svelte';
   import DevQuick from './DevQuick.svelte';
   import HomeAudio from './HomeAudio.svelte';   // 1.0.18
   import Mixer from './Mixer.svelte';
@@ -48,7 +49,9 @@
   $effect(() => { S.drive?.letter; syncFontsDrive(); });   // 0.9 font đi theo ổ: cắm ổ → nạp, rút → dọn
   $effect(() => { S.drive?.letter; syncMediaDrive(); });   // 0.9 kiểm tra media Premiere: cắm ổ → quét ngầm
   const goFonts = () => go('fm');
-  const goBackup = () => { go('set'); setTimeout(() => document.getElementById('set-backup')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); };
+  let setTab = $state('ui');
+  const goSet = (t: string) => { setTab = t; go('set'); };
+  const goBackup = () => goSet('backup');
   /** khay nhờ mở tab (vd. nút Tăng tốc → Dọn dẹp): đọc synk.openPane trong localStorage chung */
   const takePane = () => {
     const p = localStorage.getItem('synk.openPane');
@@ -173,14 +176,18 @@
       <button class:on={pane === 'pr'} onclick={() => go('pr')} title="Chuyển project Premiere Pr 2022 ⇄ Pr 2026"><svg viewBox="0 0 24 24"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5M9 16.5l2-2-2-2M13 16.5h2.5"/></svg><span>Premiere</span></button>
     </div>
     <span class="sp" data-tauri-drag-region></span>
-    <!-- nút tải lại (mẫu UI test.svg) — quét lại thiết bị + app giữ ổ + thông tin ổ -->
+    <!-- cùng thứ tự với thanh đầu của Mạc Họa Kỳ Studio: hệ sinh thái · ủng hộ · tải lại · cập nhật · bố cục · cài đặt -->
+    <div class="tbr">
+    <EcoMenu />
+    <button class="wbtn" onclick={() => goSet('give')} title="Ủng hộ nhóm làm app" aria-label="Ủng hộ"><svg viewBox="0 0 24 24"><path d="M12 20.300l-7.700-7.500a5 5 0 0 1 7.100-7.100l.6.6.6-.6a5 5 0 0 1 7.100 7.100z"/></svg></button>
     <button class="wbtn" class:turning={reloading} onclick={reloadAll} title="Tải lại — quét lại thiết bị, app đang giữ ổ và thông tin ổ" aria-label="Tải lại"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
-    <button class="wbtn gear" class:on={pane === 'set'} onclick={() => go(pane === 'set' ? 'drive' : 'set')} title="Cài đặt · phiên bản · có gì mới" aria-label="Cài đặt"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <button class="wbtn" onclick={() => goSet('about')} title="Phiên bản và cập nhật" aria-label="Cập nhật"><svg viewBox="0 0 24 24"><path d="M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5"/></svg></button>
     {#if pane === 'drive'}<BentoMenu />{/if}
-    <ThemeMenu />
+    <button class="wbtn gear" class:on={pane === 'set'} onclick={() => (pane === 'set' ? go('drive') : goSet('ui'))} title="Cài đặt · phiên bản · có gì mới" aria-label="Cài đặt"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <button class="wbtn" onclick={() => win('min')} title="Thu nhỏ" aria-label="Thu nhỏ"><svg class="wi" viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
     <button class="wbtn" onclick={() => win('max')} title="Phóng to / thu lại" aria-label="Phóng to"><svg class="wi" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2"/></svg></button>
     <button class="wbtn x" onclick={() => win('close')} title="Ẩn xuống khay (S.ynk vẫn chạy)" aria-label="Đóng"><svg class="wi" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
   </div>
 
   {#if pane === 'drive'}
@@ -196,7 +203,7 @@
   {:else if pane === 'fm'}
   <FontManager onClose={() => go('drive')} />
   {:else if pane === 'set'}
-  <Settings onClose={() => go('drive')} onHienPhim={() => go('keys')} onFonts={() => go('fm')} onKeys={() => { go('cap'); setTimeout(() => document.querySelector('.cp-set')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); }} />
+  <Settings bind:tab={setTab} onClose={() => go('drive')} onHienPhim={() => go('keys')} onFonts={() => go('fm')} onKeys={() => { go('cap'); setTimeout(() => document.querySelector('.cp-set')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); }} />
   {:else}
   <Capture />
   {/if}
@@ -233,17 +240,19 @@
       <!-- 09/12: thẻ Thiết bị TO (người dùng: thay chỗ "Đang giữ ổ"; danh sách giữ ổ gọn sang cột phải) -->
       <div class="card hdev2">
         {#if devs.length}
-          <div class="dgrid">
+          <div class="dgrid" class:many={devs.length > 3} class:n5={devs.length === 5}>
             {#each devs as x (x.id)}
               {@const st = devStatus(x.id)}
-              <div class="dcard">
+              <!-- bấm chỗ nào trên thẻ cũng mở trang thiết bị (trừ các nút nhanh); bàn phím đã có nút ảnh / tên -->
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <div class="dcard" onclick={e => { if (!(e.target as HTMLElement).closest('button, .dq')) toDev(x.id); }}>
                 <button class="pic" onclick={() => toDev(x.id)} title="{x.brand} {x.name} — mở trong tab Thiết bị"><img src={CARD[x.id]} alt="" draggable="false" /></button>
                 <!-- 1.0.21: chữ + trạng thái + nút nhanh sang BÊN PHẢI ảnh (thẻ ngang, gọn) -->
                 <div class="dinfo">
                   <button class="dn" onclick={() => toDev(x.id)}><b>{x.name}</b><span>{x.brand}</span></button>
                   <div class="dst" class:low={st.low}>
                     {#if st.pct != null}<Pin pct={st.pct} charging={st.charging} size={18} />{/if}
-                    {#if st.led}<i class="ld" style="--c:{st.led}"></i>{/if}<span>{st.t}</span>
+                    {#if st.led}<i class="ld" style="--c:{st.led}"></i>{/if}{#if st.ssd}<SsdStat {...st.ssd} />{:else}<span>{st.t}</span>{/if}
                   </div>
                   <DevQuick id={x.id} big />
                 </div>

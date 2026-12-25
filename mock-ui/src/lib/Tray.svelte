@@ -10,6 +10,8 @@
   import Logo from './Logo.svelte';
   import Wordmark from './Wordmark.svelte';
   import Slider from './Slider.svelte';
+  import TrayHold from './TrayHold.svelte';
+  import Dialog from './Dialog.svelte';
   import TrayDevs from './TrayDevs.svelte';   // 09/12 thiết bị + pin + nút nhanh
   import { E, active, tryEject, reconnect, nudgeReconnect } from './eject.svelte';
 
@@ -31,7 +33,7 @@
     : E.phase === 'ejecting' ? (E.steps.find(s => s.st === 'run')?.t ?? 'Đang tháo…')
     : !d ? 'Cắm ổ USB để theo dõi'
     : E.err ? E.err
-    : active().length ? `${active().length} app đang giữ ổ — bấm tên S.ynk để mở và đóng app`
+    : active().length ? `${active().length} app đang giữ ổ, trượt để dọn rồi tháo`
     : `ghi ${S.speed.toFixed(0)} · đọc ${S.read.toFixed(0)} MB/s · đệm ${S.dirty.toFixed(0)} MB`);
 
   async function grip(e: PointerEvent) {
@@ -93,6 +95,7 @@
     {/each}
   </div>
   <TrayDevs open={openMain} />
+  <TrayHold />
   {#if d || E.phase !== 'live'}
     <Slider label={E.ejText} blocked={active().length > 0 && E.phase === 'live'} done={E.phase === 'done'} busy={E.phase === 'ejecting' || E.phase === 'reconnecting'}
       flash={E.blockedFlash} onfull={tryEject} onlocked={() => E.phase === 'done' && nudgeReconnect()} />
@@ -101,3 +104,4 @@
     <Slider off label="Chưa cắm ổ USB" onfull={() => { msg = 'Cắm ổ USB để tháo'; setTimeout(() => (msg = ''), 2500); }} />
   {/if}
 </div>
+<Dialog />

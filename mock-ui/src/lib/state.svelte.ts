@@ -119,7 +119,7 @@ function mockInfo(): Info {
   return { cpu_name: '13th Gen Intel(R) Core(TM) i9-13900KF (dữ liệu giả)', threads: 32, cores, cpu_mhz: 3000, ram_total: 32 * GB, gpu_name: 'NVIDIA GeForce RTX 4070', vram_total: 12 * GB, host: 'trinh-duyet', tick_ms: 500 };
 }
 /** bản phác tháo ổ (eject.svelte.ts) điều khiển dữ liệu giả: còn app ghi thì ổ còn ghi, đang tháo thì xả đệm, đã ngắt thì về 0 */
-export const mockCtl = { phase: 'live' as 'live' | 'ejecting' | 'done' | 'reconnecting', holdWrite: true, flushAt: 0 };
+export const mockCtl = { phase: 'live' as 'live' | 'ejecting' | 'done' | 'reconnecting', holdWrite: true, flushAt: 0, target: 'G', /** ổ USB đang rút (giả lập) */ out: [] as string[] };
 let mk = { cpu: 30, gpu: 20, ram: 0.6, w: 0, net: 80, th: new Array(32).fill(20) };
 function mockMetrics(): Metrics {
   const r = () => Math.random() - 0.5;
@@ -133,12 +133,13 @@ function mockMetrics(): Metrics {
   return {
     cpu: mk.cpu, threads: mk.th, ram_used: mk.ram * 32 * GB, ram_modified: 120 * MB, ram_standby: 9.4 * GB,
     gpu: { util: mk.gpu, mem_util: mk.gpu * 0.4, enc: 3, dec: 5, temp: Math.round(40 + mk.gpu * 0.38), vram_used: (3 + mk.gpu * 0.08) * GB, power_w: 18 + mk.gpu * 1.9, clock_mhz: Math.round(1920 + mk.gpu * 6.5), fan: 0 },
-    net_down: mk.net * 1e6, net_up: 6e6, net_name: 'Ethernet', target: 'G', write: mk.w * MB, read: rd * MB, busy: mk.w / 2, dirty: dirty * MB,
+    net_down: mk.net * 1e6, net_up: 6e6, net_name: 'Ethernet', target: mockCtl.out.includes(mockCtl.target) ? null : mockCtl.target, write: mk.w * MB, read: rd * MB, busy: mk.w / 2, dirty: dirty * MB,
     drives: [
       { letter: 'C', label: '', fs: 'NTFS', total: 930 * GB, free: 370 * GB, vendor: '', product: 'NVMe SSD', serial: '', bus: 'NVMe', usb: false, system: true },
       { letter: 'D', label: 'Data', fs: 'NTFS', total: 1863 * GB, free: 1000 * GB, vendor: '', product: 'HDD', serial: '', bus: 'SATA', usb: false, system: false },
-      { letter: 'G', label: 'T7 Shield', fs: 'exFAT', total: 3726 * GB, free: 580 * GB, vendor: 'Samsung', product: 'PSSD T7 Shield', serial: 'D209008W0SNGS6S', bus: 'USB', usb: true, system: false },
-    ],
+      { letter: 'G', label: 'T7 Shield', fs: 'exFAT', total: 3726 * GB, free: 580 * GB, vendor: 'Samsung', product: 'PSSD T7 Shield', serial: '', bus: 'USB', usb: true, system: false },
+      { letter: 'E', label: 'T7', fs: 'exFAT', total: 931 * GB, free: 512 * GB, vendor: 'Samsung', product: 'PSSD T7', serial: '', bus: 'USB', usb: true, system: false },
+    ].filter(d => !mockCtl.out.includes(d.letter)),
   };
 }
 
