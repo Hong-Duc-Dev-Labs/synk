@@ -347,13 +347,13 @@
           {#each E.steps as s}<div class="step {s.st}"><i></i>{s.t}</div>{/each}
         </div>
         <div class="blk-head">
-          <h3>Đang giữ ổ {dLetter ? dLetter + ':' : ''}</h3><span class="count">{nAct && E.phase === 'live' ? `${active().filter(b => !isTool(b)).length} ứng dụng${active().some(isTool) ? ` · ${active().filter(isTool).length} tiến trình nền` : ''}` : ''}</span>
+          <h3>Đang giữ ổ {dLetter ? dLetter + ':' : ''}</h3><span class="count" title="app cần đóng · tiến trình nền tự tắt khi trượt">{nAct && E.phase === 'live' ? `${active().filter(b => !isTool(b)).length} app${active().some(isTool) ? ` · ${active().filter(isTool).length} nền` : ''}` : ''}</span>
           <span class="sp"></span>
           {#if E.phase === 'live' && d}<button class="btn ghost" id="rescan" onclick={doRescan} title={E.sim ? 'Demo: mở lại các app để thử lại' : 'Quét lại app đang mở file trên ổ (tự quét mỗi 4 giây)'}>{E.scanning ? 'Đang quét…' : 'Quét lại'}</button>{/if}
           {#if nAct && E.phase === 'live'}<span class="blk-acts">
             <button class="btn ghost kill" onclick={closeAllForce} disabled={E.closingAll}
               title="Đóng lịch sự mọi app; app nào chưa thoát sau 8 giây sẽ bị buộc tắt (hỏi xác nhận 1 lần)">{E.closingAll ? 'Đang đóng…' : 'Đóng tất cả'}</button>
-            <button class="btn" onclick={closeAll} disabled={E.closingAll}>Lưu &amp; đóng tất cả</button>
+            <button class="btn" onclick={closeAll} disabled={E.closingAll} title="Lưu và đóng lịch sự mọi app đang giữ ổ, app tự hỏi lưu">Đóng hết</button>
           </span>{/if}
         </div>
         {#if E.selfOnDrive && E.phase === 'live'}
@@ -375,7 +375,7 @@
             {#each E.blockers.filter(b => !b.gone && !isTool(b)) as b (b.id)}
               <div class="app" class:resolved={b.resolved}>
                 <div class="ic" style="background:{b.bg};color:{b.fg}">{b.short}</div>
-                <div style="min-width:0"><div>{#if canFocus(b)}<button class="nm link" title="Mở cửa sổ {b.name} để tự lưu / đóng" onclick={async () => { const m = await focusApp(b.id); if (m) say(m); }}>{b.name}</button>{:else}<span class="nm">{b.name}</span>{/if}<span class="why" style="color:{b.write > 0.3 ? 'var(--warn)' : 'var(--t2)'}">· {b.why}</span></div>
+                <div style="min-width:0"><div>{#if canFocus(b)}<button class="nm link" title="Mở cửa sổ {b.name} để tự lưu / đóng" onclick={async () => { const m = await focusApp(b.id); if (m) say(m); }}>{b.name}</button>{:else}<span class="nm">{b.name}</span>{/if}<span class="why" style="color:{b.write > 0.3 ? 'var(--warn)' : 'var(--t2)'}"><i class="sep">· </i>{b.why}</span></div>
                   {#if b.path && !b.msg && !b.resolved}<button class="fl link" title="Mở trong Explorer: {b.files}" onclick={async () => { const m = await revealPath(b.id); if (m) say(m); }}>{b.files}</button>
                   {:else}<div class="fl" title={b.files}>{b.msg || b.files}</div>{/if}</div>
                 <div class="row">
@@ -396,7 +396,7 @@
               <details class="app tools" class:resolved={!live.length}>
                 <summary>
                   <div class="ic" style="background:#1d2230;color:#9aa7c7">{'>_'}</div>
-                  <div style="min-width:0"><div><span class="nm">Tiến trình chạy nền</span><span class="why">· {tools.length} · tự tắt khi trượt</span></div>
+                  <div style="min-width:0"><div><span class="nm">Tiến trình nền</span><span class="why">· {tools.length} · tự tắt khi trượt</span></div>
                     <div class="fl">{tools.map(b => b.name + (b.parent ? ` (của ${b.parent})` : '')).join(', ')}</div></div>
                   <div class="row">{#if live.length}<button class="btn ghost" onclick={e => { e.preventDefault(); killTools(); }} title="Tắt ngay các tiến trình này (server xem trước, build, terminal…)">Tắt ngay</button>{:else}<span class="pill ok"><i></i>Đã tắt</span>{/if}</div>
                 </summary>

@@ -11,7 +11,7 @@ export const THEMES: Record<ThemeId, Theme> = {
   a: {
     name: 'A · Lime Bento', hint: 'Than + xanh chanh, thẻ bo lớn, thẻ ổ tô nền chanh', sw: ['#1d1d1d', '#d4f76a', '#7fd6ff', '#ff9e6e'],
     css: { '--bg': '#0b0b0b', '--s1': '#141414', '--s2': '#1d1d1d', '--s3': '#272727', '--line': '#242424', '--line2': '#323232',
-      '--t1': '#f4f4ef', '--t2': '#a6a6a0', '--t3': '#6c6c67', '--ok': '#d4f76a', '--acc': '#b99bff', '--dot-off': '#232323', '--lcd-bg': '#101010' },
+      '--t1': '#f4f4ef', '--t2': '#a6a6a0', '--t3': '#868680', '--ok': '#d4f76a', '--acc': '#b99bff', '--dot-off': '#232323', '--lcd-bg': '#101010' },
     C: { ok: '#d4f76a', off: '#202020', acc: '#b99bff' },
     CAT: { cpu: '#d4f76a', gpu: '#b99bff', ram: '#ff9e6e', ssd: '#7fd6ff', net: '#ff8fc8' },
     CAT2: { cpu: '#eefbc4', gpu: '#e0d2ff', ram: '#ffd2bb', ssd: '#c4ecff', net: '#ffd0e7' },
@@ -20,7 +20,7 @@ export const THEMES: Record<ThemeId, Theme> = {
   b: {
     name: 'B · Lime + Violet', hint: 'Chanh + tím, ô đang chọn tô đặc, thanh gạch chéo', sw: ['#1e1e21', '#d7f36b', '#9b7bff', '#7fd1c7'],
     css: { '--bg': '#0d0d0f', '--s1': '#151517', '--s2': '#1e1e21', '--s3': '#29292d', '--line': '#26262a', '--line2': '#34343a',
-      '--t1': '#f3f3f6', '--t2': '#a3a3ad', '--t3': '#6a6a74', '--ok': '#d7f36b', '--acc': '#9b7bff', '--dot-off': '#222226', '--lcd-bg': '#111113' },
+      '--t1': '#f3f3f6', '--t2': '#a3a3ad', '--t3': '#868692', '--ok': '#d7f36b', '--acc': '#9b7bff', '--dot-off': '#222226', '--lcd-bg': '#111113' },
     C: { ok: '#d7f36b', off: '#1f1f23', acc: '#9b7bff' },
     CAT: { cpu: '#d7f36b', gpu: '#f0a3ff', ram: '#7fd1c7', ssd: '#9b7bff', net: '#8ab4ff' },
     CAT2: { cpu: '#eef9c8', gpu: '#f8d4ff', ram: '#c3ece6', ssd: '#cfc0ff', net: '#cbdcff' },
@@ -29,7 +29,7 @@ export const THEMES: Record<ThemeId, Theme> = {
   c: {
     name: 'C · Prism Mono', hint: 'Đen tuyền, màu chỉ nằm trên đường đồ thị', sw: ['#0c0c0c', '#f2f2f2', '#0ea5e9', '#eab308'],
     css: { '--bg': '#000000', '--s1': '#050505', '--s2': '#0c0c0c', '--s3': '#181818', '--line': '#1a1a1a', '--line2': '#2a2a2a',
-      '--t1': '#f2f2f2', '--t2': '#9a9a9a', '--t3': '#5c5c5c', '--ok': '#22c55e', '--acc': '#8b5cf6', '--dot-off': '#151515', '--lcd-bg': '#000000' },
+      '--t1': '#f2f2f2', '--t2': '#9a9a9a', '--t3': '#7a7a7a', '--ok': '#22c55e', '--acc': '#8b5cf6', '--dot-off': '#151515', '--lcd-bg': '#000000' },
     C: { ok: '#22c55e', off: '#141414', acc: '#8b5cf6' },
     CAT: { cpu: '#22c55e', gpu: '#8b5cf6', ram: '#eab308', ssd: '#0ea5e9', net: '#ec4899' },
     CAT2: { cpu: '#86efac', gpu: '#c4b5fd', ram: '#fde68a', ssd: '#7dd3fc', net: '#f9a8d4' },
@@ -39,8 +39,8 @@ export const THEMES: Record<ThemeId, Theme> = {
   d: {
     name: 'D · Sáng – tối', hint: 'Nền than, ô chỉ số thẻ kem chữ đen', sw: ['#1c1c1c', '#f2f2ec', '#c9f26b', '#a765f0'],
     css: { '--bg': '#0e0e0e', '--s1': '#151515', '--s2': '#1c1c1c', '--s3': '#262626', '--line': '#242424', '--line2': '#333333',
-      '--t1': '#f4f4ef', '--t2': '#a6a6a0', '--t3': '#6c6c67', '--ok': '#c9f26b', '--acc': '#a765f0', '--dot-off': '#222222', '--lcd-bg': '#101010',
-      '--card-l': '#f2f2ec', '--card-l2': '#e4e4dc', '--ink': '#141414', '--ink2': '#55554f', '--ink3': '#8a8a83' },
+      '--t1': '#f4f4ef', '--t2': '#a6a6a0', '--t3': '#85857f', '--ok': '#c9f26b', '--acc': '#a765f0', '--dot-off': '#222222', '--lcd-bg': '#101010',
+      '--card-l': '#f2f2ec', '--card-l2': '#e4e4dc', '--ink': '#141414', '--ink2': '#55554f', '--ink3': '#6b6b65' },
     C: { ok: '#c9f26b', off: '#1f1f1f', acc: '#a765f0' },
     CAT: { cpu: '#34b85a', gpu: '#a765f0', ram: '#5b6cff', ssd: '#1aa7e0', net: '#f0588e' },
     CAT2: { cpu: '#a5e3b6', gpu: '#d6b5fa', ram: '#b3bbff', ssd: '#8fd8f5', net: '#f8b0c9' },
@@ -49,7 +49,7 @@ export const THEMES: Record<ThemeId, Theme> = {
   e: {   // màu của Mạc Họa Kỳ Studio
     name: 'Studio · Tối', hint: 'Xám đen và xanh lá, giống Mạc Họa Kỳ Studio', sw: ['#1c1c1e', '#32c879', '#d984f7', '#64d5f0'],
     css: { '--bg': '#0d0d0e', '--s1': '#151517', '--s2': '#1c1c1e', '--s3': '#2b2b2e', '--line': '#29292c', '--line2': '#38383c',
-      '--t1': '#f5f5f6', '--t2': '#9b9ba1', '--t3': '#77777d', '--ok': '#32c879', '--acc': '#d984f7', '--dot-off': '#242427', '--lcd-bg': '#111113' },
+      '--t1': '#f5f5f6', '--t2': '#9b9ba1', '--t3': '#84848b', '--ok': '#32c879', '--acc': '#d984f7', '--dot-off': '#242427', '--lcd-bg': '#111113' },
     C: { ok: '#32c879', off: '#242427', acc: '#d984f7' },
     CAT: { cpu: '#32c879', gpu: '#d984f7', ram: '#64d5f0', ssd: '#eb947f', net: '#b8ee8a' },
     CAT2: { cpu: '#b5efcd', gpu: '#f0ccfc', ram: '#c3eefa', ssd: '#f8d3ca', net: '#e2f9d0' },
