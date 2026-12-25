@@ -63,12 +63,13 @@
   const GROUP: Record<string, string> = { Added: 'Thêm', Changed: 'Thay đổi', Fixed: 'Sửa lỗi', Removed: 'Bỏ', Security: 'Bảo mật', Deprecated: 'Sắp bỏ' };
   function parse(md: string): Rel[] {
     const out: Rel[] = [];
-    for (const line of md.split(/\r?\n/)) {
+    for (const line of md.replace(/^\uFEFF/, '').split(/\r?\n/)) {   // file có BOM ở đầu
       const v = line.match(/^## \[([^\]]+)\]\s*[—-]?\s*(.*)$/);
       if (v) { out.push({ v: v[1], date: v[2].trim(), groups: [] }); continue; }
       const r = out.at(-1); if (!r) continue;
       const h = line.match(/^### (.+)$/);
       if (h) { r.groups.push({ h: GROUP[h[1].trim()] ?? h[1].trim(), items: [] }); continue; }
+      if (/^- /.test(line) && !r.groups.length) r.groups.push({ h: '', items: [] });   // bản chỉ có gạch đầu dòng, không có ### mục
       const g = r.groups.at(-1);
       if (!g) continue;
       if (/^- /.test(line)) g.items.push(line.slice(2).trim());
@@ -324,7 +325,7 @@
       <div class="rel" class:cur={r.v === ver}>
         <div class="rh"><b>{r.v}</b>{#if r.v === ver}<em class="tag">đang dùng</em>{/if}<span>{fmtDate(r.date)}</span></div>
         {#each r.groups as g}
-          <div class="rg"><small>{g.h}</small>
+          <div class="rg">{#if g.h}<small>{g.h}</small>{/if}
             <ul>{#each g.items as it}<li>{@html fmt(it)}</li>{/each}</ul>
           </div>
         {/each}
