@@ -39,10 +39,10 @@ fn scale(c: Rgba, k: f32) -> Rgba {
     Rgba { r: c.r * k, g: c.g * k, b: c.b * k, a: 1. }
 }
 
-/// mức tiếng giả 0…1 (gain thật × dao động)
-pub fn level(tb: &Tb, gain: f32) -> f32 {
-    let t = tb.mau.ui.t0.elapsed().as_secs_f32();
-    (gain / 100. * (0.4 + 0.35 * (t * 2.7).sin().abs() + 0.3 * rnd(t, 1.))).clamp(0., 1.)
+/// mức tiếng thật 0…1 Windows đo ở mic Seiren (đã tính gain)
+pub fn level(tb: &Tb) -> f32 {
+    let Some(id) = seiren(tb).map(|e| e.id.clone()) else { return 0. };
+    synk_core::periph::audio::monitor().iter().find(|d| d.id == id).map_or(0., |d| if d.muted { 0. } else { d.peak.clamp(0., 1.) })
 }
 
 /// màu 14 đoạn đèn theo hiệu ứng (bản vẽ lại của vòng `tick` trong DevMic.svelte)
@@ -53,7 +53,7 @@ fn segs(tb: &Tb, muted: bool, gain: f32) -> [Rgba; N] {
     if !l.on || (l.off_muted && muted) {
         return off;
     }
-    let lvl = level(tb, gain);
+    let lvl = level(tb);
     if l.peak && lvl > 0. && 20. * lvl.log10() > l.peak_db as f32 {
         return [hex(l.peak_color); N];
     }
@@ -156,7 +156,7 @@ fn toggle_row(cx: &App, first: bool, ico: &str, name: &str, tip: &str, id: &'sta
 fn mic(cx: &App, tb: &Tb, muted: bool, gain: f32) -> Div {
     let p = &theme(cx).css;
     let m = &tb.mau.mic;
-    let lvl = level(tb, gain);
+    let lvl = level(tb);
     let db = if lvl > 0. { (20. * lvl.log10()).max(-60.) } else { -60. };
     let rate = ["44,1", "48", "96"][m.rate];
     let cap_id = seiren(tb).map(|e| e.id.clone()).unwrap_or_default();
@@ -367,8 +367,8 @@ fn alert(cx: &App, tb: &Tb, _gain: f32) -> Div {
             .child(demo_slider(cx, "sr-pdb", (-12., 0., 1.), l.peak_db as f32, Some(150.), format!("{} dB", l.peak_db), |m, v| m.mic.light.peak_db = v as i32)),
     );
     c = c.child(with_dot("layers", "Chỉ báo âm lượng", "Vặn núm / đổi gain: dải đèn hiện mức trong 1,5 giây", "sr-vol", l.vol_color, l.vol_ind, "", |m, v| m.mic.light.vol_ind = v, |m| m.mic.light.vol_color = cycle(m.mic.light.vol_color)));
-    c = c.child(kr(cx, false).child(kl(cx, "mic", "Tắt đèn khi mic tắt tiếng")).child(Toggle::new("sr-offm", l.off_muted).on_toggle(|v, _, cx| lupd(cx, |tb| tb.mau.mic.light.off_muted = v))));
-    c.child(kr(cx, false).child(kl(cx, "power", "Tắt đèn khi tắt màn hình")).child(Toggle::new("sr-offd", l.off_display).on_toggle(|v, _, cx| lupd(cx, |tb| tb.mau.mic.light.off_display = v))))
+    c = c.child(kr(cx, false).child(kl(cx, "mic", "Tắt đèn khi mic tắt tiếng")).child(Toggle::new("sr-offm", l.off_muted).on_toggle(|v, _, cx| upd(cx, |tb| tb.mau.mic.light.off_muted = v))));
+    c.child(kr(cx, false).child(kl(cx, "power", "Tắt đèn khi tắt màn hình")).child(Toggle::new("sr-offd", l.off_display).on_toggle(|v, _, cx| upd(cx, |tb| tb.mau.mic.light.off_display = v))))
 }
 
 fn knob(cx: &App, tb: &Tb) -> Div {

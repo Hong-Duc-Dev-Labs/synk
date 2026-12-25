@@ -94,11 +94,13 @@ pub fn mini_cell(th: &Theme, c: Rgba, on: bool) -> MiniSkin {
     };
     if th.id == 'd' {
         let ink = p.ink.unwrap_or(rgb(0x141414));
-        let ink3 = p.ink3.unwrap_or(rgb(0x8a8a83));
+        let ink3 = p.ink3.unwrap_or(rgb(0x6b6b65));
         s.bg = p.card_l.unwrap_or(rgb(0xf2f2ec));
         s.k = ink3;
         s.v = ink;
-        s.chip_ok = rgb(0x2c9e4b);
+        s.chip_ok = rgb(0x1f7a38);
+        s.chip_warn = rgb(0x8a5a00);
+        s.chip_bad = rgb(0xc62828);
         s.chip_na = ink3;
         if on {
             s.bg = rgb(0xffffff);

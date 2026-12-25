@@ -1,9 +1,9 @@
 //! Thanh tiêu đề cửa sổ chính (Main.svelte .titlebar) — logo, chữ S.ynk, phiên bản, 3 tab, nút cửa sổ.
 //! Số đo: main-1100-b.json › div.titlebar (cao 54, đệm 0 10 0 16, khe 10).
 
-use super::{label, mono_label};
+use super::{label, mono_label, tip as tip_of};
 use crate::icons::{icon, layered};
-use crate::theme::{alpha, skin, theme};
+use crate::theme::{skin, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -60,14 +60,6 @@ impl TitleBar {
     }
 }
 
-struct Tip(&'static str);
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &theme(cx).css;
-        div().px(px(8.)).py(px(4.)).rounded(px(8.)).bg(p.s3).border_1().border_color(p.line2).text_size(px(10.)).text_color(p.t1).child(self.0)
-    }
-}
-
 fn wbtn(id: &'static str, ico: &'static str, ico_size: f32, color: Rgba) -> Stateful<Div> {
     div()
         .id(id)
@@ -100,7 +92,7 @@ impl RenderOnce for TitleBar {
         let wb = move |id: &'static str, ico: &'static str, sz: f32, tip: &'static str| {
             let on = btn_on == Some(id);
             let f = on_btn.clone();
-            let color = if id == "eco" { rgb(0x32c879) } else if on { p.t1 } else { p.t3 };
+            let color = if on { p.t1 } else { p.t2 };
             let b = if id == "reload" && turning {
                 let spin = svg().path("synk/tb-reload.svg").size(px(sz)).text_color(p.t1);
                 div().id(id).w(px(26.)).h(px(27.)).flex_none().flex().items_center().justify_center().rounded(px(6.)).child(
@@ -111,13 +103,13 @@ impl RenderOnce for TitleBar {
             };
             b.when(id == "eco", |d| d.rounded(px(14.)).bg(p.s2))
                 .when(on, |d| d.bg(p.s3))
-                .tooltip(move |_, cx| cx.new(|_| Tip(tip)).into())
+                .tooltip(tip_of(tip))
                 .hover(move |s| if id == "close" { s.bg(rgb(0xc42b1c)) } else { s.bg(p.s3) })
                 .when_some(f, |d, f| d.on_click(move |_, w, cx| f(id, w, cx)))
         };
         let tabs = TABS.iter().enumerate().map(|(i, (ico, text))| {
             let on = i == self.active;
-            let (fg, ico_c) = if on { (on_fg, on_ico) } else { (p.t3, p.t3) };
+            let (fg, ico_c) = if on { (on_fg, on_ico) } else { (p.t2, p.t2) };
             div()
                 .id(("tab", i))
                 .flex()
@@ -127,6 +119,8 @@ impl RenderOnce for TitleBar {
                 .map(|d| if show_lbl { d.pl(px(10.)).pr(px(13.)) } else { d.px(px(9.)) })
                 .rounded(px(999.))
                 .when(on, |d| d.bg(on_bg))
+                .when(!on, |d| d.hover(|s| s.bg(p.s3)))
+                .when(!show_lbl, |d| d.tooltip(tip_of(*text)))
                 .child(icon(ico, 16., ico_c))
                 .when(show_lbl, |d| d.child(label(window, *text, 13., true, 13., fg).pt(px(1.))))
                 .when_some(on_tab.clone(), |d, f| d.cursor_pointer().on_click(move |_, w, cx| f(i, w, cx)))

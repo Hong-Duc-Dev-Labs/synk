@@ -56,16 +56,18 @@ fn used_pct(d: &Drive) -> u8 {
     (d.total.saturating_sub(d.free) as f64 / d.total as f64 * 100.).round() as u8
 }
 
-/// Nút đang đúng với ổ `l`: tháo, đang chạy, chờ ổ khác hay nối lại.
-fn button(m: &Model, l: char) -> DriveBtn {
+/// Nút đang đúng với ổ `l`: theo dõi, đang chạy, chờ ổ khác hay nối lại. Ổ đang theo dõi không có nút:
+/// tháo chỉ bằng nút trượt (một lần bấm nhầm không tháo được ổ).
+fn button(m: &Model, l: char) -> Option<DriveBtn> {
     let mine = m.ej.letter == Some(l);
-    match m.st.phase {
+    Some(match m.st.phase {
         Phase::Live if m.ej.cleaning && m.target == Some(l) => DriveBtn::Busy,
-        Phase::Live => DriveBtn::Eject,
+        Phase::Live if m.target == Some(l) => return None,
+        Phase::Live => DriveBtn::Pick,
         Phase::Done if mine => DriveBtn::Reconnect,
         _ if mine => DriveBtn::Busy,
         _ => DriveBtn::Wait,
-    }
+    })
 }
 
 fn temp(m: &Model, d: &Drive) -> Option<i32> {
@@ -101,7 +103,7 @@ pub fn cards(m: &Model) -> Vec<DevCard> {
         battery: None,
         led: None,
         low,
-        quick: DevQuick::Drive(l, button(m, l)),
+        quick: button(m, l).map_or(DevQuick::None, |b| DevQuick::Drive(l, b)),
         gauge: None,
     };
     let mut v: Vec<DevCard> = synk_core::drives::storage(&m.drives)
@@ -219,7 +221,7 @@ pub fn page(cx: &App, d: &Drive, window: &Window) -> Div {
                 .child(mono(format!("{used}%"), 20., p.t1))
                 .child(t(format!("còn trống {} · {l}: · {}", gb_text(d.free), if d.bus.is_empty() { "USB" } else { &d.bus }), 11., p.t3)),
         )
-        .child(button(m, l).view("drv-eject", l, 28., window, cx, Some(act)));
+        .children(button(m, l).map(|b| b.view("drv-eject", l, 28., window, cx, Some(act))));
     let bar = div()
         .relative()
         .h(px(10.))
@@ -259,7 +261,7 @@ pub fn page(cx: &App, d: &Drive, window: &Window) -> Div {
             .gap(px(10.))
             .child(now)
             .child(bar)
-            .when(held > 0, |e| e.child(t(format!("{held} app đang giữ ổ này. Bấm Tháo, S.ynk sẽ dọn rồi tháo."), 11., p.warn)))
+            .when(held > 0, |e| e.child(t(format!("{held} app đang giữ ổ này. Trượt nút tháo ở Trang chủ, S.ynk sẽ dọn rồi tháo."), 11., p.warn)))
             .child(stats)
             .child(follow),
     );
@@ -296,7 +298,7 @@ pub fn page(cx: &App, d: &Drive, window: &Window) -> Div {
             false,
             Some("backup"),
             "Sao lưu trước khi tháo",
-            "Chép file mới, file đã sửa sang nơi lưu. Chung cho mọi ổ",
+            "Chép file mới, file đã sửa sang nơi lưu, giữ lại một bản cũ. Chung cho mọi ổ",
             Toggle::new("drv-bk", bk.on).on_toggle(move |on, _, cx| {
                 backup::bk_set(on, bk.sources.clone(), bk.dest.clone());
                 redraw(cx);
@@ -428,7 +430,12 @@ pub fn page(cx: &App, d: &Drive, window: &Window) -> Div {
 /// Bấm nút của ổ ở Trang chủ, khay hay trang ổ.
 pub fn act(cx: &mut App, l: char, b: DriveBtn) {
     match b {
-        DriveBtn::Eject => crate::chinh::eject_letter(cx, l),
+        DriveBtn::Pick => {
+            if let Some(d) = model(cx).drives.iter().find(|d| d.letter == l) {
+                drive_stats::select(&drive_stats::drive_key(d));
+                redraw(cx);
+            }
+        }
         DriveBtn::Reconnect => eject::ej_reconnect(),
         DriveBtn::Busy | DriveBtn::Wait => {}
     }

@@ -587,9 +587,14 @@ fn eq_set_preamp(cx: &mut App, db: f32) {
 }
 
 /// Đổi âm lượng tương đối, đọc mức hiện tại ngay lúc chạy (cho bấm nhanh xếp hàng cộng dồn đúng).
+/// Mức mới sau một bước `delta`, bám bậc đúng bằng bước đó (bước 2 % không bị kéo về bội 5 %).
+fn snap(cur: f32, delta: f32) -> f32 {
+    let st = delta.abs().max(0.01);
+    ((cur + delta) / st).round() * st
+}
 fn step_volume(id: &str, delta: f32) -> Result<(), String> {
     let cur = audio::list().into_iter().find(|e| e.id == id).map(|e| e.volume).ok_or("không thấy thiết bị âm thanh")?;
-    let v = ((cur + delta) * 20.).round() / 20.; // bám bậc 5 %
+    let v = snap(cur, delta);
     audio::set_volume(id, v.clamp(0., 1.)).map_err(|e| e.to_string())
 }
 
@@ -1355,8 +1360,7 @@ fn dev_main(cx: &App, id: &'static str) -> Div {
         .pt(px(2.))
         .child(bold(t(name, 15., p.t1)))
         .child(t(sub, 11., p.t3))
-        .child(div().flex_1())
-        .when_some(demo, |d, _| d.child(ui::badge(cx, "Bản mẫu")));
+        .child(div().flex_1());
     let label = id == "mx" || id == "tp35";
     let mut body = div()
         .id("tb-scroll")

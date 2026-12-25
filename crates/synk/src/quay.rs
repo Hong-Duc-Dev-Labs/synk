@@ -10,6 +10,20 @@ use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCL
 
 use crate::sys;
 
+/// Lúc bấm "Bỏ video" lần đầu; bấm lại trong 3 giây mới bỏ thật.
+static ASK_DROP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+fn asking_drop() -> bool {
+    ASK_DROP.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+}
+fn drop_video() {
+    if asking_drop() {
+        *ASK_DROP.lock().unwrap() = None;
+        rec::cancel();
+    } else {
+        *ASK_DROP.lock().unwrap() = Some(std::time::Instant::now());
+    }
+}
+
 /// phím Win+Shift+R: đang quay thì dừng, chưa thì quay cả màn đang có con trỏ
 pub fn toggle(cx: &mut App) {
     if rec::is_on() {
@@ -41,6 +55,7 @@ pub fn begin(cx: &mut App, region: Option<[i32; 4]>, restore: Option<HWND>) {
     if rec::is_on() {
         return;
     }
+    *ASK_DROP.lock().unwrap() = None;
     rec::start(region, |_| {});
     sys::log(format!("quay: bat dau {region:?}"));
     // vùng đặt thanh + viền
@@ -54,7 +69,7 @@ pub fn begin(cx: &mut App, region: Option<[i32; 4]>, restore: Option<HWND>) {
     if region.is_some() {
         open_win(cx, Kind::Frame, (area[0] - 4, area[1] - 4, area[0] + area[2] + 4, area[1] + area[3] + 4), s);
     }
-    let (bw, bh, gap) = ((280. * s) as i32, (46. * s) as i32, (10. * s) as i32);
+    let (bw, bh, gap) = ((330. * s) as i32, (46. * s) as i32, (10. * s) as i32);
     let bx = (area[0] + area[2] / 2 - bw / 2).clamp(m.full.left + gap, (m.full.right - bw - gap).max(m.full.left));
     let mut by = area[1] - bh - gap;
     if by < m.full.top {
@@ -79,7 +94,13 @@ pub fn begin(cx: &mut App, region: Option<[i32; 4]>, restore: Option<HWND>) {
                 }
             }
             let st = rec::state();
-            crate::chup::say_pub(cx, if st.err.is_empty() { "Đã quay xong, video nằm trong thư viện".to_string() } else { format!("Quay lỗi: {}", st.err) });
+            if rec::dropped() {
+                crate::chup::say_pub(cx, "Đã bỏ video, còn lấy lại được trong Thùng rác");
+            } else if st.err.is_empty() {
+                crate::chup::say_pub(cx, "Đã quay xong, video nằm trong thư viện");
+            } else {
+                crate::chup::fail_pub(cx, format!("Không lưu được video: {}", st.err));
+            }
             crate::chup::reload(cx);
         });
     })
@@ -164,8 +185,14 @@ impl Render for Win {
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(0xffffff))
+                        .flex_none()
+                        .whitespace_nowrap()
                         .cursor_pointer()
-                        .on_click(move |_, _, _| f())
+                        .hover(|s| s.opacity(0.85))
+                        .on_click(move |_, w, _| {
+                            f();
+                            w.refresh();
+                        })
                         .child(text)
                 };
                 div()
@@ -180,8 +207,8 @@ impl Render for Win {
                     .border_color(rgb(0x3a3a3c))
                     .child(div().size(px(10.)).rounded(px(5.)).bg(rgb(0xff4d4d)))
                     .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(format!("{:02}:{:02}", secs / 60, secs % 60)))
-                    .child(btn("rb-cancel", "Huỷ", 0x3a3a3c, rec::cancel))
-                    .child(btn("rb-stop", "Dừng", 0xd92d20, rec::stop))
+                    .child(btn("rb-cancel", if asking_drop() { "Bấm lần nữa" } else { "Bỏ video" }, 0x3a3a3c, drop_video))
+                    .child(btn("rb-stop", "Dừng & lưu", 0xd92d20, rec::stop))
                     .into_any_element()
             }
         }

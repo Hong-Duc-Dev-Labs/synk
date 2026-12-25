@@ -91,7 +91,13 @@ pub fn stop() {
     STOP.store(true, Ordering::SeqCst);
 }
 
-/// Huỷ: dừng và xoá file vừa quay
+/// Lượt quay gần nhất kết thúc vì người dùng bỏ video.
+static DROPPED: AtomicBool = AtomicBool::new(false);
+pub fn dropped() -> bool {
+    DROPPED.load(Ordering::SeqCst)
+}
+
+/// Bỏ video: dừng và đưa file vừa quay vào Thùng rác
 pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
     STOP.store(true, Ordering::SeqCst);
@@ -114,20 +120,29 @@ pub fn start(region: Option<[i32; 4]>, on_end: impl FnOnce(Option<PathBuf>) + Se
             SINCE.store(now_ms(), Ordering::SeqCst);
             let r = unsafe { record(&file, opts, region) };
             SINCE.store(0, Ordering::SeqCst);
-            ON.store(false, Ordering::SeqCst);
             let cancelled = CANCEL.swap(false, Ordering::SeqCst);
             let keep = match r {
                 Ok(ms) if !cancelled && ms > 300 => true,
-                Ok(_) => false,
+                Ok(_) if cancelled => false,
+                Ok(_) => {
+                    *LAST_ERR.lock().unwrap() = "video quá ngắn".into();
+                    false
+                }
                 Err(e) => {
                     *LAST_ERR.lock().unwrap() = e;
                     false
                 }
             };
+            DROPPED.store(cancelled, Ordering::SeqCst);
             if !keep {
-                let _ = std::fs::remove_file(&file);
+                // người dùng bỏ → Thùng rác (lỡ tay còn lấy lại được); quay lỗi / quá ngắn → xoá
+                if !cancelled || crate::cleanup::cl_recycle(file.display().to_string()).is_err() {
+                    let _ = std::fs::remove_file(&file);
+                }
                 let _ = std::fs::remove_file(thumb_of(&file));
             }
+            // tắt cờ sau cùng: giao diện thấy hết quay là đọc được ngay kết quả đúng (lưu / bỏ / lỗi)
+            ON.store(false, Ordering::SeqCst);
             on_end(keep.then_some(file));
         })
         .ok();

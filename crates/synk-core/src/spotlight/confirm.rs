@@ -3,6 +3,8 @@
 
 pub const ACTION_CONFIRM_MS: u64 = 4_500;
 pub const UNINSTALL_CONFIRM_MS: u64 = 5_000;
+/// Lần kích hoạt thứ hai đến sớm hơn ngần này = nhấp đúp theo thói quen, không phải xác nhận.
+pub const MIN_GAP_MS: u64 = 700;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmState {
@@ -11,11 +13,13 @@ pub struct ConfirmState {
     pub prompt: String,
     /// mốc hết hạn (ms, theo đồng hồ truyền vào)
     pub deadline_ms: u64,
+    /// lúc bắt đầu hỏi
+    pub asked_ms: u64,
 }
 
 impl ConfirmState {
     pub fn start(key: &str, prompt: &str, now_ms: u64, timeout_ms: u64) -> Self {
-        Self { key: key.to_string(), prompt: prompt.to_string(), deadline_ms: now_ms.saturating_add(timeout_ms) }
+        Self { key: key.to_string(), prompt: prompt.to_string(), deadline_ms: now_ms.saturating_add(timeout_ms), asked_ms: now_ms }
     }
 
     pub fn alive(&self, now_ms: u64) -> bool {
@@ -33,7 +37,7 @@ pub fn needs_action_confirm(id: &str) -> bool {
 }
 
 pub fn action_confirm_prompt(title: &str) -> String {
-    format!("Nhấn Enter lần nữa để {}… (Esc huỷ)", title.to_lowercase())
+    format!("Nhấn Enter hoặc bấm lần nữa để {}… (Esc huỷ)", title.to_lowercase())
 }
 
 pub fn uninstall_confirm_prompt(app_name: &str) -> String {
@@ -50,6 +54,7 @@ pub enum ConfirmDecision {
 
 pub fn decide_confirm(existing: Option<&ConfirmState>, key: &str, prompt: &str, now_ms: u64, timeout_ms: u64) -> ConfirmDecision {
     match existing {
+        Some(c) if c.for_key(key) && c.alive(now_ms) && now_ms.saturating_sub(c.asked_ms) < MIN_GAP_MS => ConfirmDecision::Start(c.clone()),
         Some(c) if c.for_key(key) && c.alive(now_ms) => ConfirmDecision::Execute,
         _ => ConfirmDecision::Start(ConfirmState::start(key, prompt, now_ms, timeout_ms)),
     }
@@ -88,7 +93,7 @@ mod tests {
         assert!(!c.alive(9000));
         assert!(c.for_key("action:shutdown"));
         assert!(!c.for_key("action:restart"));
-        assert_eq!(c.prompt, "Nhấn Enter lần nữa để tắt máy… (Esc huỷ)");
+        assert_eq!(c.prompt, "Nhấn Enter hoặc bấm lần nữa để tắt máy… (Esc huỷ)");
         // tràn số an toàn
         let c = ConfirmState::start("k", "p", u64::MAX - 10, 500);
         assert!(!c.alive(u64::MAX));
@@ -111,6 +116,7 @@ mod tests {
         let ConfirmDecision::Start(c) = d1 else { panic!("lần đầu phải hỏi") };
         assert_eq!(c.key, "action:shutdown");
         assert_eq!(decide_confirm(Some(&c), "action:shutdown", "p", 2000, 4500), ConfirmDecision::Execute);
+        assert_eq!(decide_confirm(Some(&c), "action:shutdown", "p", 1200, 4500), ConfirmDecision::Start(c.clone()), "nhấp đúp không được tính là xác nhận");
         assert!(matches!(decide_confirm(Some(&c), "action:restart", "p", 2000, 4500), ConfirmDecision::Start(_)), "khác khoá phải hỏi lại");
         let late = 1000 + 4500;
         assert!(matches!(decide_confirm(Some(&c), "action:shutdown", "p", late, 4500), ConfirmDecision::Start(_)), "hết hạn phải hỏi lại");

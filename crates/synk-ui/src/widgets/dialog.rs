@@ -1,5 +1,5 @@
 //! Hộp thoại chung (Dialog.svelte + ui-standard.css .dlg…): tiêu đề, danh sách, chữ phụ, 1–3 nút.
-//! Phần hình; mở/đóng + Esc/Enter nối ở GĐ 3 (lớp phủ cửa sổ).
+//! Esc = Huỷ, Enter = nút chính: cửa sổ gọi [`begin`] mỗi lượt vẽ và [`key`] khi có phím.
 
 use super::controls::{Btn, BtnKind};
 use super::{label, ui_text};
@@ -18,13 +18,37 @@ pub struct Dialog {
     /// None = hộp 1 nút (say)
     cancel: Option<SharedString>,
     danger: bool,
+    enter: bool,
     w: f32,
-    on_pick: Option<std::rc::Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
+    on_pick: Option<Pick>,
+}
+
+type Pick = std::rc::Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+
+/// Hộp thoại đang hiện (đặt lúc vẽ) → cửa sổ chuyển Esc / Enter về đúng hộp.
+#[derive(Default)]
+struct Shown(Option<(Pick, bool)>);
+impl Global for Shown {}
+
+/// Gọi đầu mỗi lượt vẽ của cửa sổ: lượt này có hộp thoại nào thì hộp đó tự ghi lại.
+pub fn begin(cx: &mut App) {
+    cx.default_global::<Shown>().0 = None;
+}
+
+/// Phím bấm khi có hộp thoại: Esc = Huỷ, Enter = nút chính (trừ hộp nguy hiểm). true = đã có hộp giữ phím.
+pub fn key(k: &str, held: bool, window: &mut Window, cx: &mut App) -> bool {
+    let Some((pick, enter)) = cx.try_global::<Shown>().and_then(|s| s.0.clone()) else { return false };
+    match k {
+        "escape" => pick("cancel", window, cx),
+        "enter" if enter && !held => pick("ok", window, cx),
+        _ => {}
+    }
+    true
 }
 
 impl Dialog {
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), body: None, list: vec![], ok: "Đồng ý".into(), alt: None, cancel: Some("Huỷ".into()), danger: false, w: 400., on_pick: None }
+        Self { title: title.into(), body: None, list: vec![], ok: "Đồng ý".into(), alt: None, cancel: Some("Huỷ".into()), danger: false, enter: true, w: 400., on_pick: None }
     }
     pub fn body(mut self, b: impl Into<SharedString>) -> Self {
         self.body = Some(b.into());
@@ -50,6 +74,11 @@ impl Dialog {
         self.danger = d;
         self
     }
+    /// Có cho Enter = nút chính không (hộp nguy hiểm thì luôn không).
+    pub fn enter(mut self, v: bool) -> Self {
+        self.enter = v;
+        self
+    }
     /// Bấm nút: "ok" · "alt" · "cancel".
     pub fn on_pick(mut self, f: impl Fn(&'static str, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(std::rc::Rc::new(f));
@@ -65,10 +94,14 @@ impl Dialog {
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let th = theme(cx);
-        let p = &th.css;
         let s = skin::dialog(th);
         let inner = self.w - 34.;
         let pick = self.on_pick.clone();
+        if let Some(f) = pick.clone() {
+            cx.default_global::<Shown>().0 = Some((f, self.enter && !self.danger));
+        }
+        let th = theme(cx);
+        let p = &th.css;
         let cb = move |b: Btn, id: &'static str| match pick.clone() {
             Some(f) => b.on_click(move |_, w, cx| f(id, w, cx)),
             None => b,
@@ -144,5 +177,5 @@ impl RenderOnce for Dialog {
 
 /// Nền mờ sau hộp thoại (`.dlg-back` rgba(7,8,11,.6); CSS còn blur 6 px — GPUI chưa có làm mờ nền, bỏ qua).
 pub fn backdrop() -> Div {
-    div().size_full().p(px(16.)).flex().items_center().justify_center().bg(Rgba { r: 7. / 255., g: 8. / 255., b: 11. / 255., a: 0.6 })
+    div().occlude().size_full().p(px(16.)).flex().items_center().justify_center().bg(Rgba { r: 7. / 255., g: 8. / 255., b: 11. / 255., a: 0.6 })
 }

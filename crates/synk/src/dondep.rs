@@ -101,7 +101,7 @@ fn meta(id: &str) -> Meta {
         "wu" => (0x7c8cff, 0, "repeat", "Cache Windows Update"),
         "do" => (0x9aa7c7, 0, "cloud", "Delivery Optimization"),
         "logs" => (0xf5b544, 0, "log", "Báo lỗi + file dump + ảnh thu nhỏ"),
-        "recycle" => (0xff8fb8, 1, "trash", "Thùng rác"),
+        "recycle" => (0xff8fb8, 1, "trash", "Thùng rác ổ C:"),
         "browser" => (0x7ee2a0, 1, "ring", "Cache trình duyệt"),
         "large" => (0xffb38a, 2, "stack", "File lớn (> 1 GB)"),
         "dups" => (0xc6ccff, 2, "layers", "File trùng nội dung"),
@@ -330,21 +330,21 @@ fn clean(cx: &mut App) {
     }
     d.cleaning = true;
     redraw(cx);
-    let t = cx.background_spawn({
-        let ids = ids.clone();
-        async move { cleanup::cl_clean(ids) }
-    });
+    let t = cx.background_spawn(async move { cleanup::cl_clean(ids) });
     cx.spawn(async move |cx| {
         let r = t.await;
         let disk = cx.background_spawn(async { cleanup::cl_disk() }).await;
         cx.update(|cx| {
-            let m = format!("Đã dọn {} · {} file{}", gb(r.freed), r.files, if r.skipped > 0 { format!(" · bỏ qua {} file đang mở", r.skipped) } else { String::new() });
+            let mut m = format!("Đã dọn {} · {} file{}", gb(r.freed), r.files, if r.skipped > 0 { format!(" · bỏ qua {} file đang mở", r.skipped) } else { String::new() });
+            if !r.notes.is_empty() {
+                m.push_str(&format!(" · {}", r.notes.join(" · ")));
+            }
             let d = cx.global_mut::<Dd>();
-            d.done.extend(ids);
+            d.done.extend(r.done.iter().cloned());
             d.res = Some(r);
             d.disk = Some(disk);
             d.cleaning = false;
-            say(cx, m, 5000);
+            say(cx, m, 8000);
         });
     })
     .detach();
@@ -481,7 +481,7 @@ pub fn dialog(window: &Window, cx: &mut App) -> Option<Div> {
             let b: u64 = sel.iter().map(|c| c.bytes).sum();
             let mut body = String::new();
             if sel.iter().any(|c| c.id == "recycle") {
-                body.push_str("Thùng rác sẽ bị xoá hẳn, không lấy lại được.\n");
+                body.push_str("Thùng rác của ổ C: sẽ bị xoá hẳn, không lấy lại được. Thùng rác trên ổ khác giữ nguyên.\n");
             }
             if sel.iter().any(|c| c.admin) {
                 body.push_str("Có mục cần quyền admin — Windows sẽ hiện hộp UAC.\n");

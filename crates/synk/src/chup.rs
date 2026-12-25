@@ -70,9 +70,7 @@ pub fn ensure(cx: &mut App) {
                 let was = cx.global::<Cp>().was_rec;
                 cx.global_mut::<Cp>().was_rec = on;
                 if was && !on {
-                    let e = rec::state().err;
-                    say(cx, if e.is_empty() { "Đã lưu video vào thư mục lưu".to_string() } else { format!("Quay lỗi: {e}") });
-                    reload(cx);
+                    reload(cx); // câu báo do quay.rs nói (đã lưu / đã bỏ / lỗi)
                 } else if on {
                     redraw(cx);
                 }
@@ -182,6 +180,18 @@ pub fn say_pub(cx: &mut App, m: impl Into<String>) {
     say(cx, m)
 }
 
+/// Báo lỗi chụp / quay: cửa sổ chính đang ẩn thì hiện hộp Windows để người dùng chắc chắn biết là chưa lưu.
+pub fn fail_pub(cx: &mut App, m: impl Into<String>) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let m = m.into();
+    let seen = crate::chinh::main_hwnd(cx).is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() });
+    if !seen {
+        let t = m.clone();
+        std::thread::spawn(move || crate::sys::tell_user(&t));
+    }
+    say(cx, m)
+}
+
 /// Thông báo nổi (như `toast` của web): tự tắt sau 2,6 giây.
 fn say(cx: &mut App, m: impl Into<String>) {
     let cp = cx.global_mut::<Cp>();
@@ -225,12 +235,11 @@ pub fn shoot_full(cx: &mut App, delay_ms: u64) {
             if let Some(h) = hw {
                 sys_show(h, true);
             }
-            let m = match r {
-                Ok((_, w, h)) => format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm"),
-                Err(e) => format!("Lỗi: {e}"),
-            };
             cx.global_mut::<Cp>().busy = false;
-            say(cx, m);
+            match r {
+                Ok((_, w, h)) => say(cx, format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm")),
+                Err(e) => fail_pub(cx, e),
+            }
             reload(cx);
         });
     })
@@ -418,6 +427,21 @@ fn start_capture(cx: &mut App, slot: &'static str) {
     cx.global_mut::<Cp>().capturing = Some(slot.to_string());
     say(cx, "Bấm tổ hợp phím mới… (Esc để huỷ)");
     redraw(cx);
+    // không bấm gì trong 8 giây: thôi chờ, trả bàn phím lại như thường
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(8)).await;
+        cx.update(|cx| {
+            if GEN.load(std::sync::atomic::Ordering::SeqCst) == gen && cx.global::<Cp>().capturing.is_some() {
+                crate::sys::stop_capture_hotkey();
+                cx.global_mut::<Cp>().capturing = None;
+                say(cx, "Chưa bấm phím nào, giữ phím tắt cũ");
+                redraw(cx);
+            }
+        });
+    })
+    .detach();
     cx.spawn(async move |cx| {
         if let Ok(combo) = rx.recv().await {
             cx.update(|cx| {
@@ -427,8 +451,9 @@ fn start_capture(cx: &mut App, slot: &'static str) {
                 } else {
                     match crate::sys::valid_hotkey(&combo) {
                         Ok(()) => {
-                            crate::sys::set_hotkey_setting(slot, &combo);
-                            say(cx, format!("Đã đặt phím tắt: {}", combo.replace('+', " + ")));
+                            let lost = crate::sys::take_hotkey(slot, &combo);
+                            let combo = combo.replace('+', " + ");
+                            say(cx, if lost.is_empty() { format!("Đã đặt phím tắt: {combo}") } else { format!("Đã đặt {combo}. Phím này trước dùng cho {}, giờ chỗ đó chưa có phím", lost.join(", ")) });
                         }
                         Err(e) => say(cx, e),
                     }
@@ -484,7 +509,7 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                 .flex()
                 .gap(px(8.))
                 .mt_auto()
-                .child(mode_btn(p, "cp-vung", "cp-scan", "Vùng / cửa sổ", "kéo hoặc bấm", true, |cx| crate::chupvung::start(cx, 0, 5)))
+                .child(mode_btn(p, "cp-vung", "cp-scan", "Chụp vùng", "kéo hoặc bấm", true, |cx| crate::chupvung::start(cx, 0, 5)))
                 .child(mode_btn(p, "cp-full", "cp-screen", "Toàn màn", "màn đang có chuột", false, |cx| shoot_full(cx, 0)))
                 .child(mode_btn(p, "cp-3s", "cp-timer", "Hẹn 3 giây", "kịp mở menu", false, |cx| crate::chupvung::start(cx, 3000, 5))),
         );
@@ -1075,7 +1100,7 @@ pub fn pane(window: &Window, cx: &App) -> Div {
                         .border_1()
                         .border_color(p.line)
                         .when(!hk_on, |d| d.opacity(0.45))
-                        .child(bind_row("bd-cap", "Chụp vùng / cửa sổ", "cap", true))
+                        .child(bind_row("bd-cap", "Chụp vùng", "cap", true))
                         .child(bind_row("bd-full", "Chụp toàn màn", "full", false))
                         .child(bind_row("bd-rec", "Quay / dừng quay", "rec", false))
                         .child(bind_row("bd-hut", "Hút màu", "hut", false))

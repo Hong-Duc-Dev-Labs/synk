@@ -159,6 +159,11 @@ pub fn run_backup(cx: &mut App, letter: String, label: String) {
     crate::chinh::redraw(cx);
 }
 
+/// đang sao lưu (nút Sao lưu ngay)
+pub fn backing_up(cx: &App) -> bool {
+    cd(cx).bk_busy
+}
+
 /// bấm chip sao lưu trên thẻ ổ: sao lưu ổ đang theo dõi ngay
 pub fn backup_now(cx: &mut App) {
     let Some(d) = crate::model::model(cx).st.drive.clone() else { return };
@@ -166,19 +171,20 @@ pub fn backup_now(cx: &mut App) {
 }
 
 /// (lúc đọc, số thư mục nguồn, lần sao lưu cuối ms) — cài đặt đọc từ file, không đọc mỗi khung hình
-static BK_CACHE: std::sync::Mutex<(Option<std::time::Instant>, usize, Option<u64>)> = std::sync::Mutex::new((None, 0, None));
+static BK_CACHE: std::sync::Mutex<(Option<std::time::Instant>, usize, Option<u64>, bool)> = std::sync::Mutex::new((None, 0, None, false));
 
 /// 1.0.8 — chữ chip sao lưu trên thẻ ổ (web Main.svelte .bkchip): None = chưa chọn thư mục nguồn (không hiện)
 pub fn home_backup(cx: &App) -> Option<SharedString> {
-    let (n, last) = {
+    let (n, last, lack) = {
         let mut g = BK_CACHE.lock().unwrap();
         if g.0.is_none_or(|t| t.elapsed().as_secs() >= 3) {
             let bs = serde_json::to_value(backup::bk_state()).unwrap_or_default();
             g.1 = bs["sources"].as_array().map(|a| a.len()).unwrap_or(0);
             g.2 = bs["last"]["at"].as_u64();
+            g.3 = serde_json::from_value::<backup::Last>(bs["last"].clone()).is_ok_and(|l| l.problem().is_some());
             g.0 = Some(std::time::Instant::now());
         }
-        (g.1, g.2)
+        (g.1, g.2, g.3)
     };
     if n == 0 {
         return None;
@@ -193,6 +199,9 @@ pub fn home_backup(cx: &App) -> Option<SharedString> {
     }
     if !c.bk_err.is_empty() {
         return Some("Sao lưu lỗi".into());
+    }
+    if lack {
+        return Some("Sao lưu thiếu".into());
     }
     Some(match last {
         Some(at) => {
@@ -210,6 +219,19 @@ pub fn home_backup(cx: &App) -> Option<SharedString> {
         }
         None => "Chưa sao lưu".into(),
     }.into())
+}
+
+/// Tiến độ sao lưu cho hộp "Đang sao lưu trước khi tháo".
+pub fn backup_line(cx: &App) -> String {
+    let tail = "Ổ vẫn đang cắm, đừng rút cáp. Xong là S.ynk tháo ngay.";
+    match &cd(cx).bk_prog {
+        Some(p) if p.status == "copying" && p.total > 0 => {
+            let pc = if p.total_bytes > 0 { (p.bytes as f64 / p.total_bytes as f64 * 100.).min(100.) } else { 0. };
+            format!("Đã chép {} / {} file · {pc:.0}%\n{tail}", p.done, p.total)
+        }
+        Some(p) if p.seen > 0 => format!("Đang so file mới với bản đã lưu · {} file\n{tail}", p.seen),
+        _ => format!("Đang so file mới với bản đã lưu…\n{tail}"),
+    }
 }
 
 /// Chạy việc nặng ở luồng nền rồi cập nhật giao diện.
@@ -237,7 +259,7 @@ fn ico_for(k: &str) -> Option<&'static str> {
         "Ảnh & video" => "image",
         "Thư mục lưu" | "Thư mục font trên ổ" | "Thư mục cài đặt" => "folder",
         "Tự xoá sau 30 ngày" => "trash",
-        "Font đi theo ổ" | "Font đã cài trong Windows" => "font",
+        "Font theo ổ" | "Font đã cài trong Windows" => "font",
         "Sao lưu nhanh" | "Nơi lưu" => "backup",
         "Tự kiểm tra khi mở S.ynk" => "cloud",
         "Nhật ký (log)" => "log",
@@ -1017,7 +1039,7 @@ fn page_font(cx: &mut App) -> Vec<AnyElement> {
             .child("Mở Illustrator / Photoshop / Premiere sau khi cắm ổ — Adobe chỉ đọc danh sách font lúc khởi động. App đang mở thì tắt đi mở lại để thấy font mới.")
             .into_any_element(),
     );
-    let fonts_card = card_t(cx, "Font đi theo ổ", None, frows);
+    let fonts_card = card_t(cx, "Font theo ổ", None, frows);
 
     vec![fonts_card.into_any_element()]
 }
@@ -1032,7 +1054,8 @@ fn page_backup(cx: &mut App) -> Vec<AnyElement> {
     let b_on = bs["on"].as_bool().unwrap_or(true);
     let b_src: Vec<String> = bs["sources"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     let b_dest_cfg = bs["dest"].as_str().unwrap_or("").to_string();
-    let b_dest = if b_dest_cfg.is_empty() { backup::dest_for(letter.as_deref().and_then(|s| s.chars().next()).unwrap_or('X'), &dname).display().to_string() } else { b_dest_cfg.clone() };
+    let b_dest = backup::dest_for(letter.as_deref().and_then(|s| s.chars().next()).unwrap_or('X'), &dname).display().to_string();
+    let b_prob = serde_json::from_value::<backup::Last>(bs["last"].clone()).ok().and_then(|l| l.problem());
     let b_last = bs["last"].as_object().map(|o| {
         let g = |k: &str| o.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
         (g("at"), g("copied") as usize, g("bytes"), g("same") as usize, g("failed") as usize, g("ms"))
@@ -1054,9 +1077,12 @@ fn page_backup(cx: &mut App) -> Vec<AnyElement> {
         ("Đã dừng".into(), "Phần đã chép vẫn giữ ở nơi lưu — lần sau chép tiếp phần còn lại.".into(), p.t3, false)
     } else if let Some((at, copied, bytes, same, failed, ms)) = b_last {
         (
-            format!("Lần cuối {}", ago(at)),
+            match &b_prob {
+                Some(w) => format!("Lần cuối {} chưa đủ: {w}", ago(at)),
+                None => format!("Lần cuối {}", ago(at)),
+            },
             format!("chép {copied} file · {} · {} file không đổi{} · {}", fsz(bytes), grp(same), if failed > 0 { format!(" · {failed} file lỗi") } else { String::new() }, dur(ms)),
-            p.ok,
+            if b_prob.is_some() { p.warn } else { p.ok },
             false,
         )
     } else {
@@ -1144,7 +1170,7 @@ fn page_backup(cx: &mut App) -> Vec<AnyElement> {
         cx,
         "Nơi lưu",
         None,
-        &[(b_dest.clone(), true), ("Bản soi gương: cùng cây thư mục, chỉ chép file mới / đã sửa. Không xoá gì ở nơi lưu — file xoá trên ổ vẫn còn ở đây.".into(), false)],
+        &[(b_dest.clone(), true), ("Cùng cây thư mục với ổ, chỉ chép file mới / đã sửa. File bị thay được giữ lại một bản trước trong thư mục _ban-cu; file xoá trên ổ vẫn còn ở đây.".into(), false)],
         div()
             .flex()
             .items_center()
@@ -1249,6 +1275,7 @@ fn page_about(cx: &mut App) -> Vec<AnyElement> {
         Upd::Ready { ver, .. } => (format!("Bản {ver} đã tải xong"), "Cài ngay, hoặc để S.ynk cài khi bạn thoát app. Cài xong S.ynk tự mở lại.".into(), p.ok),
         Upd::Queued { ver, .. } => (format!("Sẽ cài bản {ver} khi thoát app"), "Bạn cứ làm tiếp.".into(), p.ok),
         Upd::Err(e) => ("Không kiểm tra được".into(), e.clone(), p.bad),
+        Upd::Fail(e) => ("Không tải được bản mới".into(), format!("{e}. Bấm Kiểm tra để thử lại."), p.bad),
     };
     let bar = if let Upd::Loading { pct, .. } = &upd { Some(*pct as f32 / 100.) } else { None };
     let acts = upd_buttons(&upd, &skipped);
@@ -1302,7 +1329,7 @@ fn page_about(cx: &mut App) -> Vec<AnyElement> {
         row(
             cx,
             "Tự kiểm tra khi mở S.ynk",
-            "Mỗi lần mở cửa sổ chính, hỏi GitHub (1 yêu cầu, không gửi thông tin máy).",
+            "Khi mở cửa sổ chính, rồi 3 phút một lần khi S.ynk còn chạy. Chỉ hỏi GitHub, không gửi thông tin máy.",
             Toggle::new("upd-auto", auto).on_toggle(|on, _, cx| {
                 cx.global_mut::<crate::khay::CfgG>().0.set_update_auto(on);
                 crate::chinh::redraw(cx);

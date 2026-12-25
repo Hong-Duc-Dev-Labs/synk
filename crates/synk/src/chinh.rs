@@ -203,6 +203,17 @@ fn au_act(cx: &mut App, a: synk_ui::screens::home::AuAct) {
     redraw(cx);
 }
 
+/// Đọc dữ liệu cần cho tab sắp mở (bấm tab, ô tiện ích, Spotlight… đều đi qua đây).
+fn load_pane(cx: &mut App, p: Pane) {
+    match p {
+        Pane::Sys => crate::hethong::ensure(cx),
+        Pane::Dev => crate::thietbi::ensure_read(cx),
+        Pane::Cap => crate::chup::ensure(cx),
+        Pane::Clean => crate::dondep::ensure(cx),
+        _ => {}
+    }
+}
+
 pub fn go_tab(cx: &mut App, name: &str) {
     let p = match name {
         "cap" => Pane::Cap,
@@ -218,6 +229,7 @@ pub fn go_tab(cx: &mut App, name: &str) {
     // 1.0.17: hoãn 1 nhịp — gọi từ sự kiện của chính cửa sổ chính (nút ✕ Cài đặt, ô tiện ích trang chủ) thì cửa sổ
     // đang bận, `update` trả lỗi và bị bỏ qua → bấm không ăn
     cx.defer(move |cx| {
+        load_pane(cx, p);
         if let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) {
             if let Err(e) = w.update(cx, |t, _, cx| {
                 t.pane = p;
@@ -296,7 +308,13 @@ pub fn open(cx: &mut App) {
                     if cx.global::<CfgG>().0.update_auto() && matches!(crate::capnhat::state(cx), crate::capnhat::Upd::Idle) {
                         crate::capnhat::check(cx, redraw);
                     }
-                    // định kỳ 3 phút: thả bản mới vào ổ cứng là app tự báo
+                    // định kỳ 3 phút: thả bản mới vào ổ cứng là app tự báo. Mở lại cửa sổ không thêm vòng nữa.
+                    static LOOP: std::sync::Once = std::sync::Once::new();
+                    let mut first = false;
+                    LOOP.call_once(|| first = true);
+                    if !first {
+                        return;
+                    }
                     cx.spawn(async move |cx| loop {
                         cx.background_executor().timer(std::time::Duration::from_secs(180)).await;
                         cx.update(|cx| {
@@ -336,7 +354,9 @@ enum Dlg {
     /// Đóng tất cả (buộc tắt app còn sót sau 8 s) — danh sách tên app
     CloseAllForce(Vec<String>),
     /// 09/12: trượt tháo khi đang có app chủ (Claude, VS Code…) chạy từ ổ — hỏi "Thoát hẳn" trước khi dọn & tháo
-    QuitHost(Vec<String>),
+    QuitHost(Vec<String>, bool),
+    /// tắt hẳn một app (app chủ, app nền đang mở file, app không chịu đóng): pid, tên, file đang mở
+    Kill(u32, String, Vec<String>),
     /// 1.0.8: "Xem & gom" media Premiere nằm ngoài ổ (mediachk)
     Media,
     /// 1.0.27: nhắc về nhà lúc 17:30 — hỏi tháo ổ an toàn
@@ -551,8 +571,8 @@ impl MainWin {
                     synk_ui::widgets::truot::nudge(cx, "hero-eject");
                 }
                 if x > max * 0.8 {
-                    if let Some(hosts) = try_eject(cx) {
-                        t.dlg = Some(Dlg::QuitHost(hosts));
+                    if let Some(hosts) = try_eject(cx, false) {
+                        t.dlg = Some(Dlg::QuitHost(hosts, false));
                     }
                 }
                 cx.notify();
@@ -631,7 +651,7 @@ pub fn home_remind(cx: &mut App) {
 /// 1.0.13: trượt tháo trong khay — cùng đường với Trang chủ. Còn app chủ (Claude, VS Code…) chạy từ ổ thì mở cửa sổ
 /// chính và hiện hộp thoại hỏi thoát (khay không có chỗ cho hộp thoại).
 pub fn tray_eject(cx: &mut App) {
-    let Some(hosts) = try_eject(cx) else { return };
+    let Some(hosts) = try_eject(cx, false) else { return };
     open(cx);
     cx.spawn(async move |cx| {
         for _ in 0..60 {
@@ -641,7 +661,7 @@ pub fn tray_eject(cx: &mut App) {
                     let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return false };
                     w.update(cx, |t, _, cx| {
                         t.pane = Pane::Home;
-                        t.dlg = Some(Dlg::QuitHost(hosts.clone()));
+                        t.dlg = Some(Dlg::QuitHost(hosts.clone(), false));
                         cx.notify();
                     })
                     .is_ok()
@@ -650,40 +670,6 @@ pub fn tray_eject(cx: &mut App) {
                 break;
             }
         }
-    })
-    .detach();
-}
-
-/// Tháo đúng ổ `l`: chưa theo dõi ổ đó thì chuyển sang nó, quét app đang giữ rồi mới tháo như nút trượt.
-pub fn eject_letter(cx: &mut App, l: char) {
-    let m = model(cx);
-    if m.st.phase != Phase::Live {
-        return;
-    }
-    if m.target == Some(l) {
-        tray_eject(cx);
-        return;
-    }
-    let Some(d) = m.drives.iter().find(|d| d.letter == l) else { return };
-    synk_core::drive_stats::select(&synk_core::drive_stats::drive_key(d));
-    cx.spawn(async move |cx| {
-        let mut scan = false;
-        for _ in 0..70 {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-            if cx.update(|cx| model(cx).target) != Some(l) {
-                continue;
-            }
-            let st = eject::ej_state();
-            if !scan {
-                scan = true;
-                eject::ej_scan(l.to_string());
-                cx.background_executor().timer(Duration::from_millis(300)).await;
-            } else if st.scanned && !st.scanning {
-                cx.update(tray_eject);
-                return;
-            }
-        }
-        log(format!("thao o {l}: khong chuyen sang o nay duoc"));
     })
     .detach();
 }
@@ -723,23 +709,24 @@ fn rescan(cx: &mut App) {
 
 /// 09/12 — Trượt để dọn & tháo: còn app giữ ổ → tự tắt tiến trình nền / công cụ, đóng lịch sự app còn lại rồi tháo
 /// (eject::ej_clean_eject). Có app chủ (Claude, VS Code, Cursor…) chạy từ ổ → trả về tên để vỏ hỏi "Thoát hẳn" trước.
-fn try_eject(cx: &mut App) -> Option<Vec<String>> {
+/// App nền đang mở file trên ổ (có thể đang render / chép) cũng phải hỏi. `skip` = tháo mà không sao lưu trước.
+fn try_eject(cx: &mut App, skip: bool) -> Option<Vec<String>> {
     let m = model(cx);
     if m.st.phase != Phase::Live || m.ej.cleaning {
         return None;
     }
     let l = m.target?;
     if m.st.active > 0 {
-        let hosts: Vec<String> = m.ej.blockers.iter().filter(|b| b.h.kind == "host").map(|b| b.h.name.clone()).collect();
+        let hosts: Vec<String> = m.ej.blockers.iter().filter(|b| b.h.kind == "host" || eject::needs_ask(&b.h)).map(|b| b.h.name.clone()).collect();
         if !hosts.is_empty() {
             return Some(hosts);
         }
         log(format!("truot don & thao o {l}:"));
-        eject::ej_clean_eject(l.to_string(), false);
+        eject::ej_clean_eject(l.to_string(), false, skip);
         return None;
     }
     log(format!("truot thao o {l}:"));
-    eject::ej_eject(l.to_string());
+    eject::ej_eject(l.to_string(), skip);
     None
 }
 
@@ -797,12 +784,12 @@ fn gbf(b: f64, d: usize) -> String {
 /// App giữ ổ và tiến trình nền giữ ổ, dùng chung cho Trang chủ và khay.
 /// Công cụ / tiến trình nền (node, bash, cargo…) gộp một dòng, tự tắt khi trượt.
 pub fn holders(m: &Model) -> (Vec<Blocker>, Vec<SharedString>) {
-    let tools: Vec<SharedString> = m.ej.blockers.iter().filter(|b| matches!(b.h.kind, "tool" | "bg")).map(|b| SharedString::from(b.h.name.clone())).collect();
+    let tools: Vec<SharedString> = m.ej.blockers.iter().filter(|b| matches!(b.h.kind, "tool" | "bg") && !eject::needs_ask(&b.h)).map(|b| SharedString::from(b.h.name.clone())).collect();
     let blockers = m
         .ej
         .blockers
         .iter()
-        .filter(|b| !matches!(b.h.kind, "tool" | "bg"))
+        .filter(|b| !matches!(b.h.kind, "tool" | "bg") || eject::needs_ask(&b.h))
         .map(|b| {
             let h = &b.h;
             let (bg, fg) = if h.kind == "explorer" { PAL[2] } else { PAL[(hash(&h.exe) % PAL.len() as u32) as usize] };
@@ -818,8 +805,8 @@ pub fn holders(m: &Model) -> (Vec<Blocker>, Vec<SharedString>) {
                 act: match h.kind {
                     "explorer" => "Đóng cửa sổ",
                     "host" => "Thoát hẳn",
-                    "console" | "bg" => "Đóng",
-                    _ => "Lưu & đóng",
+                    "bg" => "Tắt hẳn",
+                    _ => "Đóng", // đóng như bấm ✕: app tự hỏi lưu
                 }
                 .into(),
                 write: if h.files > 0 { 1. } else { 0. },
@@ -960,6 +947,7 @@ fn home_state(m: &Model, layout: Layout) -> HomeState {
         host: info.map(|i| i.host.clone()).unwrap_or_default().into(),
         layout,
         tools,
+        cleaning: m.ej.cleaning,
         cleaned: m.ej.cleaned.iter().map(|c| SharedString::from(c.clone())).collect(),
         devices: Vec::new(),
         keys_on: false,
@@ -986,6 +974,7 @@ impl Render for MainWin {
                 *t = Some(std::time::Instant::now());
             }
         }
+        dialog::begin(cx);
         let th = synk_ui::theme::theme(cx);
         let p = th.css;
         let (_, layout) = bento_now(cx);
@@ -1052,18 +1041,7 @@ impl Render for MainWin {
             .turning(self.reloading)
             .on_tab(move |i, _, cx| {
                 let p = [Pane::Home, Pane::Cap, Pane::Clean, Pane::Dev, Pane::Keys, Pane::Pr, Pane::Sys][i.min(6)];
-                if p == Pane::Sys {
-                    crate::hethong::ensure(cx);
-                }
-                if p == Pane::Dev {
-                    crate::thietbi::ensure_read(cx);
-                }
-                if p == Pane::Cap {
-                    crate::chup::ensure(cx);
-                }
-                if p == Pane::Clean {
-                    crate::dondep::ensure(cx);
-                }
+                load_pane(cx, p);
                 me_tab.update(cx, |t, cx| {
                     t.pane = p;
                     t.menu = None;
@@ -1137,16 +1115,26 @@ impl Render for MainWin {
                 };
                 cx.global_mut::<CfgG>().0.set_tray_view(id);
             })
-            .on_resolve(|id, _, cx| {
-                if let (Some(l), Ok(pid)) = (letter(cx), id.parse::<u32>()) {
-                    // app chủ (Claude, VS Code…) chạy từ ổ: "Thoát hẳn" = tắt cả cây tiến trình
-                    if model(cx).ej.blockers.iter().any(|b| b.h.pid == pid && b.h.kind == "host") {
-                        log(format!("thoat han app chu pid {pid}"));
-                        eject::ej_kill(l, pid);
+            .on_resolve({
+                let me = cx.entity();
+                move |id, _, cx| {
+                    let (Some(l), Ok(pid)) = (letter(cx), id.parse::<u32>()) else { return };
+                    // app chủ, app nền đang mở file, app không chịu đóng: tắt cả cây tiến trình nên hỏi trước
+                    let ask = model(cx).ej.blockers.iter().find(|b| b.h.pid == pid && (b.stuck || b.h.kind == "host" || eject::needs_ask(&b.h))).map(|b| (b.h.name.clone(), b.h.paths.clone()));
+                    if let Some((name, files)) = ask {
+                        me.update(cx, |t, cx| {
+                            t.dlg = Some(Dlg::Kill(pid, name, files));
+                            cx.notify();
+                        });
                     } else {
                         log(format!("dong app giu o pid {pid}"));
                         eject::ej_close(l, pid);
                     }
+                }
+            })
+            .on_focus_app(|id, _, _| {
+                if let Ok(pid) = id.parse::<u32>() {
+                    eject::ej_focus(pid);
                 }
             })
             .on_kill_tools(|_, cx| {
@@ -1236,7 +1224,9 @@ impl Render for MainWin {
             .on_close_all(|_, cx| {
                 // eject.svelte.ts closeAll: đóng lịch sự từng app chưa kẹt / chưa đang đóng
                 let Some(l) = letter(cx) else { return };
-                let pids: Vec<u32> = model(cx).ej.blockers.iter().filter(|b| !b.stuck && !b.closing).map(|b| b.h.pid).collect();
+                // app chủ và app nền đang mở file: để người dùng tự bấm tắt từng cái (có hỏi)
+                let pids: Vec<u32> = model(cx).ej.blockers.iter().filter(|b| !b.stuck && !b.closing && !matches!(b.h.kind, "tool" | "bg" | "host")).map(|b| b.h.pid).collect();
+                eject::ej_kill_tools(l.clone());
                 for pid in pids {
                     eject::ej_close(l.clone(), pid);
                 }
@@ -1288,10 +1278,10 @@ impl Render for MainWin {
                 let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
                 div().absolute().inset_0().child(
                     dialog::backdrop().child(
-                        Dialog::new(format!("Đóng tất cả {} app đang giữ ổ?", names.len()))
+                        Dialog::new(format!("Buộc đóng {} app đang giữ ổ?", names.len()))
                             .list(names.clone())
                             .body("S.ynk bấm ✕ cho từng app (app tự hỏi lưu). App nào chưa thoát sau 8 giây sẽ bị buộc tắt — phần chưa lưu sẽ mất.\nExplorer chỉ đóng cửa sổ thư mục, không bị tắt.")
-                            .ok("Đóng tất cả")
+                            .ok("Buộc đóng")
                             .danger(true)
                             .width(w)
                             .on_pick(move |id, _, cx| {
@@ -1317,7 +1307,7 @@ impl Render for MainWin {
                 div().absolute().inset_0().child(
                     dialog::backdrop().child(
                         Dialog::new("Tháo ổ trước khi về?")
-                            .body(format!("Ổ {l}: đang cắm. Tháo an toàn trước khi về để không mất dữ liệu đang ghi.\nS.ynk sẽ flush, đóng/đóng lịch sự app đang giữ ổ rồi tháo — app có dữ liệu chưa lưu vẫn hỏi bạn."))
+                            .body(format!("Ổ {l}: đang cắm. Tháo an toàn trước khi về để không mất dữ liệu đang ghi.\nS.ynk đóng app đang giữ ổ (app tự hỏi lưu nếu cần), ghi nốt dữ liệu rồi tháo."))
                             .ok("Tháo an toàn")
                             .width(w)
                             .on_pick(move |id, _, cx| {
@@ -1326,9 +1316,9 @@ impl Render for MainWin {
                                     cx.notify();
                                 });
                                 if id == "ok" {
-                                    if let Some(hosts) = try_eject(cx) {
+                                    if let Some(hosts) = try_eject(cx, false) {
                                         me2.update(cx, |t, cx| {
-                                            t.dlg = Some(Dlg::QuitHost(hosts));
+                                            t.dlg = Some(Dlg::QuitHost(hosts, false));
                                             cx.notify();
                                         });
                                     }
@@ -1337,14 +1327,40 @@ impl Render for MainWin {
                     ),
                 )
             }
-            Dlg::QuitHost(hosts) => {
+            Dlg::Kill(pid, name, files) => {
                 let me = cx.entity();
+                let pid = *pid;
+                let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
+                div().absolute().inset_0().child(
+                    dialog::backdrop().child(
+                        Dialog::new(format!("Tắt hẳn {name}?"))
+                            .list(files.iter().take(4).cloned())
+                            .body("Việc app đang làm (render, chép, xuất file…) dừng ngay, phần chưa lưu sẽ mất.")
+                            .ok("Tắt hẳn")
+                            .danger(true)
+                            .width(w)
+                            .on_pick(move |id, _, cx| {
+                                if let ("ok", Some(l)) = (id, letter(cx)) {
+                                    log(format!("tat han app giu o pid {pid}"));
+                                    eject::ej_kill(l, pid);
+                                }
+                                me.update(cx, |t, cx| {
+                                    t.dlg = None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+            }
+            Dlg::QuitHost(hosts, skip) => {
+                let me = cx.entity();
+                let skip = *skip;
                 let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
                 div().absolute().inset_0().child(
                     dialog::backdrop().child(
                         Dialog::new(format!("Thoát hẳn {} để tháo ổ?", hosts.join(", ")))
                             .list(hosts.clone())
-                            .body("App này đang chạy từ ổ nên phải thoát hẳn mới tháo được. S.ynk tắt luôn tiến trình nền đi kèm (node, bash, cargo…), đóng lịch sự app còn lại rồi tháo.")
+                            .body("App này chạy từ ổ hoặc đang mở file trên ổ nên phải thoát hẳn mới tháo được. Việc đang chạy sẽ dừng, phần chưa lưu sẽ mất.\nS.ynk tắt luôn tiến trình nền đi kèm (node, bash, cargo…), đóng các app còn lại (app tự hỏi lưu) rồi tháo.")
                             .ok("Thoát hẳn & tháo")
                             .danger(true)
                             .width(w)
@@ -1352,7 +1368,7 @@ impl Render for MainWin {
                                 if id == "ok" {
                                     if let Some(l) = letter(cx) {
                                         log("thoat han app chu + don & thao");
-                                        eject::ej_clean_eject(l, true);
+                                        eject::ej_clean_eject(l, true, skip);
                                     }
                                 }
                                 me.update(cx, |t, cx| {
@@ -1364,6 +1380,8 @@ impl Render for MainWin {
                 )
             }
         });
+
+        let dlg = backup_dialog(window, cx).or(dlg);
 
         // 1.0.27: hộp đổi tên / màu riêng của ổ (lưu theo serial)
         let drive_dlg = self.drive_edit.as_ref().map(|de| {
@@ -1550,6 +1568,8 @@ impl Render for MainWin {
             )
         });
         let dlg = dlg.or_else(|| crate::dondep::dialog(window, cx));
+        let dlg = dlg.or_else(|| crate::hethong::dialog(window, cx));
+        let dlg = dlg.or_else(|| crate::fontmay::dialog(window, cx));
         let dlg = dlg.or_else(|| {
             use crate::capnhat::Upd;
             let Upd::Newer { ver, url, asset, sum, .. } = crate::capnhat::state(cx) else { return None };
@@ -1578,25 +1598,17 @@ impl Render for MainWin {
                             .width(w)
                             .on_pick(move |id, _, cx| {
                                 if id == "ok" {
-                                    let r = if local {
-                                        crate::capnhat::install_local(&url2, &v2)
+                                    if local {
+                                        crate::capnhat::install_now(cx, &url2, &v2);
                                     } else if let Some((a, s)) = remote2.clone() {
                                         crate::capnhat::download(cx, &a, &s, &v2, true, redraw);
-                                        Ok(())
-                                    } else {
-                                        Err("thiếu gói cài trong release".to_string())
-                                    };
-                                    match r {
-                                        Ok(()) => {
-                                            if local {
-                                                cx.quit();
-                                            }
-                                        }
-                                        Err(e) => {
-                                            log(format!("cai ban cap nhat loi: {e}"));
-                                            sys::tell_user(&format!("Không cài được bản {}:\n{e}", v2));
-                                        }
                                     }
+                                    // lỗi hoặc đang bận: hộp này không bật lại ngay, vẫn cài được ở Cài đặt › Giới thiệu
+                                    let v = v2.clone();
+                                    me.update(cx, |t, cx| {
+                                        t.upd_skip = v;
+                                        cx.notify();
+                                    });
                                 } else {
                                     let v = v2.clone();
                                     me.update(cx, |t, cx| {
@@ -1607,6 +1619,30 @@ impl Render for MainWin {
                             }),
                     ),
                 ),
+            )
+        });
+
+        // câu báo của tab Hệ thống / Quản lý font: nổi ở đáy cửa sổ, cuộn tới đâu cũng thấy
+        let toast = match pane {
+            Pane::Fm => crate::fontmay::toast(cx),
+            Pane::Sys => crate::hethong::toast(cx).map(|m| (m, false)),
+            _ => None,
+        }
+        .map(|(m, bad)| {
+            div().absolute().left_0().right_0().bottom(px(18.)).px(px(24.)).flex().justify_center().child(
+                div()
+                    .max_w(px(560.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .rounded(px(14.))
+                    .bg(p.s3)
+                    .border_1()
+                    .border_color(if bad { p.bad } else { p.line2 })
+                    .shadow_lg()
+                    .text_size(px(11.))
+                    .text_color(p.t1)
+                    .whitespace_normal()
+                    .child(m),
             )
         });
 
@@ -1693,6 +1729,11 @@ impl Render for MainWin {
             .id("win-root")
             .size_full()
             .track_focus(&self.focus)
+            .capture_key_down(|e, window, cx| {
+                if dialog::key(&e.keystroke.key, e.is_held, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
             // 1.0.7: thả file .prproj vào bất kỳ đâu trong cửa sổ → sang tab Premiere và mở file đó
             .on_drop(move |paths: &ExternalPaths, _, cx| {
                 if crate::chuyenpr::drop_paths(cx, paths.paths()) {
@@ -1727,10 +1768,45 @@ impl Render for MainWin {
                 .overflow_hidden()
                 .child(body)
                 .children(menu)
+                .children(toast)
                 .children(drive_dlg)
                 .children(dlg),
         )
     }
+}
+
+/// Tháo ổ đang chờ sao lưu (tiến độ), hoặc sao lưu chưa đủ và chờ người dùng quyết.
+fn backup_dialog(window: &Window, cx: &mut Context<MainWin>) -> Option<Div> {
+    let ej = &model(cx).ej;
+    let w = (f32::from(window.viewport_size().width) - 32.).min(400.);
+    let d = if ej.backing {
+        Dialog::new("Đang sao lưu trước khi tháo")
+            .body(crate::caidat::backup_line(cx))
+            .cancel(Some("Huỷ tháo".into()))
+            .ok("Bỏ qua, tháo luôn")
+            .enter(false)
+            .on_pick(|id, _, _| eject::ej_backup_stop(id == "ok"))
+    } else if !ej.bk_fail.is_empty() {
+        let me = cx.entity();
+        Dialog::new("Sao lưu chưa đủ, vẫn tháo ổ?")
+            .body(format!("{}.\nBản sao lưu trên máy đang thiếu so với ổ. Ổ vẫn đang cắm.", ej.bk_fail))
+            .ok("Tháo không sao lưu")
+            .danger(true)
+            .on_pick(move |id, _, cx| {
+                eject::ej_backup_dismiss();
+                if id == "ok" {
+                    if let Some(hosts) = try_eject(cx, true) {
+                        me.update(cx, |t, cx| {
+                            t.dlg = Some(Dlg::QuitHost(hosts, true));
+                            cx.notify();
+                        });
+                    }
+                }
+            })
+    } else {
+        return None;
+    };
+    Some(div().absolute().inset_0().child(dialog::backdrop().child(d.width(w))))
 }
 
 /// Menu bố cục (BentoMenu.svelte): 4 mẫu, Tuỳ chỉnh (nếu đang kéo tay), Hoàn tác, mẹo.

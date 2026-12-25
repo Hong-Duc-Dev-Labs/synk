@@ -23,6 +23,23 @@ pub struct Last {
     pub same: usize,
     pub failed: usize,
     pub ms: u64,
+    /// thư mục nguồn không thấy trên ổ (đổi tên / dời chỗ) → bản sao lưu thiếu
+    #[serde(default)]
+    pub missing: Vec<String>,
+}
+
+impl Last {
+    /// Câu cảnh báo khi bản sao lưu chưa đủ; None = đủ.
+    pub fn problem(&self) -> Option<String> {
+        let mut v = vec![];
+        if !self.missing.is_empty() {
+            v.push(format!("không thấy {} trên ổ", self.missing.join(", ")));
+        }
+        if self.failed > 0 {
+            v.push(format!("{} file không chép được", self.failed));
+        }
+        (!v.is_empty()).then(|| v.join(" · "))
+    }
 }
 
 #[derive(Serialize)]
@@ -58,6 +75,26 @@ fn dest_raw() -> String { setting("bk_dest").unwrap_or_default() }
 fn def_root() -> PathBuf {
     std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\")).join("S.ynk Sao lưu")
 }
+/// Có cần sao lưu trước khi tháo ổ này không: đang bật, đã chọn thư mục, và không phải một ổ USB khác hẳn
+/// (ổ khác serial với ổ đã sao lưu và không có thư mục nào trong danh sách).
+pub fn wanted(letter: char, serial: &str) -> bool {
+    let srcs = sources();
+    if !on() || srcs.is_empty() {
+        return false;
+    }
+    let known = setting("bk_serial").unwrap_or_default();
+    let any = srcs.iter().any(|s| PathBuf::from(format!("{letter}:\\")).join(s).is_dir());
+    any || !other_drive(&known, serial)
+}
+fn other_drive(known: &str, serial: &str) -> bool {
+    !known.trim().is_empty() && !serial.trim().is_empty() && !known.trim().eq_ignore_ascii_case(serial.trim())
+}
+fn remember_drive(letter: char) {
+    if let Some(d) = crate::drives::info(letter).filter(|d| !d.serial.trim().is_empty()) {
+        set_setting("bk_serial", d.serial.trim());
+    }
+}
+
 fn last() -> Option<Last> { serde_json::from_str(&setting("bk_last")?).ok() }
 
 /// "G:\\Projects\\a\\" / "\\Projects/a" → "Projects\\a" (tương đối theo ổ, không theo chữ cái)
@@ -76,7 +113,13 @@ fn safe_name(label: &str, letter: char) -> String {
 
 pub fn dest_for(letter: char, label: &str) -> PathBuf {
     let d = dest_raw();
-    if d.is_empty() { def_root().join(safe_name(label, letter)) } else { PathBuf::from(d) }
+    if d.is_empty() {
+        def_root().join(safe_name(label, letter))
+    } else if setting("bk_dest_sub").as_deref() == Some("1") {
+        PathBuf::from(d).join(safe_name(label, letter)) // nơi lưu chọn từ bản này: mỗi ổ một thư mục con
+    } else {
+        PathBuf::from(d)
+    }
 }
 
 fn state(status: &'static str, err: String) -> BState {
@@ -103,7 +146,12 @@ pub struct Job {
     dst: PathBuf,
     size: u64,
     mt: SystemTime,
+    /// bản đang có ở nơi lưu được dời vào đây trước khi thay (giữ 1 đời)
+    old: Option<PathBuf>,
 }
+
+/// Trong nơi lưu: chỗ giữ bản trước của file vừa bị thay.
+pub const OLD_DIR: &str = "_ban-cu";
 
 /// đi cây nguồn, so với đích → danh sách cần chép + số file không đổi
 pub fn plan(src_root: &Path, dst_root: &Path, mut on_seen: impl FnMut(usize, &str)) -> Result<(Vec<Job>, usize), String> {
@@ -133,7 +181,7 @@ pub fn plan(src_root: &Path, dst_root: &Path, mut on_seen: impl FnMut(usize, &st
                 Ok(dm) => dm.len() != m.len() || differs(mtime(&m), mtime(&dm)),
                 Err(_) => true,
             };
-            if need { jobs.push(Job { src: e.path(), dst, size: m.len(), mt: mtime(&m) }); } else { same += 1; }
+            if need { jobs.push(Job { src: e.path(), dst, size: m.len(), mt: mtime(&m), old: None }); } else { same += 1; }
         }
     }
     on_seen(seen, "");
@@ -163,7 +211,15 @@ fn copy_one(j: &Job, buf: &mut [u8], mut on_bytes: impl FnMut(u64)) -> std::io::
             let mut p = m.permissions();
             if p.readonly() { #[allow(clippy::permissions_set_readonly_false)] p.set_readonly(false); let _ = fs::set_permissions(&j.dst, p); }
         }
-        fs::rename(&tmp, &j.dst)
+        match j.old.as_ref().filter(|_| j.dst.exists()) {
+            Some(old) => {
+                if let Some(p) = old.parent() { fs::create_dir_all(p)?; }
+                let _ = fs::remove_file(old);
+                fs::rename(&j.dst, old)?;
+                fs::rename(&tmp, &j.dst).inspect_err(|_| { let _ = fs::rename(old, &j.dst); })
+            }
+            None => fs::rename(&tmp, &j.dst),
+        }
     })();
     if res.is_err() { let _ = fs::remove_file(&tmp); }
     res
@@ -177,12 +233,17 @@ pub fn run(letter: char, srcs: &[String], dest: &Path, mut emit: impl FnMut(&'st
     }
     fs::create_dir_all(dest).map_err(|e| format!("Không tạo được nơi lưu {}: {e}", dest.display()))?;
     let mut jobs = Vec::new();
+    let mut missing = Vec::new();
     let mut same = 0;
     let mut seen_base = 0;
     for s in srcs {
         let src_root = PathBuf::from(format!("{letter}:\\")).join(s);
-        if !src_root.is_dir() { log(&format!("bỏ qua {} (không thấy trên ổ)", src_root.display())); continue; }
-        let (j, sm) = plan(&src_root, &dest.join(s), |n, cur| emit("scanning", 0, 0, 0, 0, &format!("{s}\\{cur}"), seen_base + n))?;
+        if !src_root.is_dir() { log(&format!("bỏ qua {} (không thấy trên ổ)", src_root.display())); missing.push(s.clone()); continue; }
+        let (mut j, sm) = plan(&src_root, &dest.join(s), |n, cur| emit("scanning", 0, 0, 0, 0, &format!("{s}\\{cur}"), seen_base + n))?;
+        let dst_root = dest.join(s);
+        for x in &mut j {
+            x.old = x.dst.strip_prefix(&dst_root).ok().map(|r| dest.join(OLD_DIR).join(s).join(r));
+        }
         seen_base += j.len() + sm;
         same += sm;
         jobs.extend(j);
@@ -212,7 +273,7 @@ pub fn run(letter: char, srcs: &[String], dest: &Path, mut emit: impl FnMut(&'st
     emit("done", total, total, bytes, total_bytes, "", seen_base);
     let ms = t0.elapsed().as_millis() as u64;
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    Ok(Last { at, copied, bytes, same, failed, ms })
+    Ok(Last { at, copied, bytes, same, failed, ms, missing })
 }
 
 /* ----------------------------- lệnh ----------------------------- */
@@ -252,6 +313,7 @@ pub fn bk_pick_src(letter: String) -> Result<BState, String> {
     let rel = clean_rel(&ps);
     if rel.is_empty() { return Err("Chọn một thư mục trên ổ, không chọn cả ổ".into()); }
     if !v.iter().any(|x| x.eq_ignore_ascii_case(&rel)) { v.push(rel); }
+    remember_drive(l);
     set_setting("bk_src", &v.join("|"));
     Ok(idle())
 }
@@ -272,6 +334,7 @@ pub fn bk_pick_dest(letter: Option<String>) -> Result<BState, String> {
     fs::write(&probe, b"ok").map_err(|_| "Không ghi được vào thư mục này (thiếu quyền) — chọn thư mục khác".to_string())?;
     let _ = fs::remove_file(probe);
     set_setting("bk_dest", &p.display().to_string());
+    set_setting("bk_dest_sub", "1");
     Ok(idle())
 }
 
@@ -300,6 +363,8 @@ pub fn bk_run(letter: String, label: Option<String>) -> Result<Last, String> {
         match &r {
             Ok(x) => {
                 log(&format!("xong: chép {} file, {} MB, {} không đổi, {} lỗi, {} ms", x.copied, x.bytes / 1_000_000, x.same, x.failed, x.ms));
+                if let Some(p) = x.problem() { log(&format!("chưa đủ: {p}")); }
+                if x.missing.len() < srcs.len() { remember_drive(l); }
                 if let Ok(j) = serde_json::to_string(x) { set_setting("bk_last", &j); }
             }
             Err(e) => log(&format!("dừng: {e}")),
@@ -322,6 +387,40 @@ mod tests {
         assert_eq!(clean_rel("E:\\..\\x"), "x");
         assert_eq!(safe_name("T7: Shield?", 'G'), "T7 Shield");
         assert_eq!(safe_name("", 'G'), "O G");
+    }
+
+    #[test]
+    fn thieu_nguon_hoac_file_loi_thi_bao() {
+        assert_eq!(Last::default().problem(), None);
+        let l = Last { missing: vec!["Du an".into()], failed: 2, ..Default::default() };
+        assert_eq!(l.problem().unwrap(), "không thấy Du an trên ổ · 2 file không chép được");
+        // bản ghi cũ chưa có `missing` vẫn đọc được
+        assert!(serde_json::from_str::<Last>(r#"{"at":1,"copied":0,"bytes":0,"same":0,"failed":0,"ms":0}"#).is_ok());
+    }
+
+    #[test]
+    fn o_khac_han_moi_bo_qua() {
+        assert!(other_drive("A1", "B2"));
+        assert!(!other_drive("A1", " a1 "));
+        assert!(!other_drive("", "B2"), "chưa biết ổ nào thì phải hỏi");
+        assert!(!other_drive("A1", ""));
+    }
+
+    #[test]
+    fn giu_ban_cu_khi_thay() {
+        let base = std::env::temp_dir().join(format!("synk-bk-cu-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("luu")).unwrap();
+        let (src, dst, old) = (base.join("a.txt"), base.join("luu\\a.txt"), base.join("luu\\_ban-cu\\a.txt"));
+        let mut buf = vec![0u8; 1024];
+        for text in ["mot", "hai", "ba"] {
+            fs::write(&src, text).unwrap();
+            let j = Job { src: src.clone(), dst: dst.clone(), size: 3, mt: SystemTime::now(), old: Some(old.clone()) };
+            copy_one(&j, &mut buf, |_| {}).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "ba");
+        assert_eq!(fs::read_to_string(&old).unwrap(), "hai");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

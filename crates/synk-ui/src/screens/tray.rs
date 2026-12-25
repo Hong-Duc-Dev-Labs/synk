@@ -10,10 +10,10 @@ use crate::lcd::{
     font::{text, text_fit, text_fit_w, text_w},
     Lit,
 };
-use crate::theme::{alpha, skin, theme, Theme};
+use crate::theme::{skin, theme, Theme};
 use crate::widgets::controls::Eject;
 use crate::widgets::truot;
-use crate::widgets::{label, mono_label, mono_text, ui_text};
+use crate::widgets::{label, mono_label, mono_text, tip, ui_text};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -519,13 +519,13 @@ impl Tray {
                 );
             }
             for b in &h.apps {
-                let host = b.act.as_ref() == "Thoát hẳn";
+                let host = b.act.contains("hẳn"); // app chủ / app nền đang mở file: tắt hẳn, phải bấm hai lần
                 let (text, bad, act): (SharedString, bool, _) = if b.busy {
                     ("Đang đóng".into(), false, None)
                 } else if b.stuck || host {
                     let again = h.armed.as_ref() == Some(&b.id);
-                    let word = if host { "Thoát hẳn" } else { "Buộc tắt" };
-                    (if again { "Bấm lần nữa".into() } else { word.into() }, true, Some(HoldAct::Kill(b.id.clone())))
+                    let word: SharedString = if b.stuck { "Buộc tắt".into() } else { b.act.clone() };
+                    (if again { "Bấm lần nữa".into() } else { word }, true, Some(HoldAct::Kill(b.id.clone())))
                 } else {
                     ("Đóng".into(), false, Some(HoldAct::Close(b.id.clone())))
                 };
@@ -745,11 +745,11 @@ impl RenderOnce for Tray {
                     .when_some(self.on_open.clone(), |d, f| d.on_click(move |_, w, cx| f(w, cx))),
             )
             .child(div().flex_1().min_w(px(4.)))
-            .child(fly_ic("fly-cap", "fly-1", p.t2, self.on_cap.clone()))
-            .child(fly_ic("fly-rec", "fly-2", p.t2, self.on_rec.clone()))
-            .child(fly_ic("fly-boost", "fly-boost", p.t2, self.on_boost.clone()))
-            .when(self.on_expand.is_some(), |d| d.child(fly_ic("fly-max", "fly-max", p.t2, self.on_expand.clone())))
-            .when(self.on_hide.is_some(), |d| d.child(fly_ic("fly-x", "fly-x", p.t2, self.on_hide.clone())));
+            .child(fly_ic("fly-cap", "fly-1", p.t2, self.on_cap.clone()).tooltip(tip("Chụp vùng")))
+            .child(fly_ic("fly-rec", "fly-2", p.t2, self.on_rec.clone()).tooltip(tip("Quay màn hình / dừng quay")))
+            .child(fly_ic("fly-boost", "fly-boost", p.t2, self.on_boost.clone()).tooltip(tip("Dọn nhanh bộ nhớ và file tạm")))
+            .when(self.on_expand.is_some(), |d| d.child(fly_ic("fly-max", "fly-max", p.t2, self.on_expand.clone()).tooltip(tip("Mở cửa sổ chính"))))
+            .when(self.on_hide.is_some(), |d| d.child(fly_ic("fly-x", "fly-x", p.t2, self.on_hide.clone()).tooltip(tip("Ẩn khay"))));
 
         // tên ổ + trạng thái
         let drive = div()
