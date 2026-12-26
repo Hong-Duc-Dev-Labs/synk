@@ -916,6 +916,11 @@ pub fn flat_corners(h: HWND) {
 /// 1.0.11 — cắt cửa sổ khay theo góc bo (vùng vẽ lùi 1 px, bo `r` px logic): ngoài góc bo không còn điểm ảnh nào,
 /// kể cả lớp mờ / bóng của Windows 11. Gọi lại sau mỗi lần đổi cỡ.
 pub fn round_region(h: HWND, r: f32, scale: f32) {
+    pill_region(h, 0., r, scale);
+}
+
+/// Như [`round_region`] nhưng bỏ thêm `skip` px logic ở mép trái (thẻ quay đang thu gọn): phần đó không vẽ, không ăn chuột.
+pub fn pill_region(h: HWND, skip: f32, r: f32, scale: f32) {
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
     let Some((c, w)) = client_and_window_rect(h) else { return };
     let (dl, dt) = (c.left - w.left, c.top - w.top);
@@ -923,7 +928,7 @@ pub fn round_region(h: HWND, r: f32, scale: f32) {
     let i = scale.round().max(1.) as i32;
     let d = (2. * r * scale).round() as i32;
     unsafe {
-        let rgn = CreateRoundRectRgn(dl + i, dt + i, dl + cw - i + 1, dt + ch - i + 1, d, d);
+        let rgn = CreateRoundRectRgn(dl + i + (skip * scale).round() as i32, dt + i, dl + cw - i + 1, dt + ch - i + 1, d, d);
         let _ = SetWindowRgn(h, Some(rgn), true); // Windows giữ region, không xoá
     }
 }

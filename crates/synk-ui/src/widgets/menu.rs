@@ -2,7 +2,7 @@
 
 use super::label;
 use crate::icons::icon;
-use crate::theme::{theme, THEMES};
+use crate::theme::{theme, themes};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -50,7 +50,7 @@ impl RenderOnce for ThemeMenu {
         let cur = theme(cx);
         let p = cur.css;
         let pick = self.on_pick.clone();
-        menu_box(cx).children(THEMES.iter().map(|t| {
+        menu_box(cx).children(themes().iter().map(|t| {
             let on = t.id == cur.id;
             let pick = pick.clone();
             let tid = t.id;

@@ -101,6 +101,11 @@ pub fn set_theme(id: char, cx: &mut App) {
     cx.refresh_windows(); // khay / lớp phủ đang mở cũng đổi màu
 }
 
+pub fn set_accent(a: synk_ui::theme::Accent, cx: &mut App) {
+    synk_ui::theme::set_accent(a, cx);
+    cx.global_mut::<CfgG>().0.set_accent(a);
+}
+
 /// Vẽ lại cửa sổ chính nếu đang mở (thiết bị đọc xong, đổi cài đặt…).
 pub fn redraw(cx: &mut App) {
     if let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) {
