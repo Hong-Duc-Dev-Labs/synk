@@ -1,4 +1,10 @@
-﻿## [1.2.2] — 2026-12-27
+﻿## [1.2.3] — 2026-12-27
+
+- **Thiết bị:** pin và trạng thái sạc của chuột tự cập nhật; thẻ nhỏ ở góc màn hình khi cắm, rút, bắt đầu sạc hoặc chuột sắp hết pin.
+- **TP35 / TP35 Pro:** cắm vào thì âm thanh tự chuyển sang tai nghe.
+- **Giao diện:** màu nhấn mặc định mới (chanh); 4 bộ màu S.ynk đứng riêng một hàng.
+
+## [1.2.2] — 2026-12-27
 
 - **Quay màn hình:** thanh quay thu thành thẻ nhỏ ở góc trên bên phải, có sóng âm của tiếng máy và micro; bật hoặc tắt từng nguồn ngay khi đang quay; rê chuột để hiện Tiếng máy và Bỏ video.
 - **Giao diện:** mặc định mới Studio · Tối với màu nhấn xanh nõn và nút trượt Khoá kéo (lựa chọn đã lưu được giữ nguyên); thêm nền Xám, Sáng, Theo máy (đổi theo Windows khi mở lại app) và chọn màu nhấn.
