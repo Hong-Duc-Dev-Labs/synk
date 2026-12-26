@@ -233,6 +233,7 @@ fn main() {
         hethong::init(cx);
         let c = cfg::Cfg::load();
         synk_ui::theme::set_theme(c.theme(), cx);
+        synk_ui::theme::set_accent(c.accent(), cx);
         let mut m = model::Model::new(View::parse(&c.tray_view()), c.wave());
         m.apply_eject(&synk_core::eject::ej_state());
         cx.set_global(m);

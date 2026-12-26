@@ -2,7 +2,7 @@
 
 use super::*;
 use std::time::Duration;
-use synk_ui::theme::THEMES;
+use synk_ui::theme::{Accent, ACCENTS};
 use synk_ui::widgets::controls::Eject;
 use synk_ui::widgets::truot::{self, Kind, Skin, KINDS};
 
@@ -29,12 +29,16 @@ pub fn page(cx: &mut App, w: f32) -> Vec<AnyElement> {
 fn colors(cx: &App) -> Div {
     let cur = theme(cx);
     let p = &cur.css;
-    let cells = THEMES.iter().map(|t| {
-        let (on, id) = (t.id == cur.id, t.id);
+    let (chosen, accent) = synk_ui::theme::choice(cx);
+    let themes = synk_ui::theme::themes();
+    // "Theo máy" vẽ bằng màu của nền đang áp
+    let auto = [(synk_ui::theme::AUTO, "Theo máy", *cur)];
+    let cells = auto.iter().map(|(id, name, t)| (*id, *name, t)).chain(themes.iter().map(|t| (t.id, t.name, t))).map(|(id, name, t)| {
+        let on = id == chosen;
         div()
             .id(("th", id as usize))
-            .flex_1()
-            .min_w_0()
+            .w(px(96.))
+            .flex_none()
             .flex()
             .flex_col()
             .items_center()
@@ -55,10 +59,34 @@ fn colors(cx: &App) -> Div {
                     .child(div().h(px(16.)).rounded(px(5.)).bg(t.css.s2))
                     .child(div().flex().gap(px(4.)).children(t.sw[1..].iter().map(|c| div().size(px(9.)).rounded(px(5.)).bg(*c)))),
             )
-            .child(div().text_center().text_size(px(10.)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).text_color(if on { p.t1 } else { p.t2 }).child(t.name))
+            .child(div().text_center().text_size(px(10.)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).text_color(if on { p.t1 } else { p.t2 }).child(name))
             .on_click(move |_, _, cx| crate::chinh::set_theme(id, cx))
     });
-    card(cx, "Màu giao diện", vec![div().flex().gap(px(12.)).pt(px(8.)).pb(px(4.)).children(cells).into_any_element()])
+    let dots = std::iter::once(None).chain(ACCENTS.iter().map(|c| Some(*c))).map(|c| {
+        let a = c.map_or(Accent::Theme, Accent::Color);
+        let on = match accent {
+            Accent::Default => cur.id == synk_ui::theme::DEFAULT_ID && c == Some(synk_ui::theme::DEFAULT_ACCENT) || cur.id != synk_ui::theme::DEFAULT_ID && c.is_none(),
+            x => x == a,
+        };
+        div()
+            .id(("accent", c.map_or(0, |c| c as usize)))
+            .size(px(26.))
+            .flex_none()
+            .rounded(px(13.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_2()
+            .border_color(if on { p.t1 } else { gpui_kit::rgba(0x00000000) })
+            .cursor_pointer()
+            .child(div().size(px(18.)).rounded(px(9.)).map(|d| match c {
+                Some(c) => d.bg(rgb(c)),
+                None => d.flex().items_center().justify_center().bg(p.s3).text_size(px(10.)).text_color(p.t2).child("A"),
+            }))
+            .on_click(move |_, _, cx| crate::chinh::set_accent(a, cx))
+    });
+    let accents = div().flex().items_center().gap(px(8.)).pt(px(10.)).pb(px(4.)).child(div().w(px(96.)).text_size(px(11.)).text_color(p.t2).child("Màu nhấn")).children(dots);
+    card(cx, "Màu giao diện", vec![div().flex().flex_wrap().gap(px(12.)).pt(px(8.)).pb(px(4.)).children(cells).into_any_element(), accents.into_any_element()])
 }
 
 fn sliders(cx: &App, w: f32) -> Div {

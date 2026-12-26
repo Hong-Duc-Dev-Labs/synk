@@ -41,7 +41,7 @@ impl Cfg {
         }
     }
     pub fn theme(&self) -> char {
-        self.raw.get("theme").and_then(|v| v.as_str()).and_then(|s| s.chars().next()).unwrap_or('b')
+        self.raw.get("theme").and_then(|v| v.as_str()).and_then(|s| s.chars().next()).unwrap_or(synk_ui::theme::DEFAULT_ID)
     }
     /// màn chấm khay; mặc định CPU (người dùng chọn 08/12, state.svelte.ts trayView)
     pub fn tray_view(&self) -> String {
@@ -75,6 +75,16 @@ impl Cfg {
 impl Cfg {
     pub fn set_theme(&mut self, id: char) {
         self.raw.insert("theme".into(), json!(id.to_string()));
+        self.save();
+    }
+    pub fn accent(&self) -> synk_ui::theme::Accent {
+        synk_ui::theme::Accent::parse(self.raw.get("accent").and_then(|v| v.as_str()))
+    }
+    pub fn set_accent(&mut self, a: synk_ui::theme::Accent) {
+        match a.key() {
+            Some(k) => self.raw.insert("accent".into(), json!(k)),
+            None => self.raw.remove("accent"),
+        };
         self.save();
     }
     /// Kiểu nút trượt tháo ổ (Cài đặt › Giao diện)
