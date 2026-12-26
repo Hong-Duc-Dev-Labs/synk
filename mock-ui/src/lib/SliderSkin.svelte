@@ -4,8 +4,8 @@
   import { Tween } from 'svelte/motion';
   import { cubicOut } from 'svelte/easing';
   import type { SliderKind } from './kieutruot.svelte';
-  let { kind, onfull, onlocked, onshake, label, doneText = 'ĐÃ NGẮT', off = false, blocked = false, done = false, busy = false, shake = false }:
-    { kind: Exclude<SliderKind, 'dot'>; onfull: () => void; onlocked?: () => void; onshake: () => void; label: string; doneText?: string;
+  let { kind, onfull, onlocked, onshake, label, off = false, blocked = false, done = false, busy = false, shake = false }:
+    { kind: Exclude<SliderKind, 'dot' | 'coin' | 'eraser' | 'zip' | 'chomp' | 'snake' | 'jump'>; onfull: () => void; onlocked?: () => void; onshake: () => void; label: string;
       off?: boolean; blocked?: boolean; done?: boolean; busy?: boolean; shake?: boolean } = $props();
   const uid = $props.id();
   let el: HTMLDivElement;
@@ -17,7 +17,7 @@
   const c = $derived(H / 2);
   const fs = $derived(H >= 46 ? 13 : 11);
   /** quãng nút đi được */
-  const span = $derived(kind === 'zip' ? W - 34 : kind === 'coin' ? W - 44 : W - H * 1.05);
+  const span = $derived(W - H * 1.05);
 
   function down(e: PointerEvent) {
     if (done || busy) { onlocked?.(); return; }
@@ -32,17 +32,6 @@
     else if (moved < 0.03) pos.set(0.1, { duration: 160 }).then(() => { if (!drag) pos.set(done || busy ? 1 : 0); });   // bấm nhẹ = nhích cho biết là kéo được
   }
 
-  /* khoá kéo */
-  const zx = $derived(14 + p * span);
-  const gape = $derived(`M${zx} ${c} C${zx + W * 0.08} ${H * 0.16} ${zx + W * 0.2} 4 ${Math.max(zx + W * 0.36, W + 8)} 4 L${Math.max(zx + W * 0.36, W + 8)} ${H - 4} C${zx + W * 0.2} ${H - 4} ${zx + W * 0.08} ${H * 0.84} ${zx} ${c}Z`);
-  /* đồng xu */
-  const r = $derived(H * 0.36);
-  const slot = $derived(W - H * 0.42);
-  const cx = $derived(H * 0.12 + r + p * (slot + r - H * 0.12 - r));
-  /* cục tẩy */
-  const ew = $derived(H * 0.78), eh = $derived(H * 0.5);
-  const ex = $derived(H * 0.16 + p * (W - H * 0.32 - ew));
-  const CRUMBS = Array.from({ length: 26 }, (_, i) => ({ a: (i + 0.5) / 26, y: ((i * 37) % 23) / 23, s: 0.7 + ((i * 13) % 5) / 5 }));
   /* cáp */
   const ux = $derived(H * 0.72 + p * (W - H * 1.75));
   /* tên lửa */
@@ -58,63 +47,7 @@
       <text {x} y={c} dy=".35em" text-anchor="middle" font-size={fs} font-weight="600" {fill}>{#if blocked && t === label}<tspan fill="#ff5a5a" font-size={fs - 3}>● </tspan>{/if}{t}</text>
     {/snippet}
 
-    {#if kind === 'zip'}
-      <defs>
-        <clipPath id="{uid}g"><path d={gape} /></clipPath>
-        <clipPath id="{uid}l"><rect width={zx} height={H} /></clipPath>
-        <linearGradient id="{uid}m" x2="0" y2="1"><stop stop-color="#f4f4f1" /><stop offset=".5" stop-color="#a9aaa6" /><stop offset="1" stop-color="#6d6e6b" /></linearGradient>
-        <pattern id="{uid}f" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4L4 0" stroke="#000" stroke-opacity=".13" /></pattern>
-      </defs>
-      <rect width={W} height={H} fill="#5b7440" /><rect width={W} height={H} fill="url(#{uid}f)" />
-      {#each [0.17, 0.42, 0.66, 0.88] as f, i}<path d="M{W * f} 0q{6 + i * 2} {H * 0.22} {-4 + i * 3} {H * 0.4}M{W * f + 14} {H}q{-8 + i} {-H * 0.2} {5 - i * 2} {-H * 0.38}" stroke="#2c3b1c" stroke-opacity=".35" stroke-width="2.5" fill="none" stroke-linecap="round" />{/each}
-      <g clip-path="url(#{uid}l)"><text x={W / 2} y={c} dy=".36em" text-anchor="middle" font-size={H * 0.5} font-weight="700" letter-spacing="1" fill="#e6e2c6" opacity=".92">{doneText}</text></g>
-      <path d={gape} fill="#e2501c" />
-      <g clip-path="url(#{uid}g)"><rect width={W} height={H * 0.24} fill="#8f2a08" opacity=".35" />{@render words('#fff', label, W / 2 + 8)}</g>
-      <path d={gape} fill="none" stroke="#33421f" stroke-width="4.5" /><path d={gape} fill="none" stroke="#e9e9e4" stroke-width="3.4" stroke-dasharray="1.7 1.7" />
-      <path d="M0 {c}H{zx}" stroke="#33421f" stroke-width="5.5" /><path d="M0 {c}H{zx}" stroke="#dcdcd7" stroke-width="4" stroke-dasharray="1.8 1.5" />
-      <g transform="translate({zx} {c})" class="grab">
-        <path d="M-13 -4L3 -8.500Q8 -9 8 -4V4Q8 9 3 8.500L-13 4Z" fill="url(#{uid}m)" stroke="#4b4c49" stroke-width=".8" />
-        <path d="M-8 -1.500H2" stroke="#fff" stroke-opacity=".7" />
-        <rect x="1" y="-3.500" width="21" height="7" rx="3.500" fill="url(#{uid}m)" stroke="#4b4c49" stroke-width=".8" /><rect x="13" y="-1.500" width="6" height="3" rx="1.500" fill="#e2501c" />
-      </g>
-
-    {:else if kind === 'coin'}
-      <defs>
-        <clipPath id="{uid}s"><rect width={slot} height={H} /></clipPath>
-        <clipPath id="{uid}a"><rect width={cx} height={H} /></clipPath><clipPath id="{uid}b"><rect x={cx} width={W} height={H} /></clipPath>
-        <linearGradient id="{uid}t" x2="0" y2="1"><stop stop-color="#1c2670" /><stop offset=".35" stop-color="#2a3794" /><stop offset="1" stop-color="#3243a8" /></linearGradient>
-        <radialGradient id="{uid}c" cx=".35" cy=".3"><stop stop-color="#ffeeb0" /><stop offset=".5" stop-color="#d9b04c" /><stop offset="1" stop-color="#8a6420" /></radialGradient>
-      </defs>
-      <rect width={W} height={H} fill="url(#{uid}t)" /><rect x="1.500" y="1.500" width={W - 3} height={H - 3} rx={H / 2} fill="none" stroke="#5a6bd6" stroke-opacity=".5" stroke-width="2" />
-      <g clip-path="url(#{uid}b)">{@render words('#fff', done || busy ? '' : label)}</g>
-      <g clip-path="url(#{uid}a)">{@render words('#ffdf8a', label)}</g>
-      <rect x={slot - 3} y={H * 0.16} width="6" height={H * 0.68} rx="3" fill="#0a0d24" stroke="#c9a64a" stroke-width="1.2" />
-      <g clip-path="url(#{uid}s)">
-        <circle cx={cx + 1.5} cy={c + 2.5} {r} fill="#000" opacity=".35" />
-        <g transform="translate({cx} {c}) rotate({((cx / r) * 180) / Math.PI})">
-          <circle {r} fill="url(#{uid}c)" stroke="#7b5a1c" /><circle r={r * 0.95} fill="none" stroke="#7b5a1c" stroke-width="1.6" stroke-dasharray="1 1.4" opacity=".6" />
-          <circle r={r * 0.72} fill="none" stroke="#fff0b8" stroke-opacity=".7" />
-          <text dy=".36em" text-anchor="middle" font-size={r * 1.05} font-weight="700" fill="#765318">S</text>
-        </g>
-      </g>
-
-    {:else if kind === 'eraser'}
-      <defs>
-        <linearGradient id="{uid}b" x2="0" y2="1"><stop stop-color="#e4e2d8" /><stop offset=".3" stop-color="#f6f5ee" /></linearGradient>
-        <linearGradient id="{uid}w" gradientUnits="userSpaceOnUse" x1={ex + ew * 0.3} x2={ex + ew * 0.95}><stop stop-color="#000" /><stop offset="1" stop-color="#fff" /></linearGradient>
-        <mask id="{uid}m"><rect width={W} height={H} fill="url(#{uid}w)" /></mask>
-      </defs>
-      <rect width={W} height={H} fill="url(#{uid}b)" />
-      {#if done || busy}{@render words('#4a4a45', label)}{:else}<g mask="url(#{uid}m)">{@render words('#4a4a45', label)}</g>{/if}
-      {#if !done && !busy}{#each CRUMBS as k}{#if k.a * (W - H) + 8 < ex}<circle cx={k.a * (W - H) + 8} cy={H * 0.2 + k.y * H * 0.64} r={k.s} fill="#c96a78" />{/if}{/each}{/if}
-      <g transform="translate({ex} {c - eh / 2}) rotate({-4 + Math.sin(p * 34) * (p > 0 && p < 1 ? 8 : 0)} {ew / 2} {eh / 2})">
-        <path d="M4 {eh + 3}H{ew + 2}q3 0 3 -3V6" stroke="#000" stroke-opacity=".18" stroke-width="5" fill="none" />
-        <path d="M{ew - 1} 2l5 3v{eh - 3}l-5 3zM2 {eh - 1}l5 5H{ew + 2}l-3 -5z" fill="#a94a5b" />
-        <rect width={ew} height={eh} rx="3.500" fill="#e5808f" /><path d="M3 1.500H{ew - 3}" stroke="#ffc3cb" stroke-width="1.6" stroke-linecap="round" />
-        <text x={ew / 2} y={eh / 2} dy=".34em" text-anchor="middle" font-size={H * 0.24} font-weight="700" fill="#a94a5b">tẩy</text>
-      </g>
-
-    {:else if kind === 'usb'}
+    {#if kind === 'usb'}
       <defs>
         <linearGradient id="{uid}p" x2="0" y2="1"><stop stop-color="#f1f3f4" /><stop offset=".5" stop-color="#b4babf" /><stop offset="1" stop-color="#7d848a" /></linearGradient>
         <linearGradient id="{uid}h" x2="0" y2="1"><stop stop-color="#55585f" /><stop offset="1" stop-color="#1f2126" /></linearGradient>

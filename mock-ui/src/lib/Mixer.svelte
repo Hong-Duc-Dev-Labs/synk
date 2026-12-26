@@ -53,6 +53,12 @@
     <div class="spec" class:idle={!playing} aria-hidden="true">
     {#each spec as v, i}<i style="height:{Math.max(6, v * 100)}%;--h:{150 - i * 4}"></i>{/each}
     </div>
+    <span class="apps">
+      {#each src as s (s.id)}
+        <button class="ic" class:mute={s.muted} class:live={s.peak > 0.05} style="background:{s.bg};color:{s.fg}" onclick={() => (s.muted = !s.muted)} onwheel={e => wheel(e, s)}
+          title="{s.name} · {s.muted ? 'đã tắt tiếng' : s.vol} — bấm để tắt / bật, lăn chuột chỉnh âm lượng">{s.short}</button>
+      {/each}
+    </span>
     <span class="out" title="Thiết bị phát mặc định">{out ? out.name.split('(')[0].trim() : 'Loa mặc định'}</span>
   </div>
   <div class="mrow master">
@@ -91,6 +97,9 @@
   .mx-h b{font-size:13px;font-weight:600}
   .n{font:400 10px var(--mono);color:var(--t3)}
   .sp{flex:1}
+  .apps{display:none;gap:3px;flex:none}
+  .apps .ic{width:18px;height:18px;border-radius:6px;font-size:9px}
+  .apps .ic.mute{opacity:.35}
   .out{font-size:10px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:50%}
   .list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:4px}
   .mrow{display:grid;grid-template-columns:24px minmax(0,1fr) minmax(60px,1.1fr) 24px;align-items:center;gap:8px;flex:none}

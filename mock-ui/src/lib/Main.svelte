@@ -9,6 +9,7 @@
   import CatIco from './CatIco.svelte';
   import EcoMenu from './EcoMenu.svelte';
   import Clean from './Clean.svelte';
+  import DiskMap from './DiskMap.svelte';
   import Capture from './Capture.svelte';
   import { CAT, CAT2 } from './lcd';
   import Logo from './Logo.svelte';
@@ -29,6 +30,8 @@
   import Devices from './Devices.svelte';   // 09/12 thử trước bản GPUI
   import { D as DV, DEVICES, ensureRead as devRead, refresh as devRefresh, devStatus, openDev, type DevId } from './thietbi.svelte';
   import { IMG, CARD } from './devimg';
+  import DevPic from './DevPic.svelte';
+  import { xepThe } from './xep-the';
   import Pin from './Pin.svelte';
   import SsdStat from './SsdStat.svelte';
   import DevQuick from './DevQuick.svelte';
@@ -42,10 +45,11 @@
   startKeyviz();
   import { E, active, isTool, killTools, pillOf, resolve, kill, closeAll, closeAllForce, canFocus, focusApp, revealPath, rescan, tryEject, reconnect, nudgeReconnect } from './eject.svelte';
 
-  let pane = $state<'drive' | 'cap' | 'clean' | 'dev' | 'keys' | 'pr' | 'set' | 'fm'>('drive');
+  let pane = $state<'drive' | 'cap' | 'clean' | 'disk' | 'dev' | 'keys' | 'pr' | 'set' | 'fm'>('drive');
   let detail = $state<View | null>(null);
   /** đổi tab: luôn đóng bảng chi tiết (CPU/GPU/RAM/SSD/Mạng) — nó phủ lên cả tab Chụp / Dọn dẹp */
-  const go = (p: typeof pane) => { pane = p; detail = null; };
+  let setOpen = $state(false);   // Cài đặt là popup nổi trên tab đang mở
+  const go = (p: typeof pane) => { if (p === 'set') { setOpen = true; return; } setOpen = false; pane = p; detail = null; };
   $effect(() => { S.drive?.letter; syncFontsDrive(); });   // 0.9 font đi theo ổ: cắm ổ → nạp, rút → dọn
   $effect(() => { S.drive?.letter; syncMediaDrive(); });   // 0.9 kiểm tra media Premiere: cắm ổ → quét ngầm
   const goFonts = () => go('fm');
@@ -55,7 +59,7 @@
   /** khay nhờ mở tab (vd. nút Tăng tốc → Dọn dẹp): đọc synk.openPane trong localStorage chung */
   const takePane = () => {
     const p = localStorage.getItem('synk.openPane');
-    if (p) { localStorage.removeItem('synk.openPane'); if (['drive', 'cap', 'clean', 'dev', 'keys', 'pr', 'set', 'fm'].includes(p)) go(p as typeof pane); }
+    if (p) { localStorage.removeItem('synk.openPane'); if (['drive', 'cap', 'clean', 'disk', 'dev', 'keys', 'pr', 'set', 'fm'].includes(p)) go(p as typeof pane); }
   };
   $effect(() => {
     takePane();
@@ -171,6 +175,7 @@
       <button class:on={pane === 'drive'} onclick={() => go('drive')} title="Trang chủ — ổ USB, tháo an toàn, CPU / GPU / RAM / mạng"><svg viewBox="0 0 24 24"><path d="M3.5 10.5l8.5-7 8.5 7v9a1 1 0 0 1-1 1h-4.5v-6a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v6H4.5a1 1 0 0 1-1-1z"/></svg><span>Trang chủ</span></button>
       <button class:on={pane === 'cap'} onclick={() => go('cap')} title="Chụp màn hình · quay video · lịch sử"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13.5" rx="3"/><path d="M8.5 7l1.4-2.5h4.2L15.5 7"/><circle cx="12" cy="13.7" r="3.4"/></svg><span>Chụp</span></button>
       <button class:on={pane === 'clean'} onclick={() => go('clean')} title="Dọn dẹp sâu · tăng tốc · app khởi động"><svg viewBox="0 0 24 24"><path d="M15 3.5l5.5 5.5M13 5.5l5.5 5.5-8 8H5v-5.5z"/><path d="M9 9.5l5.5 5.5"/></svg><span>Dọn dẹp</span></button>
+      <button class:on={pane === 'disk'} onclick={() => go('disk')} title="Dung lượng — xem ổ và thư mục nào chiếm chỗ"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="10" height="18" rx="2"/><rect x="16" y="3" width="5" height="9" rx="1.5"/><rect x="16" y="15" width="5" height="6" rx="1.5"/></svg><span>Dung lượng</span></button>
       <button class:on={pane === 'dev'} onclick={() => go('dev')} title="Thiết bị — chuột Razer, DAC TP35, âm lượng mic / loa"><svg viewBox="0 0 24 24"><rect x="5.5" y="3" width="9" height="15" rx="4.5"/><path d="M10 3v5M18 9.5a3.5 3.5 0 0 1 0 5M20 7.5a6.5 6.5 0 0 1 0 9M10 18v3"/></svg><span>Thiết bị</span></button>
       <button class:on={pane === 'keys'} onclick={() => go('keys')} title="Hiện phím / chuột khi quay màn hình hướng dẫn"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h1M10 10h1M14 10h1M18 10h0M7 14h10"/></svg><span>Hiện phím</span></button>
       <button class:on={pane === 'pr'} onclick={() => go('pr')} title="Chuyển project Premiere Pr 2022 ⇄ Pr 2026"><svg viewBox="0 0 24 24"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5M9 16.5l2-2-2-2M13 16.5h2.5"/></svg><span>Premiere</span></button>
@@ -183,7 +188,7 @@
     <button class="wbtn" class:turning={reloading} onclick={reloadAll} title="Tải lại — quét lại thiết bị, app đang giữ ổ và thông tin ổ" aria-label="Tải lại"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
     <button class="wbtn" onclick={() => goSet('about')} title="Phiên bản và cập nhật" aria-label="Cập nhật"><svg viewBox="0 0 24 24"><path d="M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5"/></svg></button>
     {#if pane === 'drive'}<BentoMenu />{/if}
-    <button class="wbtn gear" class:on={pane === 'set'} onclick={() => (pane === 'set' ? go('drive') : goSet('ui'))} title="Cài đặt · phiên bản · có gì mới" aria-label="Cài đặt"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <button class="wbtn gear" class:on={setOpen} onclick={() => (setOpen ? (setOpen = false) : goSet('ui'))} title="Cài đặt · phiên bản · có gì mới" aria-label="Cài đặt"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <button class="wbtn" onclick={() => win('min')} title="Thu nhỏ" aria-label="Thu nhỏ"><svg class="wi" viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
     <button class="wbtn" onclick={() => win('max')} title="Phóng to / thu lại" aria-label="Phóng to"><svg class="wi" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2"/></svg></button>
     <button class="wbtn x" onclick={() => win('close')} title="Ẩn xuống khay (S.ynk vẫn chạy)" aria-label="Đóng"><svg class="wi" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
@@ -194,6 +199,8 @@
   <div class="body bento-body"><Bento {tile} /></div>
   {:else if pane === 'clean'}
   <Clean />
+  {:else if pane === 'disk'}
+  <DiskMap />
   {:else if pane === 'dev'}
   <Devices />
   {:else if pane === 'keys'}
@@ -202,8 +209,6 @@
   <PrPane />
   {:else if pane === 'fm'}
   <FontManager onClose={() => go('drive')} />
-  {:else if pane === 'set'}
-  <Settings bind:tab={setTab} onClose={() => go('drive')} onHienPhim={() => go('keys')} onFonts={() => go('fm')} onKeys={() => { go('cap'); setTimeout(() => document.querySelector('.cp-set')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); }} />
   {:else}
   <Capture />
   {/if}
@@ -211,6 +216,14 @@
   {#if detail}<Detail bind:cur={detail} />{/if}
   <MediaCheck />
   <Dialog />
+  {#if setOpen}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="sdlg-back" onclick={e => { if (e.target === e.currentTarget) setOpen = false; }}>
+      <div class="sdlg" role="dialog" aria-modal="true" aria-label="Cài đặt">
+        <Settings bind:tab={setTab} onClose={() => (setOpen = false)} onHienPhim={() => go('keys')} onFonts={() => go('fm')} onKeys={() => { go('cap'); setTimeout(() => document.querySelector('.cp-set')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); }} />
+      </div>
+    </div>
+  {/if}
   {#if pane !== 'keys'}<KeyViz />{/if}
   {#if toast}<div class="pill warn toast"><i></i>{toast}</div>{/if}
 </div>
@@ -245,8 +258,8 @@
               {@const st = devStatus(x.id)}
               <!-- bấm chỗ nào trên thẻ cũng mở trang thiết bị (trừ các nút nhanh); bàn phím đã có nút ảnh / tên -->
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-              <div class="dcard" onclick={e => { if (!(e.target as HTMLElement).closest('button, .dq')) toDev(x.id); }}>
-                <button class="pic" onclick={() => toDev(x.id)} title="{x.brand} {x.name} — mở trong tab Thiết bị"><img src={CARD[x.id]} alt="" draggable="false" /></button>
+              <div class="dcard" use:xepThe={x.id} onclick={e => { if (!(e.target as HTMLElement).closest('button, .dq')) toDev(x.id); }}>
+                <button class="pic" onclick={() => toDev(x.id)} title="{x.brand} {x.name} — mở trong tab Thiết bị"><DevPic id={x.id} /></button>
                 <!-- 1.0.21: chữ + trạng thái + nút nhanh sang BÊN PHẢI ảnh (thẻ ngang, gọn) -->
                 <div class="dinfo">
                   <button class="dn" onclick={() => toDev(x.id)}><b>{x.name}</b><span>{x.brand}</span></button>

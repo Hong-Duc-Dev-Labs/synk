@@ -22,8 +22,8 @@
   .aura{position:absolute;left:30%;top:6%;width:40%;height:40%;border-radius:50%;filter:blur(26px);opacity:.55;pointer-events:none;transition:opacity .3s}
   .floor{position:absolute;left:22%;bottom:4%;width:56%;height:9%;border-radius:50%;filter:blur(14px);opacity:.35;pointer-events:none}
   .aura.off,.floor.off{opacity:0}
-  /* vùng lưới đèn trong ảnh 500×500: x 178–322, y 52–216 */
-  .tint{position:absolute;left:35.6%;top:10.4%;width:28.8%;height:32.8%;border-radius:999px 999px 18% 18% / 34% 34% 8% 8%;mix-blend-mode:color;pointer-events:none;transition:opacity .2s}
+  /* vùng lưới đèn trong ảnh 500×500: x 204–297, y 72–212, đỉnh vòm. Bo góc ghi theo % để trình duyệt không co hết thành góc vuông. */
+  .tint{position:absolute;left:40.8%;top:14.4%;width:18.6%;height:28.2%;border-radius:50% 50% 10% 10% / 27% 27% 5% 5%;mix-blend-mode:color;pointer-events:none;transition:opacity .2s}
   .tint.off{background:#000 !important;mix-blend-mode:multiply;opacity:.85}
-  .mute{position:absolute;left:44%;top:9.6%;width:12%;height:2.4%;border-radius:999px;background:#ff3b30;box-shadow:0 0 10px #ff3b30;pointer-events:none}
+  .mute{position:absolute;left:44%;top:13.6%;width:12%;height:2.4%;border-radius:999px;background:#ff3b30;box-shadow:0 0 10px #ff3b30;pointer-events:none}
 </style>

@@ -4,7 +4,11 @@
 // Đổi chủ đề = lưu localStorage (dùng chung cho cửa sổ chính + khay) rồi tải lại → mọi canvas/CSS đồng bộ.
 import { C, CAT, CAT2, T, type Cat } from './lcd';
 
-export type ThemeId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f';
+export type ThemeId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h';
+/** "auto" = Theo máy: Sáng hoặc Tối theo Windows */
+export type ThemeChoice = ThemeId | 'auto';
+export const ACCENTS = ['#32c879', '#44bb77', '#b8ee8a', '#d984f7', '#64d5f0', '#eb947f', '#f5ee30'];
+export const UI_SCALES = [0.86, 0.93, 1, 1.08];
 type Theme = { name: string; hint: string; sw: string[]; css?: Record<string, string>; C?: Partial<typeof C>; CAT?: Cat; CAT2?: Cat; T?: Partial<typeof T> };
 
 export const THEMES: Record<ThemeId, Theme> = {
@@ -64,13 +68,44 @@ export const THEMES: Record<ThemeId, Theme> = {
     CAT2: { cpu: '#b5efcd', gpu: '#f0ccfc', ram: '#c3eefa', ssd: '#f8d3ca', net: '#e2f9d0' },
     T: { lcdBg: '#072625', smallBg: '#0a302f', sep: '#164441', idle: '#1f5b57', axis: '#7ba39b', grid: 'rgba(255,255,255,.07)', tipBg: '#144946' },
   },
+  g: {
+    name: 'Studio · Xám', hint: 'Xám trung tính, giống Mạc Họa Kỳ Studio', sw: ['#3d3d3d', '#32c879', '#d984f7', '#64d5f0'],
+    css: { '--bg': '#2b2b2b', '--s1': '#333333', '--s2': '#3d3d3d', '--s3': '#4a4a4a', '--line': '#474747', '--line2': '#585858',
+      '--t1': '#f5f5f5', '--t2': '#c7c7c7', '--t3': '#a9a9a9', '--ok': '#3fd68a', '--acc': '#e09af8', '--dot-off': '#474747', '--lcd-bg': '#313131' },
+    C: { ok: '#3fd68a', off: '#424242', acc: '#e09af8' },
+    CAT: { cpu: '#3fd68a', gpu: '#e09af8', ram: '#72dcf5', ssd: '#f29f8c', net: '#bff195' },
+    CAT2: { cpu: '#b5efcd', gpu: '#f0ccfc', ram: '#c3eefa', ssd: '#f8d3ca', net: '#e2f9d0' },
+    T: { lcdBg: '#313131', smallBg: '#333333', sep: '#474747', idle: '#5c5c5c', axis: '#9a9a9a', grid: 'rgba(255,255,255,.09)', tipBg: '#4a4a4a' },
+  },
+  h: {
+    name: 'Studio · Sáng', hint: 'Nền sáng, giống Mạc Họa Kỳ Studio', sw: ['#ffffff', '#1f9d5f', '#9333ea', '#0e7fb8'],
+    css: { '--bg': '#e9e9ec', '--s1': '#f6f6f7', '--s2': '#ffffff', '--s3': '#ededf0', '--line': '#e1e1e5', '--line2': '#cfcfd6',
+      '--t1': '#18181b', '--t2': '#4b4b53', '--t3': '#6b6b74', '--ok': '#178a52', '--acc': '#8b2fd6', '--dot-off': '#e6e6ea', '--lcd-bg': '#ffffff' },
+    C: { ok: '#178a52', off: '#e6e6ea', acc: '#8b2fd6' },
+    CAT: { cpu: '#178a52', gpu: '#8b2fd6', ram: '#0b77ad', ssd: '#c4503a', net: '#4f8a16' },
+    CAT2: { cpu: '#86d3ad', gpu: '#cfa4ee', ram: '#8ec9e4', ssd: '#ecb0a5', net: '#b4d48f' },
+    T: { lcdBg: '#ffffff', smallBg: '#f6f6f7', sep: '#e1e1e5', idle: '#c4c4cc', axis: '#7b7b84', grid: 'rgba(0,0,0,.09)', tipBg: '#ffffff', tipText: '#18181b', tipDim: '#6b6b74', digit: '#18181b' },
+  },
 };
 
 const KEY = 'synk-theme';
+const ACC = 'synk-accent';
+const SCALE = 'synk-scale';
+const sysLight = matchMedia('(prefers-color-scheme: light)');
+export function themeChoice(): ThemeChoice {
+  const v = localStorage.getItem(KEY);
+  return v === 'auto' || (v && v in THEMES) ? (v as ThemeChoice) : 'e';
+}
+/** chưa chọn gì = xanh nõn; nền sáng giữ màu của chủ đề cho đủ tương phản. '' = người dùng chọn "theo chủ đề". */
+export const accent = () => localStorage.getItem(ACC) ?? (currentTheme() === 'h' ? '' : '#b8ee8a');
+export const uiScale = () => { const n = Number(localStorage.getItem(SCALE) ?? 2); return n >= 0 && n < UI_SCALES.length ? n : 2; };
+/** cỡ giao diện: đổi ngay, không cần tải lại */
+export function setUiScale(n: number) { localStorage.setItem(SCALE, String(n)); document.getElementById('app')!.style.zoom = String(UI_SCALES[n]); }
 export function currentTheme(): ThemeId {
   const q = new URLSearchParams(location.search).get('theme') as ThemeId | null;
-  const v = q && q in THEMES ? q : (localStorage.getItem(KEY) as ThemeId | null);
-  return v && v in THEMES ? v : 'b';   // mặc định B · Lime + Violet (người dùng chọn 07/12)
+  if (q && q in THEMES) return q;
+  const v = themeChoice();
+  return v === 'auto' ? (sysLight.matches ? 'h' : 'e') : v;   // mặc định Studio · Tối (người dùng chốt 26/12)
 }
 
 /** gọi 1 lần trước khi mount */
@@ -78,12 +113,22 @@ export function applyTheme() {
   const id = currentTheme(), th = THEMES[id];
   document.documentElement.dataset.theme = id;
   document.documentElement.classList.add('th', 'th-' + id);
+  document.documentElement.style.colorScheme = id === 'h' ? 'light' : 'dark';
+  setUiScale(uiScale());
+  sysLight.onchange = () => { if (themeChoice() === 'auto') location.reload(); };
   for (const [k, v] of Object.entries(th.css || {})) document.documentElement.style.setProperty(k, v);
   Object.assign(C, th.C || {}); Object.assign(CAT, th.CAT || {}); Object.assign(CAT2, th.CAT2 || {}); Object.assign(T, th.T || {});
+  const a = accent();   // màu nhấn người dùng chọn đè lên màu của chủ đề
+  if (a) { document.documentElement.style.setProperty('--ok', a); C.ok = a; CAT.cpu = a; }
   for (const [k, v] of Object.entries(CAT)) document.documentElement.style.setProperty('--c-' + k, v);   // màu mục cho CSS (tab Dọn dẹp…)
 }
 
-export async function setTheme(id: ThemeId) {
+export function setAccent(c: string) {
+  localStorage.setItem(ACC, c);
+  return setTheme(themeChoice());   // tải lại để canvas đổi theo
+}
+
+export async function setTheme(id: ThemeChoice) {
   localStorage.setItem(KEY, id);
   if ('__TAURI_INTERNALS__' in window) {   // báo cả khay / cửa sổ chính tải lại (listenTheme)
     const { emit } = await import('@tauri-apps/api/event');
