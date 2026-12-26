@@ -601,7 +601,7 @@ fn spawn_poll(cx: &mut App) {
                 }
                 let Some(tb) = cx.try_global::<Tb>() else { return };
                 let watching = tb.win.is_some() || crate::chinh::is_open(cx) || crate::khay::is_open(cx);
-                if idle >= poll_secs(watching) {
+                if idle >= poll_secs(watching) && !tb.busy && !tb.polling {
                     idle = 0;
                     poll_power(cx);
                 }
