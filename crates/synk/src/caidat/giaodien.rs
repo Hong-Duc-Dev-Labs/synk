@@ -33,7 +33,9 @@ fn colors(cx: &App) -> Div {
     let themes = synk_ui::theme::themes();
     // "Theo máy" vẽ bằng màu của nền đang áp
     let auto = [(synk_ui::theme::AUTO, "Theo máy", *cur)];
-    let cells = auto.iter().map(|(id, name, t)| (*id, *name, t)).chain(themes.iter().map(|t| (t.id, t.name, t))).map(|(id, name, t)| {
+    // bộ màu cũ của S.ynk (a–d) đứng riêng một hàng dưới các chế độ màu
+    let own = |id: char| ('a'..='d').contains(&id);
+    let cell = |(id, name, t): (char, &'static str, &synk_ui::theme::Theme)| {
         let on = id == chosen;
         div()
             .id(("th", id as usize))
@@ -61,7 +63,11 @@ fn colors(cx: &App) -> Div {
             )
             .child(div().text_center().text_size(px(10.)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).text_color(if on { p.t1 } else { p.t2 }).child(name))
             .on_click(move |_, _, cx| crate::chinh::set_theme(id, cx))
-    });
+    };
+    let row = || div().flex().flex_wrap().gap(px(12.)).pb(px(4.));
+    let modes = row().pt(px(8.)).children(auto.iter().map(|(id, name, t)| (*id, *name, t)).chain(themes.iter().filter(|t| !own(t.id)).map(|t| (t.id, t.name, t))).map(cell));
+    let caption = div().pt(px(6.)).pb(px(6.)).text_size(px(11.)).text_color(p.t2).child("Bộ màu S.ynk");
+    let mine = row().children(themes.iter().filter(|t| own(t.id)).map(|t| (t.id, t.name, t)).map(cell));
     let dots = std::iter::once(None).chain(ACCENTS.iter().map(|c| Some(*c))).map(|c| {
         let a = c.map_or(Accent::Theme, Accent::Color);
         let on = match accent {
@@ -86,7 +92,7 @@ fn colors(cx: &App) -> Div {
             .on_click(move |_, _, cx| crate::chinh::set_accent(a, cx))
     });
     let accents = div().flex().items_center().gap(px(8.)).pt(px(10.)).pb(px(4.)).child(div().w(px(96.)).text_size(px(11.)).text_color(p.t2).child("Màu nhấn")).children(dots);
-    card(cx, "Màu giao diện", vec![div().flex().flex_wrap().gap(px(12.)).pt(px(8.)).pb(px(4.)).children(cells).into_any_element(), accents.into_any_element()])
+    card(cx, "Màu giao diện", vec![modes.into_any_element(), caption.into_any_element(), mine.into_any_element(), accents.into_any_element()])
 }
 
 fn sliders(cx: &App, w: f32) -> Div {

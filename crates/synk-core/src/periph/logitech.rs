@@ -126,6 +126,18 @@ impl Rx {
     }
 }
 
+/// Chỉ hỏi pin của chuột ở vị trí `dev`: (phần trăm, đang sạc). None nếu chuột không trả lời.
+pub fn read_battery(pid: u16, dev: u8) -> Option<(u8, bool)> {
+    let rx = Rx::open(pid).ok()?;
+    if let Some(fi) = rx.feature(dev, 0x1004) {
+        let r = rx.call(dev, fi, 1, &[], 600).ok()?;
+        return Some((r[0].min(100), matches!(r[2], 1 | 2 | 3)));
+    }
+    let fi = rx.feature(dev, 0x1000)?;
+    let r = rx.call(dev, fi, 0, &[], 600).ok()?;
+    Some((r[0].min(100), matches!(r[2], 1 | 2 | 3 | 4)))
+}
+
 /// Đọc chuột đầu tiên đang kết nối với đầu thu `pid`.
 pub fn read_info(pid: u16) -> Result<LogiInfo, String> {
     let rx = Rx::open(pid)?;

@@ -336,6 +336,10 @@ pub fn open(cx: &mut App) {
     .detach();
 }
 
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<Chinh>().is_some_and(|c| c.win.is_some())
+}
+
 fn closed(cx: &mut App) {
     cx.default_global::<Chinh>().win = None;
     crate::hienphim::set_preview(cx, false);
