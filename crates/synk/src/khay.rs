@@ -17,6 +17,7 @@ use crate::cfg::{self, Cfg};
 use crate::model::{model, Model};
 use crate::sys::{self, log};
 use synk_ui::screens::tray::{need_h, Hold, HoldAct, Phase, Tray, View};
+use synk_ui::screens::tray_shots::{self, Act as ShotAct};
 
 const GRACE: Duration = Duration::from_millis(350);
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
@@ -37,11 +38,13 @@ pub struct Khay {
     opens: u32,
     /// độ lệch GPUI đặt sai (px vật lý) học được ở lần mở trước → bù vào toạ độ lần sau (khỏi giật sau khung đầu)
     fix: (i32, i32),
+    /// capture to show large as soon as the tray opens
+    want_view: Option<SharedString>,
 }
 impl Global for Khay {}
 impl Default for Khay {
     fn default() -> Self {
-        Self { win: None, opening: false, hidden_at: Instant::now() - Duration::from_secs(5), opens: 0, fix: (0, 0) }
+        Self { win: None, opening: false, hidden_at: Instant::now() - Duration::from_secs(5), opens: 0, fix: (0, 0), want_view: None }
     }
 }
 
@@ -79,6 +82,7 @@ fn closed(cx: &mut App, why: &str) {
     k.win = None;
     k.hidden_at = Instant::now();
     log(format!("an ({why})"));
+    crate::ganday::unload(cx);
     // 3 s sau còn đóng → trả bớt RAM, ghi số đo
     cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -92,6 +96,32 @@ fn closed(cx: &mut App, why: &str) {
         });
     })
     .detach();
+}
+
+/// Visible area of the open tray in physical pixels.
+pub fn rect(cx: &mut App) -> Option<windows::Win32::Foundation::RECT> {
+    let h = cx.default_global::<Khay>().win.clone()?;
+    h.update(cx, |_, window, _| sys::hwnd_of(window).and_then(sys::client_and_window_rect).map(|(c, _)| c)).ok().flatten()
+}
+
+/// Open the tray (if needed) with one capture shown large.
+pub fn show_preview(cx: &mut App, path: String) {
+    let key: SharedString = path.into();
+    if let Some(h) = cx.default_global::<Khay>().win.clone() {
+        let _ = h.update(cx, |t, window, cx| {
+            t.view = Some(key);
+            t.menu = None;
+            if let Some(hw) = sys::hwnd_of(window) {
+                sys::force_front(hw);
+            }
+            cx.notify();
+        });
+        return;
+    }
+    cx.default_global::<Khay>().want_view = Some(key);
+    if !cx.default_global::<Khay>().opening {
+        open(cx, None, Instant::now());
+    }
 }
 
 pub fn open(cx: &mut App, pt: Option<(i32, i32)>, t0: Instant) {
@@ -164,6 +194,13 @@ pub fn open(cx: &mut App, pt: Option<(i32, i32)>, t0: Instant) {
                         let k = cx.default_global::<Khay>();
                         k.fix = (k.fix.0 + d.0, k.fix.1 + d.1);
                     });
+                    // asked for while the window was still being created
+                    if let Some(k) = cx.default_global::<Khay>().want_view.take() {
+                        let _ = handle.update(cx, |t, _, cx| {
+                            t.view = Some(k);
+                            cx.notify();
+                        });
+                    }
                     log(format!("mo #{n}: open_window xong {} ms", t0.elapsed().as_millis()));
                 }
                 Err(e) => log(format!("mo khay LOI: {e}")),
@@ -207,6 +244,11 @@ pub struct TrayWin {
     armed: Option<(SharedString, Instant)>,
     /// chiều cao đã đặt lần gần nhất (px)
     fit_h: f32,
+    /// recent captures: open context menu, item shown large, delete pressed once
+    menu: Option<(SharedString, Point<Pixels>)>,
+    view: Option<SharedString>,
+    armed_del: Option<(SharedString, Instant)>,
+    focus: FocusHandle,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -214,6 +256,10 @@ pub struct TrayWin {
 impl TrayWin {
     fn new(window: &mut Window, cx: &mut Context<Self>, t0: Instant, n: u32) -> Self {
         window.set_window_title("S.ynk · khay");
+        crate::ganday::opened(cx);
+        let view = cx.default_global::<Khay>().want_view.take();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         // bấm ra ngoài → đóng
         let act = cx.observe_window_activation(window, |this, window, cx| {
             let shooting = std::env::args().any(|a| a == "--chup"); // tự chụp: không đóng khi mất tiêu điểm
@@ -264,7 +310,7 @@ impl TrayWin {
                 }
             }
         });
-        Self { t0, n, shown_at: Instant::now(), first: true, grip_hover: false, dragging: false, ej_drag: 0., hold_open: false, armed: None, fit_h: 0., _tasks: vec![anim, scan], _subs: vec![act] }
+        Self { t0, n, shown_at: Instant::now(), first: true, grip_hover: false, dragging: false, ej_drag: 0., hold_open: false, armed: None, fit_h: 0., menu: None, view, armed_del: None, focus, _tasks: vec![anim, scan], _subs: vec![act] }
     }
 
     fn hold(&self, cx: &App) -> Hold {
@@ -281,26 +327,89 @@ impl TrayWin {
         let devs = crate::thietbi::home_devs(cx, false).len();
         let m = model(cx);
         let hold = if m.st.phase == Phase::Live { self.hold(cx) } else { Hold::default() };
-        let want = need_h(devs, &hold, m.st.phase == Phase::Done).max(cx.global::<CfgG>().0.tray_size().1).ceil();
+        let recent = tray_shots::height(f32::from(window.viewport_size().width));
+        let want = need_h(devs, &hold, m.st.phase == Phase::Done, recent).max(cx.global::<CfgG>().0.tray_size().1).ceil();
         if (want - self.fit_h).abs() < 0.5 {
             return;
         }
         self.fit_h = want;
         let Some(hw) = sys::hwnd_of(window) else { return };
-        let Some((cr, wr)) = sys::client_and_window_rect(hw) else { return };
+        let Some((cr, _)) = sys::client_and_window_rect(hw) else { return };
         let s = window.scale_factor();
         let top = sys::monitor_at(Some(((cr.left + cr.right) / 2, (cr.top + cr.bottom) / 2))).map_or(0, |m| m.work.top);
         let h = ((want * s).round() as i32).min(cr.bottom - top - (MARGIN * s) as i32);
         let grow = h - (cr.bottom - cr.top);
         if grow != 0 {
             let hwi = hw.0 as isize;
-            // đổi cỡ sau khi thoát khỏi lượt cập nhật này: SetWindowPos gọi ngược vào GPUI ngay lập tức
-            cx.defer(move |_| unsafe {
+            // SetWindowPos calls straight back into GPUI: from a task of its own, so the app is not borrowed and
+            // the new size is not dropped (`cx.defer` still runs inside an update).
+            cx.spawn(async move |_, _| unsafe {
                 let hw = HWND(hwi as *mut _);
+                // read the position again: it may have been moved since this was decided
+                let Some((cr, wr)) = sys::client_and_window_rect(hw) else { return };
+                let grow = h - (cr.bottom - cr.top);
                 let _ = SetWindowPos(hw, None, wr.left, wr.top - grow, wr.right - wr.left, wr.bottom - wr.top + grow, SWP_NOZORDER | SWP_NOACTIVATE);
                 sys::round_region(hw, 24., s);
-            });
+            })
+            .detach();
         }
+    }
+
+    /// the item whose delete button is in front of the user
+    fn delete_armed(&self) -> bool {
+        let target = self.menu.as_ref().map(|m| &m.0).or(self.view.as_ref());
+        self.armed_del.as_ref().is_some_and(|(k, at)| Some(k) == target && at.elapsed() < ARM)
+    }
+
+    fn on_shot(&mut self, a: ShotAct, cx: &mut Context<Self>) {
+        let armed = self.armed_del.take();
+        match a {
+            ShotAct::Copy(k) => {
+                self.menu = None;
+                crate::ganday::copy(cx, k.to_string());
+            }
+            ShotAct::Menu(k, at) => self.menu = Some((k, at)),
+            ShotAct::CloseMenu => self.menu = None,
+            ShotAct::View(k) => {
+                self.menu = None;
+                self.view = Some(k);
+            }
+            ShotAct::CloseView => self.view = None,
+            ShotAct::Open(k) => {
+                self.menu = None;
+                // the shell may pump messages: call it outside any app update
+                cx.spawn(async move |_, cx| {
+                    if let Err(e) = synk_core::capture::open_file(&k) {
+                        cx.update(|cx| crate::ganday::announce(cx, k.to_string(), e));
+                    }
+                })
+                .detach();
+            }
+            ShotAct::Reveal(k) => {
+                self.menu = None;
+                cx.spawn(async move |_, cx| {
+                    if let Err(e) = synk_core::capture::reveal(&k) {
+                        cx.update(|cx| crate::ganday::announce(cx, k.to_string(), e));
+                    }
+                })
+                .detach();
+            }
+            ShotAct::Delete(k) => {
+                if armed.is_some_and(|(x, at)| x == k && at.elapsed() < ARM) {
+                    log("khay: chuyen anh / video vao thung rac");
+                    self.menu = None;
+                    self.view = None;
+                    crate::ganday::delete(cx, k.to_string());
+                } else {
+                    self.armed_del = Some((k, Instant::now()));
+                }
+            }
+            ShotAct::All => cx.defer(|cx| {
+                crate::chinh::open(cx);
+                crate::chinh::go_tab(cx, "cap");
+            }),
+        }
+        cx.notify();
     }
 
     fn on_hold(&mut self, a: HoldAct, cx: &mut Context<Self>) {
@@ -449,7 +558,13 @@ impl Render for TrayWin {
         let me3 = me.clone();
         let me4 = me.clone();
         let devs = crate::thietbi::home_devs(cx, false);
-        Tray::new(st)
+        let mut recents = crate::ganday::recents(cx);
+        recents.menu = self.menu.clone();
+        recents.view = self.view.clone();
+        recents.armed = self.delete_armed();
+        let me5 = cx.entity();
+        let tray = Tray::new(st)
+            .recents(recents, move |a, _, cx| me5.update(cx, |t, cx| t.on_shot(a, cx)))
             .hold(self.hold(cx), move |a, _, cx| me4.update(cx, |t, cx| t.on_hold(a, cx)))
             .devices(devs)
             .on_dev_act(|a, _, cx| {
@@ -495,7 +610,20 @@ impl Render for TrayWin {
             .grip_on(self.grip_hover || self.dragging)
             .eject_drag(self.ej_drag)
             .on_eject_down(move |max, window, cx| me3.update(cx, |t, cx| t.start_eject_drag(max, window, cx)))
-            .on_reconnect(|_, _| crate::chinh::tray_reconnect())
+            .on_reconnect(|_, _| crate::chinh::tray_reconnect());
+        // Esc closes the menu, then the large view
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|t, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    if t.menu.take().is_none() {
+                        t.view = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(tray)
     }
 }
 

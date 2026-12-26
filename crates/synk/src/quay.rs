@@ -98,6 +98,9 @@ pub fn begin(cx: &mut App, region: Option<[i32; 4]>, restore: Option<HWND>) {
                 crate::chup::say_pub(cx, "Đã bỏ video, còn lấy lại được trong Thùng rác");
             } else if st.err.is_empty() {
                 crate::chup::say_pub(cx, "Đã quay xong, video nằm trong thư viện");
+                if let Some(f) = rec::last_file() {
+                    crate::ganday::captured(cx, f);
+                }
             } else {
                 crate::chup::fail_pub(cx, format!("Không lưu được video: {}", st.err));
             }
