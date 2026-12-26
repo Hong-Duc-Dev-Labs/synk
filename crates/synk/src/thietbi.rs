@@ -63,6 +63,14 @@ pub struct Tb {
     dev_debounce: bool,
     /// đã đọc thiết bị lần đầu (để không báo "đã nhận" cho danh sách sẵn có lúc mở app)
     loaded: bool,
+    /// đang đọc ngầm pin / sạc (không đổi giao diện, chỉ giữ chỗ để lệnh ghi xếp hàng)
+    polling: bool,
+    /// còn nợ một lần đọc lại (cắm / rút đúng lúc đang bận)
+    reread_pending: bool,
+    /// thiết bị đang cắm theo lần quét USB, không phụ thuộc đọc được hay không
+    has_dac: bool,
+    has_seiren: bool,
+    logi_pid: Option<u16>,
 }
 impl Global for Tb {}
 
@@ -130,6 +138,9 @@ pub fn on_device_change(cx: &mut App) {
                 refresh(cx);
             }
         });
+        // thiết bị khởi động chậm (HID / âm thanh chưa sẵn) → đọc lại lặng lẽ thêm một lần
+        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+        cx.update(reread_quiet);
     })
     .detach();
 }
@@ -240,6 +251,7 @@ fn reconcile_sel(tb: &mut Tb) {
 }
 
 pub fn init(cx: &mut App) {
+    spawn_poll(cx);
     let tb = cx.default_global::<Tb>();
     // cờ dev cho `--chup-chinh`: SYNK_TB=tp35:1 → mở sẵn thiết bị tp35, cuộn tới mục thứ 2
     if let Ok(v) = std::env::var("SYNK_TB") {
@@ -296,6 +308,48 @@ fn redraw(cx: &mut App) {
         }
     }
     crate::chinh::redraw(cx); // tab Thiết bị trong cửa sổ chính
+    if cx.global::<Tb>().loaded {
+        let state = present(cx.global::<Tb>());
+        crate::thebao::observe(cx, state);
+    }
+}
+
+/// Những gì đang cắm, cho thẻ báo ở góc màn hình.
+fn present(tb: &Tb) -> crate::thebao::State {
+    use crate::thebao::{Item, State};
+    let item = |key: String, icon: &'static str, name: String, hello: String| Item { key, icon, name, hello };
+    let mut state = State::default();
+    let plugged = |id: &str, icon, name: &str| item(id.to_string(), icon, name.to_string(), "Đã kết nối".into());
+    if tb.logi_pid.is_some() || matches!(tb.logi, Some(Ok(_))) {
+        let name = match &tb.logi {
+            Some(Ok(l)) => l.name.trim_start_matches("Wireless Mouse ").trim_start_matches("Logitech ").to_string(),
+            _ => "Chuột Logitech".into(),
+        };
+        state.items.push(plugged("mx", "mouse", &name));
+    }
+    if tb.mouse_pid.is_some() {
+        state.items.push(plugged("viper", "mouse", "Viper V3 Pro"));
+    }
+    if tb.has_seiren {
+        state.items.push(plugged("seiren", "mic", "Seiren V3 Chroma"));
+    }
+    if tb.has_dac || tb.tp35_plain {
+        state.items.push(plugged("tp35", "dac", if tb.has_dac { "TP35 Pro" } else { "TP35" }));
+    }
+    for d in tb.bt.iter().filter(|d| d.connected) {
+        state.items.push(item(format!("bt:{}", d.addr), "pulse", d.name.clone(), "Đã kết nối Bluetooth".into()));
+    }
+    for d in synk_core::drives::storage(&tb.drives) {
+        let hello = format!("Đã nhận ổ · còn trống {}", gb_text(d.free));
+        state.items.push(item(format!("drv:{}", d.letter), "stack", format!("{} ({}:)", drive_name(&d), d.letter), hello));
+    }
+    if let Some(Ok(m)) = &tb.mouse {
+        state.power.push(("viper".into(), m.battery, m.charging));
+    }
+    if let Some(Ok(l)) = &tb.logi {
+        state.power.push(("mx".into(), l.battery, l.battery.map(|_| l.charging)));
+    }
+    state
 }
 
 /// Mở tab Thiết bị lần đầu → đọc thiết bị (các lần sau giữ kết quả cũ, bấm Đọc lại để đọc mới).
@@ -314,11 +368,12 @@ fn run<T: Send + 'static>(
     done: impl FnOnce(T, &mut Tb) + 'static,
 ) {
     let tb = cx.global_mut::<Tb>();
-    if tb.busy {
+    if tb.busy || tb.polling {
         let what = what.to_string();
+        let label = what.clone();
         tb.queue.push_back(Box::new(move |cx| run(cx, &what, job, done)));
         let n = tb.queue.len();
-        tb.msg = format!("{} (còn {n} việc chờ)", tb.msg.split(" (còn").next().unwrap_or_default());
+        tb.msg = format!("{} (còn {n} việc chờ)", Some(tb.msg.split(" (còn").next().unwrap_or_default()).filter(|m| !m.is_empty()).unwrap_or(&label));
         redraw(cx);
         return;
     }
@@ -334,8 +389,9 @@ fn run<T: Send + 'static>(
             done(r, tb);
             let next = tb.queue.pop_front();
             redraw(cx);
-            if let Some(next) = next {
-                next(cx);
+            match next {
+                Some(next) => next(cx),
+                None => catch_up(cx),
             }
         });
     })
@@ -348,6 +404,9 @@ struct Snapshot {
     mouse: Option<Result<razer::MouseInfo, String>>,
     dac: Option<Result<tp35::DacInfo, String>>,
     tp35_plain: bool,
+    has_dac: bool,
+    has_seiren: bool,
+    logi_pid: Option<u16>,
     audio: Vec<(String, Vec<audio::Endpoint>)>,
     bt: Vec<synk_core::bluetooth::BtDevice>,
     drives: Vec<synk_core::drives::Drive>,
@@ -355,7 +414,8 @@ struct Snapshot {
 
 fn read_all() -> Snapshot {
     let devs = periph::scan();
-    let mouse_pid = devs.iter().find(|d| d.kind == Kind::RazerViperV3Pro).map(|d| d.pid);
+    // cắm cáp thì có cả 00C0 (cáp) lẫn 00C1 (đầu thu): đọc qua cáp
+    let mouse_pid = devs.iter().filter(|d| d.kind == Kind::RazerViperV3Pro).map(|d| d.pid).min();
     let has_dac = devs.iter().any(|d| d.kind == Kind::Tp35Pro);
     let tp35_plain = !has_dac && devs.iter().any(|d| d.kind == Kind::Tp35);
     let logi_pid = devs.iter().find(|d| d.kind == Kind::LogitechReceiver).map(|d| d.pid);
@@ -365,6 +425,9 @@ fn read_all() -> Snapshot {
         mouse: mouse_pid.map(razer::read_info),
         dac: has_dac.then(tp35::read_info),
         tp35_plain,
+        has_dac,
+        has_seiren: devs.iter().any(|d| d.kind == Kind::RazerSeirenV3Chroma),
+        logi_pid,
         audio: devs.iter().filter(|d| !d.audio.is_empty()).map(|d| (d.name.clone(), d.audio.clone())).collect(),
         bt: synk_core::bluetooth::sample(),
         drives: synk_core::drives::list(),
@@ -375,14 +438,23 @@ fn apply(s: Snapshot, tb: &mut Tb) -> Option<String> {
     let old_rows: Vec<(String, String)> = rows(tb).into_iter().map(|r| (r.id.to_string(), r.name)).collect();
     let old_bt: Vec<(String, String)> = tb.bt.iter().map(|d| (d.addr.clone(), d.name.clone())).collect();
     let was_loaded = tb.loaded;
-    tb.logi = s.logi;
+    let logi_missed = s.logi_pid.is_some() && matches!(s.logi, Some(Err(_))) && matches!(tb.logi, Some(Ok(_)));
+    if !logi_missed {
+        tb.logi = s.logi;
+    }
+    tb.logi_pid = s.logi_pid;
+    tb.has_dac = s.has_dac;
+    tb.has_seiren = s.has_seiren;
     tb.bt = s.bt;
     // cờ dev: SYNK_GIA_MX=1 → giả chuột MX (chụp trang MX trên máy không cắm chuột)
     if tb.logi.is_none() && std::env::var_os("SYNK_GIA_MX").is_some() {
         tb.logi = Some(Ok(periph::logitech::LogiInfo { name: "MX Master 3S".into(), battery: Some(80), hosts: Some((3, 1)), shift: Some((2, 12)), idx: 1, ..Default::default() }));
     }
     tb.mouse_pid = s.mouse_pid;
-    tb.mouse = s.mouse;
+    let mouse_missed = s.mouse_pid.is_some() && matches!(s.mouse, Some(Err(_))) && matches!(tb.mouse, Some(Ok(_)));
+    if !mouse_missed {
+        tb.mouse = s.mouse;
+    }
     if !tb.preamp_initialized {
         if let Some(Ok(info)) = &s.dac {
             if let Some(db) = info.preamp_db {
@@ -452,6 +524,163 @@ pub fn refresh(cx: &mut App) {
         let msg = apply(s, tb);
         tb.msg = msg.unwrap_or_else(|| "Đã đọc lại".into());
     });
+}
+
+/// Chạy `job` ngầm: không đổi dòng trạng thái, không làm mờ nút. Lệnh đến trong lúc này xếp hàng như `run`.
+fn run_quiet<T: Send + 'static>(cx: &mut App, job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T, &mut Tb) + 'static) {
+    let tb = cx.global_mut::<Tb>();
+    if tb.busy || tb.polling {
+        return;
+    }
+    tb.polling = true;
+    let task = cx.background_spawn(async move { job() });
+    cx.spawn(async move |cx| {
+        let r = task.await;
+        cx.update(|cx| {
+            let tb = cx.global_mut::<Tb>();
+            tb.polling = false;
+            done(r, tb);
+            let next = tb.queue.pop_front();
+            redraw(cx);
+            match next {
+                Some(next) => next(cx),
+                None => catch_up(cx),
+            }
+        });
+    })
+    .detach();
+}
+
+/// Trả nốt lần đọc lại bị hoãn vì đang bận.
+fn catch_up(cx: &mut App) {
+    if std::mem::take(&mut cx.global_mut::<Tb>().reread_pending) {
+        reread_quiet(cx);
+    }
+}
+
+/// Đọc lại toàn bộ sau khi cắm / rút; chỉ đổi thông báo khi thật sự có thay đổi.
+fn reread_quiet(cx: &mut App) {
+    if cx.try_global::<Tb>().is_none() {
+        return;
+    }
+    let tb = cx.global_mut::<Tb>();
+    if tb.busy || tb.polling {
+        tb.reread_pending = true;
+        return;
+    }
+    run_quiet(cx, read_all, |s, tb| {
+        if let Some(m) = apply(s, tb) {
+            tb.msg = m;
+        }
+    });
+}
+
+/// Số giây giữa hai lần đọc pin / sạc: nhanh khi đang có người xem, thưa khi chỉ còn khay.
+fn poll_secs(watching: bool) -> u64 {
+    if watching {
+        3
+    } else {
+        30
+    }
+}
+
+fn spawn_poll(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut idle = 0u64;
+        let mut secs = 0u64;
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            idle += 1;
+            secs += 1;
+            if secs % 30 == 0 {
+                cx.update(wake_logi);
+            }
+            cx.update(|cx| {
+                if cx.try_global::<Tb>().is_some_and(|tb| !tb.loaded && !tb.busy && !tb.polling) {
+                    reread_quiet(cx); // lần đọc đầu: làm mốc cho thẻ báo cắm / rút
+                }
+                let Some(tb) = cx.try_global::<Tb>() else { return };
+                let watching = tb.win.is_some() || crate::chinh::is_open(cx) || crate::khay::is_open(cx);
+                if idle >= poll_secs(watching) && !tb.busy && !tb.polling {
+                    idle = 0;
+                    poll_power(cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Chuột Logitech còn ngủ lúc mở app: thử đọc đủ cho tới lần thành công đầu (dò 6 vị trí nên làm thưa).
+fn wake_logi(cx: &mut App) {
+    let Some(tb) = cx.try_global::<Tb>() else { return };
+    if !tb.loaded || matches!(tb.logi, Some(Ok(_))) {
+        return;
+    }
+    let Some(pid) = tb.logi_pid else { return };
+    run_quiet(cx, move || periph::logitech::read_info(pid), |r, tb| {
+        if r.is_ok() {
+            tb.logi = Some(r);
+        }
+    });
+}
+
+/// Đọc riêng pin / trạng thái sạc của chuột (nhẹ hơn nhiều so với quét cả máy).
+/// Chuột ngủ hoặc không trả lời thì giữ số cũ.
+fn poll_power(cx: &mut App) {
+    let (mouse_pid, mouse_known, logi) = {
+        let tb = cx.global::<Tb>();
+        if !tb.loaded {
+            return;
+        }
+        let logi = match &tb.logi {
+            Some(Ok(l)) => tb.logi_pid.map(|pid| (pid, l.idx)),
+            _ => None,
+        };
+        (tb.mouse_pid, matches!(tb.mouse, Some(Ok(_))), logi)
+    };
+    if mouse_pid.is_none() && logi.is_none() {
+        return;
+    }
+    run_quiet(
+        cx,
+        move || {
+            // chưa đọc được lần nào thì đọc đủ, có rồi thì chỉ hỏi pin
+            let full = mouse_pid.filter(|_| !mouse_known).map(razer::read_info).and_then(Result::ok);
+            let mouse = mouse_pid.filter(|_| mouse_known).and_then(|pid| razer::Mouse::open(pid).ok()).map(|m| (m.battery(), m.charging()));
+            (full, mouse, logi.and_then(|(pid, idx)| periph::logitech::read_battery(pid, idx)))
+        },
+        |(full, mouse, logi_battery), tb| {
+            if let Some(info) = full {
+                tb.mouse = Some(Ok(info));
+                sync_mouse_stages(tb);
+            }
+            if let (Some((battery, charging)), Some(Ok(info))) = (mouse, tb.mouse.as_mut()) {
+                if battery.is_some() {
+                    info.battery = battery;
+                }
+                if charging.is_some() {
+                    info.charging = charging;
+                }
+                if let Some(b) = info.battery {
+                    let h = &mut tb.mau.ui.bat_hist;
+                    if info.charging == Some(true) {
+                        h.clear();
+                    } else if h.last().is_none_or(|(at, _)| at.elapsed().as_secs() >= 60) {
+                        // giữ lịch sử thưa để ước tính hao pin không bị ngắn lại vì đọc dày
+                        h.push((std::time::Instant::now(), b));
+                        if h.len() > 200 {
+                            h.remove(0);
+                        }
+                    }
+                }
+            }
+            if let (Some((battery, charging)), Some(Ok(l))) = (logi_battery, tb.logi.as_mut()) {
+                l.battery = Some(battery);
+                l.charging = charging;
+            }
+        },
+    );
 }
 
 /// Ghi 1 thứ vào chuột rồi đọc lại tất cả.

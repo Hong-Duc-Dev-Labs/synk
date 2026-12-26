@@ -259,6 +259,12 @@ fn close_card(cx: &mut App) {
     }
 }
 
+/// Screen rectangle of the "copied" card while it is up.
+pub fn card_rect(cx: &mut App) -> Option<windows::Win32::Foundation::RECT> {
+    let h = cx.default_global::<Gd>().card?;
+    h.update(cx, |_, window, _| sys::hwnd_of(window).and_then(sys::client_and_window_rect).map(|(c, _)| c)).ok().flatten()
+}
+
 /// Show the card for `path` at the bottom right corner, above the tray if it is open.
 pub fn announce(cx: &mut App, path: String, title: String) {
     load(cx);
@@ -364,7 +370,7 @@ fn open_card(cx: &mut App, it: Item, title: String, gen: u64) {
 }
 
 /// The card must not take the keyboard away, and must stay out of the next screenshot.
-fn no_activate(h: HWND) {
+pub(crate) fn no_activate(h: HWND) {
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize);

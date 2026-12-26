@@ -26,9 +26,9 @@ pub const DEFAULT_ID: char = 'e';
 /// "Theo máy": nền Studio tối hoặc sáng theo Windows.
 pub const AUTO: char = 'z';
 /// Màu nhấn khi chưa chọn gì (chỉ áp cho chủ đề mặc định).
-pub const DEFAULT_ACCENT: u32 = 0xb8ee8a;
+pub const DEFAULT_ACCENT: u32 = 0xd7f36b;
 /// Màu nhấn chọn được trong Cài đặt (theme.ts ACCENTS).
-pub const ACCENTS: [u32; 7] = [0x32c879, 0x44bb77, 0xb8ee8a, 0xd984f7, 0x64d5f0, 0xeb947f, 0xf5ee30];
+pub const ACCENTS: [u32; 8] = [DEFAULT_ACCENT, 0x32c879, 0x44bb77, 0xb8ee8a, 0xd984f7, 0x64d5f0, 0xeb947f, 0xf5ee30];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Accent {
