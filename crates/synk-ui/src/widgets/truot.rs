@@ -14,8 +14,11 @@ use std::time::{Duration, Instant};
 /// Kiểu nút trượt, lưu trong ui.json (khoá `slider`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum Kind {
-    #[default]
     Dot,
+    Chomp,
+    Snake,
+    Jump,
+    #[default]
     Zip,
     Coin,
     Eraser,
@@ -24,8 +27,11 @@ pub enum Kind {
 }
 
 /// (kiểu, tên, câu giải thích) theo thứ tự hiện trong Cài đặt.
-pub const KINDS: [(Kind, &str, &str); 6] = [
+pub const KINDS: [(Kind, &str, &str); 9] = [
     (Kind::Dot, "Gốc", "Nút tròn, đổi màu theo chủ đề"),
+    (Kind::Chomp, "Ăn chấm", "Nuốt sạch dòng chữ, con bọ đuổi theo"),
+    (Kind::Snake, "Rắn săn mồi", "Ăn táo, càng kéo càng dài"),
+    (Kind::Jump, "Chạy tới cờ", "Đội gạch ra xu, hạ cờ là tháo xong"),
     (Kind::Zip, "Khoá kéo", "Kéo khoá đóng lại, chữ lộ dần trên vải"),
     (Kind::Coin, "Đồng xu", "Lăn đồng xu vào khe"),
     (Kind::Eraser, "Cục tẩy", "Tẩy sạch dòng chữ"),
@@ -37,6 +43,9 @@ impl Kind {
     pub fn key(self) -> &'static str {
         match self {
             Kind::Dot => "dot",
+            Kind::Chomp => "chomp",
+            Kind::Snake => "snake",
+            Kind::Jump => "jump",
             Kind::Zip => "zip",
             Kind::Coin => "coin",
             Kind::Eraser => "eraser",
@@ -52,10 +61,30 @@ impl Kind {
         match self {
             Kind::Zip => w - 34.,
             Kind::Coin => w - 44.,
+            Kind::Chomp | Kind::Jump => w - h * 1.3,
+            Kind::Snake => w - h * 2.15,
             _ => w - h * 1.05,
         }
         .max(1.)
     }
+}
+
+/// Động tác thật của từng kiểu: chữ trên rãnh phải nói đúng việc tay đang làm.
+pub fn wording(k: Kind, text: &str) -> String {
+    let verb = match k {
+        Kind::Dot => return text.to_string(),
+        Kind::Chomp => "ăn hết",
+        Kind::Snake => "lùa rắn",
+        Kind::Jump => "chạy",
+        Kind::Zip => "kéo khoá",
+        Kind::Coin => "lăn xu",
+        Kind::Eraser => "tẩy",
+        Kind::Usb => "rút cáp",
+        Kind::Rocket => "phóng",
+    };
+    let mut cap = verb.chars();
+    let first = cap.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+    text.replace("Trượt để", &format!("{first}{} để", cap.as_str())).replace("trượt để", &format!("{verb} để"))
 }
 
 /// Kiểu đang dùng cho Trang chủ và khay.
@@ -150,7 +179,7 @@ pub struct Skin {
 
 impl Skin {
     pub fn new(id: impl Into<SharedString>, kind: Kind, label: impl Into<SharedString>, w: f32, h: f32) -> Self {
-        Self { id: id.into(), kind, label: label.into(), w: w.max(60.).round(), h, drag: None, rest: false, done: false, blocked: false, off: false, on_down: None }
+        Self { id: id.into(), kind, label: wording(kind, &label.into()).into(), w: w.max(60.).round(), h, drag: None, rest: false, done: false, blocked: false, off: false, on_down: None }
     }
     /// Quãng đang kéo (px); 0 = không kéo.
     pub fn drag(mut self, x: f32) -> Self {
@@ -185,14 +214,18 @@ impl RenderOnce for Skin {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (w, h) = (self.w, self.h);
         let scale = window.scale_factor();
-        let look = Look { kind: self.kind, w, h, label: self.label.clone(), rest: self.rest, done: self.done, blocked: self.blocked };
         let now = Instant::now();
         let slot = cx.default_global::<Slots>().0.entry(self.id.clone()).or_default();
         let p = slot.step(self.drag, if self.rest { 1. } else { 0. }, now);
         let moving = slot.dur > now.saturating_duration_since(slot.at);
         // làm tròn theo nửa điểm ảnh: đứng yên hoặc nhích quá ít thì khỏi dựng lại
         let q = (p * w * scale * 2.).round();
-        let sig = format!("{:?}|{w}|{h}|{scale}|{q}|{}|{}|{}|{}", self.kind, self.label, self.rest, self.done, self.blocked);
+        // đồng hồ cho các kiểu trò chơi: chỉ chạy khi tay đang kéo / nút đang trôi, đứng yên thì khỏi dựng lại
+        static T0: LazyLock<Instant> = LazyLock::new(Instant::now);
+        let live = matches!(self.kind, Kind::Chomp | Kind::Snake | Kind::Jump) && (self.drag.is_some() || moving);
+        let t = if live { (now.saturating_duration_since(*T0).as_millis() / 30 * 30) as f32 } else { 0. };
+        let look = Look { kind: self.kind, w, h, label: self.label.clone(), rest: self.rest, done: self.done, blocked: self.blocked, t };
+        let sig = format!("{:?}|{t}|{w}|{h}|{scale}|{q}|{}|{}|{}|{}", self.kind, self.label, self.rest, self.done, self.blocked);
         let mut image = slot.img.clone();
         if slot.sig != sig || image.is_none() {
             if let Some(new) = raster(&look.svg(p), (w * scale).round() as u32, (h * scale).round() as u32) {
@@ -242,6 +275,14 @@ fn raster(svg: &str, w: u32, h: u32) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(w, h, px)?)])))
 }
 
+fn circle(s: &mut String, x: f32, y: f32, r: f32, fill: &str) {
+    let _ = write!(s, r##"<circle cx="{x}" cy="{y}" r="{r}" fill="{fill}"/>"##);
+}
+
+fn rect(s: &mut String, x: f32, y: f32, w: f32, h: f32, fill: &str) {
+    let _ = write!(s, r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}"/>"##);
+}
+
 /// Mọi thứ quyết định hình vẽ, trừ vị trí nút.
 struct Look {
     kind: Kind,
@@ -251,6 +292,8 @@ struct Look {
     rest: bool,
     done: bool,
     blocked: bool,
+    /// ms; 0 khi đứng yên
+    t: f32,
 }
 
 fn esc(s: &str) -> String {
@@ -269,6 +312,9 @@ impl Look {
         let mut s = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="{FONT_UI}">"#);
         match self.kind {
             Kind::Dot => {}
+            Kind::Chomp => self.chomp(&mut s, p),
+            Kind::Snake => self.snake(&mut s, p),
+            Kind::Jump => self.jump(&mut s, p),
             Kind::Zip => self.zip(&mut s, p),
             Kind::Coin => self.coin(&mut s, p),
             Kind::Eraser => self.eraser(&mut s, p),
@@ -277,6 +323,157 @@ impl Look {
         }
         s.push_str("</svg>");
         s
+    }
+
+    /// "Ăn chấm": con chip xanh nuốt chữ, con bọ đuổi theo (hình vẽ riêng, như GameSkin.svelte).
+    fn chomp(&self, s: &mut String, p: f32) {
+        let (w, h, c, t) = (self.w, self.h, self.h / 2., self.t);
+        let (end, r) = (self.rest, h * 0.3);
+        let x = h * 0.6 + p * self.kind.span(w, h);
+        let _ = write!(s, r##"<rect width="{w}" height="{h}" fill="#070a1f"/>"##);
+        for k in [2.5, 6.5] {
+            let _ = write!(s, r##"<rect x="{k}" y="{k}" width="{}" height="{}" rx="{}" fill="none" stroke="#2f45e8" stroke-width="2"/>"##, w - k * 2., h - k * 2., c - k);
+        }
+        let mut i = h * 1.1;
+        while !end && i < w - h {
+            if i > x + r {
+                circle(s, i, h * 0.78, 2., "#ffd9a8");
+            }
+            i += 15.;
+        }
+        if !end {
+            circle(s, w - h * 0.55, c, h * 0.14 + (t / 160.).sin() * 1.5, "#ffd9a8");
+        }
+        let from = if end { 0. } else { x + r * 0.4 };
+        let _ = write!(s, r##"<clipPath id="e"><rect x="{from}" width="{}" height="{h}"/></clipPath><g clip-path="url(#e)">{}</g>"##, (w - from).max(0.), self.words("#fff", &self.label, w / 2.));
+        let scared = p > 0.55 || end;
+        let (bx, k) = (x - h * if scared { 1.3 } else { 0.86 }, h * 0.15);
+        if bx > -k && p > 0.04 {
+            let col = if scared { "#6f86ff" } else { "#ff6a8b" };
+            for d in [-1., 0., 1.] {
+                for v in [-1., 1.] {
+                    let _ = write!(s, r##"<path d="M{} {c}L{} {}" stroke="{col}" stroke-width="2"/>"##, bx + d * k * 0.7, bx + d * k * 1.2 + (t / 70. + d * 2. + v).sin() * 2., c + v * k * 1.5);
+                }
+            }
+            let _ = write!(s, r##"<ellipse cx="{bx}" cy="{c}" rx="{}" ry="{k}" fill="{col}"/>"##, k * 1.25);
+            for v in [-0.4, 0.4] {
+                circle(s, bx + k * 0.65, c + v * k, k * 0.3, "#fff");
+                circle(s, bx + k * 0.75, c + v * k, k * 0.14, "#101433");
+            }
+        }
+        let m = if end { 0. } else { ((t / 55.).sin().abs()) * r * 0.55 + 1. };
+        for d in [-0.5, 0., 0.5] {
+            rect(s, x + d * r - 1.5, c - r - 3., 3., 4., "#ffd83d");
+            rect(s, x + d * r - 1.5, c + r - 1., 3., 4., "#ffd83d");
+        }
+        let _ = write!(s, r##"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="#32c879"/>"##, x - r, c - r, r * 2., r * 2., r * 0.45);
+        let m = m.max(r * 0.12);
+        let _ = write!(s, r##"<path d="M{} {}L{} {}L{} {}Z" fill="#070a1f"/>"##, x - r * 0.15, c + 1., x + r + 1., c + 1. - m, x + r + 1., c + 1. + m);
+        circle(s, x + r * 0.12, c - r * 0.45, r * 0.2, "#fff");
+        circle(s, x + r * 0.2, c - r * 0.45, r * 0.1, "#101433");
+    }
+
+    /// "Rắn săn mồi": nền màn LCD, ăn táo đỏ thì dài thêm.
+    fn snake(&self, s: &mut String, p: f32) {
+        let (w, h, c, t) = (self.w, self.h, self.h / 2., self.t);
+        let end = self.rest;
+        let u = (h / 8.).round().max(5.);
+        let (x0, span) = (h * 1.45, self.kind.span(w, h));
+        let x = x0 + p * span;
+        let _ = write!(s, r##"<defs><pattern id="px" width="{u}" height="{u}" patternUnits="userSpaceOnUse"><rect width="{}" height="{}" fill="#142f0a" fill-opacity="0.07"/></pattern></defs><rect width="{w}" height="{h}" fill="#a4c400"/><rect width="{w}" height="{h}" fill="url(#px)"/><rect x="3" y="3" width="{}" height="{}" rx="{}" fill="none" stroke="#1d3310" stroke-width="2"/>"##, u - 1., u - 1., w - 6., h - 6., c - 3.);
+        let apples = [0.2, 0.4, 0.6, 0.8].map(|k| x0 + k * span);
+        let dip = |at: f32| if end { 0. } else { apples.iter().fold(0f32, |m, a| m.max(1. - (at - a).abs() / (h * 0.45))) * h * 0.22 };
+        let got = if end { 4 } else { apples.iter().filter(|a| x >= **a).count() };
+        let from = if end { 0. } else { x + u };
+        let tx = w / 2. + if end { 0. } else { h * 0.42 };
+        let _ = write!(s, r##"<clipPath id="e"><rect x="{from}" width="{}" height="{h}"/></clipPath><g clip-path="url(#e)">{}</g>"##, (w - from).max(0.), self.words("#16290b", &self.label, tx));
+        for a in apples {
+            if a > x + u && !end {
+                let (ay, q) = (h * 0.78, u * 0.48);
+                circle(s, a - q * 0.7, ay, q, "#c8321e");
+                circle(s, a + q * 0.7, ay, q, "#c8321e");
+                circle(s, a, ay + q * 0.5, q, "#c8321e");
+                rect(s, a, ay - q * 2.1, q * 1.3, q * 0.8, "#1d5c14");
+            }
+        }
+        let step = u - 1.;
+        for i in (0..7 + got * 2).rev() {
+            let bx = x - i as f32 * step;
+            if bx < -u {
+                continue;
+            }
+            let by = c + dip(bx) + (bx / 9. - t / 260.).sin() * u * 0.75 * (i as f32 / 2.).min(1.);
+            rect(s, (bx - u / 2.).round(), (by - u / 2.).round(), u - 1., u - 1., "#16290b");
+        }
+        let y = c + dip(x);
+        let _ = write!(s, r##"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="#16290b"/>"##, x - u * 0.8, y - u * 0.9, u * 1.8, u * 1.8, u * 0.6);
+        rect(s, x + u * 0.2, y - u * 0.55, u * 0.35, u * 0.35, "#a4c400");
+        rect(s, x + u * 0.2, y + u * 0.2, u * 0.35, u * 0.35, "#a4c400");
+    }
+
+    /// "Chạy tới cờ": chiếc ổ cứng có chân chạy trên nền gạch, tới đích thì cờ tụt.
+    fn jump(&self, s: &mut String, p: f32) {
+        const HERO: [&str; 7] = ["..kkkkkk..", ".kggggggk.", ".kgwkgwkk.", ".kgkkgkkk.", ".kggggggk.", ".kgrrrrgk.", ".kkkkkkkk."];
+        let (w, h, t) = (self.w, self.h, self.t);
+        let end = self.rest;
+        let ground = h - (h * 0.17).round();
+        let u = ((h * 0.045 * 2.).floor() / 2.).max(2.);
+        let (x0, span) = (h * 0.6, self.kind.span(w, h));
+        let x = x0 + p * span;
+        let _ = write!(s, r##"<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a86f0"/><stop offset="1" stop-color="#8fc3ff"/></linearGradient></defs><rect width="{w}" height="{h}" fill="url(#sky)"/>"##);
+        for (k, y) in [(0.3, 0.2), (0.72, 0.14)] {
+            let cx = (k * w - p * 26. + w) % w;
+            for (dx, r) in [(-7., 4.), (0., 6.), (8., 4.)] {
+                circle(s, cx + dx, h * y, r * (h / 52.), "#dbe9ff");
+            }
+        }
+        rect(s, 0., ground, w, h - ground, "#c8602c");
+        rect(s, 0., ground, w, 1.5, "#5a2410");
+        let mut i = -((p * 60.) % 12.);
+        while i < w {
+            rect(s, i, ground, 1., h - ground, "#5a2410");
+            i += 12.;
+        }
+        s.push_str(&self.words("#0a1e50", &self.label, w / 2. + 1.));
+        s.push_str(&self.words("#fff", &self.label, w / 2.));
+        let fx = w - h * 0.42;
+        let fy = h * 0.14 + if end { 1. } else { ((p - 0.8) / 0.2).max(0.) } * (ground - h * 0.45);
+        rect(s, fx, h * 0.12, 2., ground - h * 0.12, "#eef3f7");
+        circle(s, fx + 1., h * 0.12, 2.5, "#ffd83d");
+        let _ = write!(s, r##"<path d="M{fx} {fy}L{} {}L{fx} {}Z" fill="#32c879"/>"##, fx - h * 0.28, fy + h * 0.09, fy + h * 0.18);
+        let mut hop = 0f32;
+        for k in [0.16, 0.7] {
+            let bx = x0 + k * span;
+            let near = if end { 0. } else { (1. - (x - bx).abs() / (h * 0.5)).max(0.) };
+            hop = hop.max((near * std::f32::consts::FRAC_PI_2).sin());
+            let hit = end || x > bx;
+            let (side, by) = (h * 0.24, h * 0.1 - near * 4.);
+            let _ = write!(s, r##"<rect x="{}" y="{by}" width="{side}" height="{side}" fill="{}" stroke="#5a2410" stroke-width="1.2"/>"##, bx - side / 2., if hit { "#9a7350" } else { "#ffb62e" });
+            if !hit {
+                let _ = write!(s, r##"<text x="{bx}" y="{}" text-anchor="middle" font-size="{}" font-weight="600" fill="#5a2410">?</text>"##, by + side * 0.8, side * 0.85);
+            }
+            if !end && x > bx && x < bx + h {
+                let q = (x - bx) / h;
+                circle(s, bx + side, by + side * (1. - q), h * 0.07 * (1. - q * 0.5), "#ffd83d");
+            }
+        }
+        let (hw, hh) = (HERO[0].len() as f32 * u, HERO.len() as f32 * u);
+        let (ox, oy) = (x - hw / 2., ground - hh - u * 2. - hop * h * 0.3);
+        for (j, row) in HERO.iter().enumerate() {
+            for (i, ch) in row.chars().enumerate() {
+                let col = match ch {
+                    'k' => "#14181f",
+                    'g' => "#c9d2dc",
+                    'w' => "#ffffff",
+                    'r' => "#32c879",
+                    _ => continue,
+                };
+                rect(s, ox + i as f32 * u, oy + j as f32 * u, u + 0.4, u + 0.4, col);
+            }
+        }
+        let leg = hop < 0.1 && (t / 90.) as u32 % 2 == 1;
+        rect(s, ox + u * if leg { 1. } else { 2. }, oy + hh, u * 2., u * 2., "#14181f");
+        rect(s, ox + u * if leg { 7. } else { 6. }, oy + hh, u * 2., u * 2., "#14181f");
     }
 
     fn zip(&self, s: &mut String, p: f32) {
@@ -444,7 +641,7 @@ mod tests {
         for (k, _, _) in KINDS {
             assert_eq!(Kind::parse(k.key()), k);
         }
-        assert_eq!(Kind::parse("la"), Kind::Dot);
+        assert_eq!(Kind::parse("la"), Kind::Zip);
     }
 
     #[test]
@@ -465,7 +662,7 @@ mod tests {
         for (kind, _, _) in KINDS {
             for (w, h) in [(250., 52.), (264., 40.)] {
                 for p in [0., 0.15, 0.6, 1.] {
-                    let l = Look { kind, w, h, label: "Trượt để dọn & tháo".into(), rest: p == 1., done: p == 1., blocked: true };
+                    let l = Look { kind, w, h, label: "Trượt để dọn & tháo".into(), rest: p == 1., done: p == 1., blocked: true, t: 300. };
                     let s = l.svg(p);
                     assert!(!s.contains("NaN") && !s.contains("inf"), "{kind:?}");
                     assert!(!s.contains("dọn & tháo"), "{kind:?}");

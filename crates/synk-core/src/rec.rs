@@ -63,7 +63,7 @@ pub fn state() -> RecState {
     RecState { on: ON.load(Ordering::SeqCst), since: SINCE.load(Ordering::SeqCst), fps: o.fps, audio: o.audio, mic: o.mic, mic_err: MIC_ERR.lock().unwrap().clone(), err: LAST_ERR.lock().unwrap().clone() }
 }
 
-/// đổi cài đặt (áp dụng cho lượt quay sau)
+/// đổi cài đặt; tiếng máy / micro áp dụng ngay cả giữa lượt quay, số khung hình thì từ lượt sau
 pub fn set_opts(fps: Option<u32>, audio: Option<bool>, mic: Option<bool>) -> RecState {
     {
         let mut o = OPTS.lock().unwrap();
@@ -97,6 +97,17 @@ pub fn dropped() -> bool {
     DROPPED.load(Ordering::SeqCst)
 }
 
+static LAST_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+static CURRENT: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The video being written right now, not yet playable.
+pub fn recording() -> Option<PathBuf> {
+    CURRENT.lock().unwrap().clone()
+}
+/// The video kept by the latest run; set before [`is_on`] turns false.
+pub fn last_file() -> Option<PathBuf> {
+    LAST_FILE.lock().unwrap().clone()
+}
+
 /// Bỏ video: dừng và đưa file vừa quay vào Thùng rác
 pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
@@ -117,6 +128,7 @@ pub fn start(region: Option<[i32; 4]>, on_end: impl FnOnce(Option<PathBuf>) + Se
         .name("synk-rec".into())
         .spawn(move || {
             let file = new_file();
+            *CURRENT.lock().unwrap() = Some(file.clone());
             SINCE.store(now_ms(), Ordering::SeqCst);
             let r = unsafe { record(&file, opts, region) };
             SINCE.store(0, Ordering::SeqCst);
@@ -141,6 +153,8 @@ pub fn start(region: Option<[i32; 4]>, on_end: impl FnOnce(Option<PathBuf>) + Se
                 }
                 let _ = std::fs::remove_file(thumb_of(&file));
             }
+            *CURRENT.lock().unwrap() = None;
+            *LAST_FILE.lock().unwrap() = keep.then(|| file.clone());
             // tắt cờ sau cùng: giao diện thấy hết quay là đọc được ngay kết quả đúng (lưu / bỏ / lỗi)
             ON.store(false, Ordering::SeqCst);
             on_end(keep.then_some(file));
@@ -420,12 +434,48 @@ unsafe fn sample(bytes: &[u8], time: i64, dur: i64) -> Result<IMFSample, String>
 
 /* ------------------------------ lượt quay ------------------------------ */
 
+/// Bật / tắt nguồn giữa lượt quay theo công tắc trên thẻ quay. Nguồn tắt thì đóng hẳn (đèn micro của Windows tắt theo).
+/// `lag` khung im lặng được đệm trước để nguồn mới khớp nhịp với các nguồn đang trễ sẵn.
+unsafe fn sync_srcs(srcs: &mut Vec<Src>, seen: &mut (bool, bool), out_rate: u32, lag: u64) {
+    let o = *OPTS.lock().unwrap();
+    for (mic, want, had) in [(false, o.audio, &mut seen.0), (true, o.mic, &mut seen.1)] {
+        if want == *had {
+            continue;
+        }
+        *had = want;
+        if let Some(i) = srcs.iter().position(|s| s.mic == mic) {
+            let _ = srcs.remove(i).client.Stop();
+        }
+        if !want {
+            continue;
+        }
+        let asked = Instant::now();
+        match open_src(mic) {
+            Ok(mut s) => {
+                s.set_out(out_rate);
+                let _ = s.client.Start();
+                // mở nguồn có thể mất vài trăm ms (mic Bluetooth): đệm cả phần đó để tiếng không chạy sớm
+                let pad = lag + (asked.elapsed().as_secs_f64() * out_rate as f64) as u64;
+                s.q.extend(std::iter::repeat_n(0.0, pad as usize * 2));
+                if mic {
+                    MIC_ERR.lock().unwrap().clear();
+                }
+                srcs.push(s);
+            }
+            Err(e) if mic => *MIC_ERR.lock().unwrap() = e,
+            Err(_) => {}
+        }
+    }
+}
+
 /// đọc mọi nguồn rồi ghi đủ mẫu tới `target` (khung âm thanh tính từ đầu). `last`: ghi cả phần lẻ.
 #[allow(clippy::too_many_arguments)]
 unsafe fn mix_write(sw: &IMFSinkWriter, stream: u32, srcs: &mut [Src], pcm: &mut Vec<i16>, written: &mut u64, target: u64, rate: u32, cap: usize, last: bool) {
+    // phần sắp ghi không tính là dư: vòng quay vừa đứng một nhịp thì tiếng đang chờ vẫn được giữ
+    let pending = target.saturating_sub(*written) as usize * 2;
     for s in srcs.iter_mut() {
         s.drain();
-        while s.q.len() > cap {
+        while s.q.len() > cap + pending {
             s.q.pop_front();
             s.q.pop_front();
         }
@@ -541,7 +591,9 @@ unsafe fn record_inner(file: &std::path::Path, opts: Opts, region: Option<[i32; 
     }
     // tần số đầu ra: theo loa (AAC chỉ nhận 44,1 / 48 kHz), không thì 48 kHz
     let out_rate = srcs.first().map(|s| s.rate).filter(|r| *r == 44_100 || *r == 48_000).unwrap_or(48_000);
-    let (sw, vs, aus) = writer(file, sw_, sh_, opts.fps, (!srcs.is_empty()).then_some(out_rate))?;
+    // luôn có rãnh tiếng (im lặng khi tắt cả hai) để bật được tiếng máy / micro giữa chừng
+    let (sw, vs, aus) = writer(file, sw_, sh_, opts.fps, Some(out_rate))?;
+    let mut seen = (opts.audio, opts.mic);
     if aus.is_none() {
         srcs.clear();
     }
@@ -594,9 +646,12 @@ unsafe fn record_inner(file: &std::path::Path, opts: Opts, region: Option<[i32; 
             let _ = f.Close();
         }
 
+        if aus.is_some() {
+            sync_srcs(&mut srcs, &mut seen, out_rate, a_lag);
+        }
         let el = t0.elapsed();
         // âm thanh: trộn các nguồn theo đồng hồ thật (thiếu = im lặng, dư = bỏ phần cũ)
-        if let Some(s) = aus.filter(|_| !srcs.is_empty()) {
+        if let Some(s) = aus {
             let target = (el.as_secs_f64() * out_rate as f64) as u64;
             mix_write(&sw, s, &mut srcs, &mut pcm, &mut a_written, target.saturating_sub(a_lag), out_rate, a_cap, false);
         }
@@ -619,7 +674,7 @@ unsafe fn record_inner(file: &std::path::Path, opts: Opts, region: Option<[i32; 
     }
 
     let ms = t0.elapsed().as_millis() as u64;
-    if let Some(s) = aus.filter(|_| !srcs.is_empty()) {
+    if let Some(s) = aus {
         let target = (t0.elapsed().as_secs_f64() * out_rate as f64) as u64;
         mix_write(&sw, s, &mut srcs, &mut pcm, &mut a_written, target, out_rate, a_cap, true);
     }

@@ -1,4 +1,17 @@
-﻿## [1.2.0] — 2026-12-26
+﻿## [1.2.2] — 2026-12-27
+
+- **Quay màn hình:** thanh quay thu thành thẻ nhỏ ở góc trên bên phải, có sóng âm của tiếng máy và micro; bật hoặc tắt từng nguồn ngay khi đang quay; rê chuột để hiện Tiếng máy và Bỏ video.
+- **Giao diện:** mặc định mới Studio · Tối với màu nhấn xanh nõn và nút trượt Khoá kéo (lựa chọn đã lưu được giữ nguyên); thêm nền Xám, Sáng, Theo máy (đổi theo Windows khi mở lại app) và chọn màu nhấn.
+- **Nút trượt:** thêm Ăn chấm, Rắn săn mồi, Chạy tới cờ; chữ trên rãnh nói đúng động tác.
+- **Sửa lỗi:** vạch kẻ và viền vuông thò ra quanh thanh quay.
+
+## [1.2.1] — 2026-12-26
+
+- **Khay:** hàng “Gần đây” có ảnh chụp và video quay; bấm để chép, chuột phải để mở, tìm file, chuyển vào Thùng rác; xem to ngay trong khay.
+- **Chụp & quay:** chụp hoặc quay xong có thẻ “Đã chép vào bộ nhớ đệm” ở góc màn hình; video quay xong được chép dạng file để dán vào chỗ khác.
+- **Sửa lỗi:** nút ✕ của khay không đóng được; khay không cao thêm khi có thiết bị hoặc app giữ ổ nên thanh trượt bị cắt; app thoát đột ngột khi kéo khe đổi cỡ ô ở Trang chủ.
+
+## [1.2.0] — 2026-12-26
 
 - **Cài đặt & giao diện:** Cài đặt mới chia 9 mục, thêm Hệ sinh thái, Khám phá, Phím tắt, Ủng hộ; 5 kiểu nút trượt tháo, 2 màu Studio, thanh đầu mới.
 - **Ổ đĩa:** trang T7 và T7 Shield, khay đóng được app đang giữ ổ, nhận lại ổ khi cắm lại sau khi tháo, tháo hỏng thì nói rõ lý do. Bỏ nút Tháo một chạm, chỉ còn nút trượt.

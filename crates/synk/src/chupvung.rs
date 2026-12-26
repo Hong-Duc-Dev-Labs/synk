@@ -1124,7 +1124,10 @@ impl Ov {
                     ask_save(cx, f.clone());
                 }
                 match r {
-                    Ok((f, w, h)) => crate::chup::say_pub(cx, format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm · {}", f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
+                    Ok((f, w, h)) => {
+                        crate::chup::say_pub(cx, format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm · {}", f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                        crate::ganday::captured(cx, f);
+                    }
                     Err(e) => crate::chup::fail_pub(cx, e),
                 }
                 crate::chup::reload(cx);
