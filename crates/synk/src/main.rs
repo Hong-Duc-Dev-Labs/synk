@@ -25,6 +25,7 @@ mod caidat;
 mod dondep;
 mod chup;
 mod chupvung;
+mod ganday;
 mod quay;
 mod mau;
 mod annot;

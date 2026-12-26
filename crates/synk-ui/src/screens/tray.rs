@@ -11,6 +11,7 @@ use crate::lcd::{
     Lit,
 };
 use crate::theme::{skin, theme, Theme};
+use super::tray_shots::{self, OnShot, Recents};
 use crate::widgets::controls::Eject;
 use crate::widgets::truot;
 use crate::widgets::{label, mono_label, mono_text, tip, ui_text};
@@ -346,6 +347,8 @@ pub struct Tray {
     on_reconnect: Option<OnAct>,
     hold: Hold,
     on_hold: Option<OnHold>,
+    /// recent captures (strip, menu, preview); None = not drawn
+    recents: Option<(Recents, OnShot)>,
 }
 
 /// App và tiến trình nền đang giữ ổ, hiện ngay trong khay (mock-ui TrayHold.svelte).
@@ -395,9 +398,9 @@ fn mid_h(devs: usize, hold: &Hold) -> f32 {
 }
 
 /// Khay cần cao bao nhiêu để không hàng nào bị cắt (px).
-pub fn need_h(devs: usize, hold: &Hold, reconnect: bool) -> f32 {
+pub fn need_h(devs: usize, hold: &Hold, reconnect: bool, recent: f32) -> f32 {
     let mid = mid_h(devs, hold);
-    270. + 64. + if mid > 0. { mid + 10. } else { 0. } + if reconnect { 42. } else { 0. }
+    270. + 64. + if mid > 0. { mid + 10. } else { 0. } + if reconnect { 42. } else { 0. } + if recent > 0. { recent + 10. } else { 0. }
 }
 
 pub type OnGrip = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
@@ -433,7 +436,12 @@ impl Tray {
             on_reconnect: None,
             hold: Hold::default(),
             on_hold: None,
+            recents: None,
         }
+    }
+    pub fn recents(mut self, r: Recents, f: impl Fn(tray_shots::Act, &mut Window, &mut App) + 'static) -> Self {
+        self.recents = Some((r, Rc::new(f)));
+        self
     }
     pub fn hold(mut self, h: Hold, f: impl Fn(HoldAct, &mut Window, &mut App) + 'static) -> Self {
         self.hold = h;
@@ -709,7 +717,8 @@ impl RenderOnce for Tray {
         let hold = if self.st.phase == Phase::Live { self.hold.clone() } else { Hold::default() };
         let mid = mid_h(self.devs.len(), &hold);
         // nút trượt có hình thấp hơn kiểu Gốc 6 px; đã tháo thì có thêm nút Kết nối lại
-        let devs_h = if mid > 0. { mid + 10. } else { 0. } - if truot::chosen(cx) == truot::Kind::Dot { 0. } else { 6. } + if self.st.phase == Phase::Done { 42. } else { 0. };
+        let devs_h = if mid > 0. { mid + 10. } else { 0. } - if truot::chosen(cx) == truot::Kind::Dot { 0. } else { 6. } + if self.st.phase == Phase::Done { 42. } else { 0. }
+            + if self.recents.is_some() { tray_shots::height(f32::from(window.viewport_size().width)) + 10. } else { 0. };
         let th = theme(cx);
         let p = &th.css;
         let brand = rgb(0x5cfb78);
@@ -1053,6 +1062,7 @@ impl RenderOnce for Tray {
                     .child(drive)
                     .child(lcd_box)
                     .child(mini)
+                    .children(self.recents.as_ref().map(|(r, on)| tray_shots::strip(r, on, window, cx)))
                     .when(mid > 0., |d| {
                         let hold_el = self.hold_view(window, p);
                         d.child(div().id("fly-mid").min_h_0().flex().flex_col().gap(px(10.)).overflow_y_scroll().children(devs_el).children(hold_el))
@@ -1061,6 +1071,7 @@ impl RenderOnce for Tray {
                     .children(reconnect)
                     .children(grip),
             )
+            .children(self.recents.as_ref().map(|(r, on)| tray_shots::overlays(r, on, window, cx)).unwrap_or_default())
     }
 }
 

@@ -104,12 +104,11 @@ pub fn set_theme(id: char, cx: &mut App) {
 /// Vẽ lại cửa sổ chính nếu đang mở (thiết bị đọc xong, đổi cài đặt…).
 pub fn redraw(cx: &mut App) {
     if let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) {
-        // 1.0.17: gọi từ sự kiện của chính cửa sổ chính → cửa sổ đang bận, hoãn 1 nhịp thay vì bỏ qua
-        if w.update(cx, |_, _, cx| cx.notify()).is_err() {
-            cx.defer(move |cx| {
-                let _ = w.update(cx, |_, _, cx| cx.notify());
-            });
-        }
+        // Luôn hoãn 1 nhịp: có thể đang ở trong cập nhật của chính MainWin (vd kéo khe bento),
+        // lúc đó `w.update` ngay sẽ panic "already being updated".
+        cx.defer(move |cx| {
+            let _ = w.update(cx, |_, _, cx| cx.notify());
+        });
     }
 }
 

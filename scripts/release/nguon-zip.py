@@ -9,7 +9,8 @@ import zipfile
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 BO = {'.git', 'target', 'target-thu', 'node_modules', 'dist', 'release', 'BAN-GIAO', '1-BAN-CHAY', '2-MA-NGUON', '.vite'}
-BO_FILE = {'TIEP-TUC.md', 'DOC-TRUOC.txt', '.env'}
+# '.git' is a file, not a folder, inside a linked worktree (it holds a local path)
+BO_FILE = {'TIEP-TUC.md', 'DOC-TRUOC.txt', '.env', '.git'}
 
 
 def skip_path(rel: str) -> bool:

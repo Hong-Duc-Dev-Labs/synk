@@ -97,6 +97,17 @@ pub fn dropped() -> bool {
     DROPPED.load(Ordering::SeqCst)
 }
 
+static LAST_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+static CURRENT: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The video being written right now, not yet playable.
+pub fn recording() -> Option<PathBuf> {
+    CURRENT.lock().unwrap().clone()
+}
+/// The video kept by the latest run; set before [`is_on`] turns false.
+pub fn last_file() -> Option<PathBuf> {
+    LAST_FILE.lock().unwrap().clone()
+}
+
 /// Bỏ video: dừng và đưa file vừa quay vào Thùng rác
 pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
@@ -117,6 +128,7 @@ pub fn start(region: Option<[i32; 4]>, on_end: impl FnOnce(Option<PathBuf>) + Se
         .name("synk-rec".into())
         .spawn(move || {
             let file = new_file();
+            *CURRENT.lock().unwrap() = Some(file.clone());
             SINCE.store(now_ms(), Ordering::SeqCst);
             let r = unsafe { record(&file, opts, region) };
             SINCE.store(0, Ordering::SeqCst);
@@ -141,6 +153,8 @@ pub fn start(region: Option<[i32; 4]>, on_end: impl FnOnce(Option<PathBuf>) + Se
                 }
                 let _ = std::fs::remove_file(thumb_of(&file));
             }
+            *CURRENT.lock().unwrap() = None;
+            *LAST_FILE.lock().unwrap() = keep.then(|| file.clone());
             // tắt cờ sau cùng: giao diện thấy hết quay là đọc được ngay kết quả đúng (lưu / bỏ / lỗi)
             ON.store(false, Ordering::SeqCst);
             on_end(keep.then_some(file));

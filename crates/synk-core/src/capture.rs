@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, RECT};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
@@ -137,7 +137,13 @@ pub fn new_file() -> PathBuf {
 /// Chép ảnh PNG đã lưu vào clipboard (từ thư viện).
 pub fn copy_file(path: &Path) -> Result<(u32, u32), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut dec = png::Decoder::new(std::io::Cursor::new(&bytes));
+    let (w, h, rgba) = decode_rgba(&bytes)?;
+    set_clipboard(&bytes, w, h, &rgba)?;
+    Ok((w, h))
+}
+
+fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut r = dec.read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; r.output_buffer_size().ok_or("ảnh quá lớn")?];
@@ -147,23 +153,104 @@ pub fn copy_file(path: &Path) -> Result<(u32, u32), String> {
         png::ColorType::Rgb => buf[..info.buffer_size()].chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
         _ => return Err("kiểu ảnh chưa hỗ trợ".into()),
     };
-    set_clipboard(&bytes, info.width, info.height, &rgba)?;
-    Ok((info.width, info.height))
+    Ok((info.width, info.height, rgba))
+}
+
+/// A saved screenshot scaled down to at most `max_w` wide: (PNG bytes, original width, original height).
+pub fn thumbnail(path: &Path, max_w: u32) -> Result<(Vec<u8>, u32, u32), String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (w, h, rgba) = decode_rgba(&bytes)?;
+    let (tw, th, px) = shrink(&rgba, w, h, max_w);
+    let png = Shot { px, w: tw as i32, h: th as i32, x: 0, y: 0 }.png()?;
+    Ok((png, w, h))
+}
+
+/// Box-average downscale; images already narrow enough are returned unchanged.
+fn shrink(rgba: &[u8], w: u32, h: u32, max_w: u32) -> (u32, u32, Vec<u8>) {
+    if w <= max_w || max_w == 0 {
+        return (w, h, rgba.to_vec());
+    }
+    let tw = max_w;
+    let th = ((h as u64 * tw as u64 / w as u64) as u32).max(1);
+    let mut out = Vec::with_capacity((tw * th * 4) as usize);
+    for y in 0..th as u64 {
+        let (y0, y1) = (y * h as u64 / th as u64, ((y + 1) * h as u64 / th as u64).max(y * h as u64 / th as u64 + 1));
+        for x in 0..tw as u64 {
+            let (x0, x1) = (x * w as u64 / tw as u64, (x + 1) * w as u64 / tw as u64);
+            let mut sum = [0u64; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = ((sy * w as u64 + sx) * 4) as usize;
+                    for c in 0..4 {
+                        sum[c] += rgba[i + c] as u64;
+                    }
+                }
+            }
+            let n = (y1 - y0) * (x1 - x0);
+            out.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    (tw, th, out)
+}
+
+/// `CF_HDROP` payload for one file: a `DROPFILES` header followed by a double-NUL terminated UTF-16 list.
+fn hdrop(path: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    for v in [20u32, 0, 0, 0, 1] {
+        b.extend_from_slice(&v.to_le_bytes()); // pFiles, pt.x, pt.y, fNC, fWide
+    }
+    for u in path.encode_utf16().chain([0, 0]) {
+        b.extend_from_slice(&u.to_le_bytes());
+    }
+    b
+}
+
+/// A file of ours: inside the save folder, a picture or a video, and still there.
+fn owned(path: &str) -> Result<&Path, String> {
+    let p = Path::new(path);
+    if !p.starts_with(save_dir()) || media_kind(p).is_none() || !p.exists() {
+        return Err("Không thấy file trong thư mục của S.ynk".into());
+    }
+    Ok(p)
+}
+
+/// Put the file itself on the clipboard, so it can be pasted into a chat or a folder.
+pub fn copy_as_file(path: &str) -> Result<(), String> {
+    owned(path)?;
+    let data = hdrop(path);
+    unsafe {
+        open_clipboard()?;
+        let _ = EmptyClipboard();
+        let ok = put(15, &data); // CF_HDROP
+        let _ = CloseClipboard();
+        if ok {
+            Ok(())
+        } else {
+            Err("Không đặt được file vào bộ nhớ đệm".into())
+        }
+    }
+}
+
+/// Open Explorer with the file selected.
+pub fn reveal(path: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    owned(path)?;
+    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+unsafe fn open_clipboard() -> Result<(), String> {
+    for _ in 0..10 {
+        if OpenClipboard(None).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    Err("Clipboard đang bị app khác giữ".into())
 }
 
 fn set_clipboard(png: &[u8], w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
     unsafe {
-        let mut opened = false;
-        for _ in 0..10 {
-            if OpenClipboard(None).is_ok() {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        if !opened {
-            return Err("Clipboard đang bị app khác giữ".into());
-        }
+        open_clipboard()?;
         let _ = EmptyClipboard();
         let row = (w * 4) as usize;
         let mut dib = Vec::with_capacity(40 + rgba.len());
@@ -174,23 +261,63 @@ fn set_clipboard(png: &[u8], w: u32, h: u32, rgba: &[u8]) -> Result<(), String> 
                 dib.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
         }
-        put(8, &dib); // CF_DIB
+        let bitmap = put(8, &dib); // CF_DIB
         let f = RegisterClipboardFormatW(PCWSTR(wide("PNG").as_ptr()));
-        if f != 0 {
-            put(f, png);
-        }
+        let as_png = f != 0 && put(f, png);
         let _ = CloseClipboard();
+        if !bitmap && !as_png {
+            return Err("Không đặt được ảnh vào bộ nhớ đệm".into());
+        }
     }
     Ok(())
 }
-unsafe fn put(fmt: u32, data: &[u8]) {
-    if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
-        let p = GlobalLock(g);
-        if !p.is_null() {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len());
-            let _ = GlobalUnlock(g);
-            let _ = SetClipboardData(fmt, Some(HANDLE(g.0)));
-        }
+/// false = Windows did not take the data
+unsafe fn put(fmt: u32, data: &[u8]) -> bool {
+    let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
+    let p = GlobalLock(g);
+    if p.is_null() {
+        let _ = GlobalFree(Some(g));
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len());
+    let _ = GlobalUnlock(g);
+    // on success the system owns the block
+    let ok = SetClipboardData(fmt, Some(HANDLE(g.0))).is_ok();
+    if !ok {
+        let _ = GlobalFree(Some(g));
+    }
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hdrop_lists_one_wide_path() {
+        let b = hdrop(r"C:\a b\ảnh.mp4");
+        assert_eq!(&b[..4], &20u32.to_le_bytes());
+        assert_eq!(&b[16..20], &1u32.to_le_bytes(), "wide flag");
+        let w: Vec<u16> = b[20..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(&w[w.len() - 2..], &[0, 0], "double terminator");
+        assert_eq!(String::from_utf16(&w[..w.len() - 2]).unwrap(), r"C:\a b\ảnh.mp4");
+    }
+
+    #[test]
+    fn shrink_averages_and_keeps_small_images() {
+        // 4 × 2: left half black, right half white
+        let row = [0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255];
+        let px: Vec<u8> = row.iter().chain(row.iter()).copied().collect();
+        assert_eq!(shrink(&px, 4, 2, 2), (2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]));
+        assert_eq!(shrink(&px, 4, 2, 8), (4, 2, px.clone()));
+        let (w, h, out) = shrink(&vec![9u8; 1001 * 3 * 4], 1001, 3, 560);
+        assert_eq!((w, h, out.len()), (560, 1, 560 * 4));
+    }
+
+    #[test]
+    fn files_outside_the_save_folder_are_refused() {
+        assert!(copy_as_file(r"C:\Windows\notepad.exe").is_err());
+        assert!(reveal(r"C:\Windows\notepad.exe").is_err());
     }
 }
 

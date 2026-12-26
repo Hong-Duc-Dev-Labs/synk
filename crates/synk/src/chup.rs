@@ -81,7 +81,7 @@ pub fn ensure(cx: &mut App) {
 }
 
 /// đọc ảnh nhỏ video (u32 w, h, dur ms + BGRA) → PNG
-fn load_vthumb(video: &str) -> Option<(Arc<Image>, u32)> {
+pub(crate) fn load_vthumb(video: &str) -> Option<(Arc<Image>, u32)> {
     let b = std::fs::read(rec::thumb_of(std::path::Path::new(video))).ok()?;
     if b.len() < 12 {
         return None;
@@ -237,7 +237,10 @@ pub fn shoot_full(cx: &mut App, delay_ms: u64) {
             }
             cx.global_mut::<Cp>().busy = false;
             match r {
-                Ok((_, w, h)) => say(cx, format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm")),
+                Ok((f, w, h)) => {
+                    say(cx, format!("Đã chụp {w} × {h}, đã chép vào bộ nhớ đệm"));
+                    crate::ganday::captured(cx, f);
+                }
                 Err(e) => fail_pub(cx, e),
             }
             reload(cx);
