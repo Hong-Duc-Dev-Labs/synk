@@ -2016,7 +2016,7 @@ dependencies = [
 
 [[package]]
 name = "gd0"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "gpui-kit",
  "raw-window-handle",
@@ -5803,7 +5803,7 @@ dependencies = [
 
 [[package]]
 name = "prproj-core"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -7066,7 +7066,7 @@ dependencies = [
 
 [[package]]
 name = "synk"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -7097,7 +7097,7 @@ dependencies = [
 
 [[package]]
 name = "synk-dev"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "serde_json",
  "synk-core",
@@ -7105,7 +7105,7 @@ dependencies = [
 
 [[package]]
 name = "synk-ui"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "gpui-kit",
  "image",
