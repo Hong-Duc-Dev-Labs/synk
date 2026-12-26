@@ -37,13 +37,18 @@ fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
 
 /// Mọi endpoint đang hoạt động.
 pub fn list() -> Vec<Endpoint> {
+    try_list().unwrap_or_default()
+}
+
+/// Như [`list`], nhưng phân biệt "Windows không trả lời" (None) với "không có thiết bị nào".
+fn try_list() -> Option<Vec<Endpoint>> {
     let mut out = Vec::new();
-    let Ok(en) = enumerator() else { return out };
+    let en = enumerator().ok()?;
     unsafe {
-        let Ok(col) = en.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE) else { return out };
-        let n = col.GetCount().unwrap_or(0);
+        let col = en.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE).ok()?;
+        let n = col.GetCount().ok()?;
         for i in 0..n {
-            let Ok(dev) = col.Item(i) else { continue };
+            let dev = col.Item(i).ok()?;
             let id = dev.GetId().map(take_pwstr).unwrap_or_default();
             let name = dev
                 .OpenPropertyStore(STGM_READ)
@@ -63,7 +68,7 @@ pub fn list() -> Vec<Endpoint> {
             out.push(Endpoint { id, name, capture, volume, muted });
         }
     }
-    out
+    Some(out)
 }
 
 fn volume_of(id: &str) -> windows::core::Result<IAudioEndpointVolume> {
@@ -128,6 +133,49 @@ pub fn set_default(id: &str) -> Result<(), String> {
         let rel: Release = std::mem::transmute(*vt.add(2));
         rel(p);
         r
+    }
+}
+
+/// ID loa / tai nghe TP35 khi nó vừa được cắm vào. `seen` = nhịp trước có TP35 không
+/// (None = nhịp đầu: đã cắm sẵn thì không tự đổi, tôn trọng lựa chọn đang có).
+fn tp35_arrived(seen: &mut Option<bool>, eps: &[Endpoint]) -> Option<String> {
+    let id = eps.iter().find(|e| !e.capture && e.name.contains("TP35")).map(|e| e.id.clone());
+    let before = seen.replace(id.is_some());
+    id.filter(|_| before == Some(false))
+}
+
+/// Trạng thái theo dõi TP35 giữa các nhịp.
+#[derive(Default)]
+pub struct Tp35Watch {
+    seen: Option<bool>,
+    ticks: u32,
+    fails: u8,
+}
+
+/// Số nhịp đầu chỉ ghi nhận: lúc máy mới bật, tai nghe đã cắm sẵn có thể hiện ra muộn.
+const WARMUP: u32 = 5;
+
+/// Gọi định kỳ từ luồng theo dõi thiết bị: cắm TP35 vào thì chuyển âm thanh mặc định sang nó.
+pub fn follow_tp35(w: &mut Tp35Watch) {
+    let Some(eps) = try_list() else { return };
+    w.ticks = w.ticks.saturating_add(1);
+    let before = w.seen;
+    let Some(id) = tp35_arrived(&mut w.seen, &eps) else { return };
+    if w.ticks <= WARMUP {
+        return;
+    }
+    match set_default(&id) {
+        Ok(()) => w.fails = 0,
+        // chưa đổi được thì thử lại ở nhịp sau, tối đa 3 lần
+        Err(e) => {
+            eprintln!("tp35: {e}");
+            w.fails += 1;
+            if w.fails < 3 {
+                w.seen = before;
+            } else {
+                w.fails = 0;
+            }
+        }
     }
 }
 
@@ -225,6 +273,29 @@ fn mon_loop() {
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests_tp35 {
+    use super::*;
+
+    fn ep(name: &str, capture: bool) -> Endpoint {
+        Endpoint { id: name.into(), name: name.into(), capture, volume: 1.0, muted: false }
+    }
+
+    #[test]
+    fn switches_only_on_plug() {
+        let none = [ep("Speakers (Realtek)", false)];
+        let mic_only = [ep("Microphone (TP35 Pro)", true)];
+        let with = [ep("Speakers (Realtek)", false), ep("Headphones (TP35 Pro)", false)];
+        let mut seen = None;
+        assert_eq!(tp35_arrived(&mut seen, &with), None); // already plugged at start
+        assert_eq!(tp35_arrived(&mut seen, &with), None);
+        assert_eq!(tp35_arrived(&mut seen, &none), None); // unplugged
+        assert_eq!(tp35_arrived(&mut seen, &mic_only), None);
+        assert_eq!(tp35_arrived(&mut seen, &with).as_deref(), Some("Headphones (TP35 Pro)"));
+        assert_eq!(tp35_arrived(&mut seen, &with), None); // user may switch away afterwards
     }
 }
 

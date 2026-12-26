@@ -65,8 +65,12 @@ pub fn spawn() {
         // Dự phòng: chữ cái ổ (GetLogicalDrives) và danh sách Bluetooth đổi → vẫn cập nhật trong 2 s.
         let mut drives = crate::drives::mask();
         let mut bt = bt_sig();
+        // Cắm TP35 → tự chuyển âm thanh sang nó (nhịp đầu chỉ ghi nhận hiện trạng).
+        let mut tp35 = crate::periph::audio::Tp35Watch::default();
+        crate::periph::audio::follow_tp35(&mut tp35);
         loop {
             std::thread::sleep(Duration::from_secs(2));
+            crate::periph::audio::follow_tp35(&mut tp35);
             let dm = crate::drives::mask();
             let bs = bt_sig();
             if dm != drives || bs != bt {
