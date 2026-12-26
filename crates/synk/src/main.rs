@@ -21,6 +21,7 @@ mod khay;
 mod model;
 mod sys;
 mod thietbi;
+mod thebao;
 mod caidat;
 mod dondep;
 mod chup;
