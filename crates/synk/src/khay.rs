@@ -66,8 +66,11 @@ pub fn toggle(cx: &mut App, pt: Option<(i32, i32)>, t0: Instant) {
 
 pub fn close(cx: &mut App, why: &str) {
     let Some(h) = cx.default_global::<Khay>().win.clone() else { return };
-    let _ = h.update(cx, |_, window, _| window.remove_window());
     closed(cx, why);
+    // Buttons inside the tray call this while their own window is being updated, where `h.update` fails: remove it one step later.
+    cx.defer(move |cx| {
+        let _ = h.update(cx, |_, window, _| window.remove_window());
+    });
 }
 
 /// Cửa sổ đã gỡ (bởi [`close`] hoặc tự gỡ trong lúc đang cập nhật chính nó): ghi nhận + hẹn trả RAM.
