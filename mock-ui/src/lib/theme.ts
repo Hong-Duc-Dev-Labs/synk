@@ -7,7 +7,7 @@ import { C, CAT, CAT2, T, type Cat } from './lcd';
 export type ThemeId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h';
 /** "auto" = Theo máy: Sáng hoặc Tối theo Windows */
 export type ThemeChoice = ThemeId | 'auto';
-export const ACCENTS = ['#32c879', '#44bb77', '#b8ee8a', '#d984f7', '#64d5f0', '#eb947f', '#f5ee30'];
+export const ACCENTS = ['#d7f36b', '#32c879', '#44bb77', '#b8ee8a', '#d984f7', '#64d5f0', '#eb947f', '#f5ee30'];
 export const UI_SCALES = [0.86, 0.93, 1, 1.08];
 type Theme = { name: string; hint: string; sw: string[]; css?: Record<string, string>; C?: Partial<typeof C>; CAT?: Cat; CAT2?: Cat; T?: Partial<typeof T> };
 
@@ -96,8 +96,8 @@ export function themeChoice(): ThemeChoice {
   const v = localStorage.getItem(KEY);
   return v === 'auto' || (v && v in THEMES) ? (v as ThemeChoice) : 'e';
 }
-/** chưa chọn gì = xanh nõn; nền sáng giữ màu của chủ đề cho đủ tương phản. '' = người dùng chọn "theo chủ đề". */
-export const accent = () => localStorage.getItem(ACC) ?? (currentTheme() === 'h' ? '' : '#b8ee8a');
+/** chưa chọn gì = chanh (Lime + Violet); nền sáng giữ màu của chủ đề cho đủ tương phản. '' = người dùng chọn "theo chủ đề". */
+export const accent = () => localStorage.getItem(ACC) ?? (currentTheme() === 'h' ? '' : '#d7f36b');
 export const uiScale = () => { const n = Number(localStorage.getItem(SCALE) ?? 2); return n >= 0 && n < UI_SCALES.length ? n : 2; };
 /** cỡ giao diện: đổi ngay, không cần tải lại */
 export function setUiScale(n: number) { localStorage.setItem(SCALE, String(n)); document.getElementById('app')!.style.zoom = String(UI_SCALES[n]); }

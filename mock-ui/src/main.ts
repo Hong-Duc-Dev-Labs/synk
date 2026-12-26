@@ -9,6 +9,7 @@ import Main from './lib/Main.svelte';
 import Tray from './lib/Tray.svelte';
 import Cap from './lib/Cap.svelte';
 import RecBar from './lib/RecBar.svelte';
+import DevToast from './lib/DevToast.svelte';
 import { start } from './lib/state.svelte';
 import { startEject } from './lib/eject.svelte';
 
@@ -19,6 +20,8 @@ listenTheme();
 if (w === 'recbar' || w === 'recframe') {   // lúc đang quay: thanh nổi / viền vùng quay (trong suốt)
   document.body.classList.add('recbody');
   mount(RecBar, { target: document.getElementById('app')!, props: { frame: w === 'recframe' } });
+} else if (w === 'bao') {   // thử thẻ thông báo cắm / rút (chỉ bản web)
+  mount(DevToast, { target: document.getElementById('app')! });
 } else if (w === 'cap') {
   document.body.classList.add('capbody');   // không chạy số liệu / quét app giữ ổ trong cửa sổ chụp
   mount(Cap, { target: document.getElementById('app')! });
