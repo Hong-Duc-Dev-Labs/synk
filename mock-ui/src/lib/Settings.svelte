@@ -8,7 +8,7 @@
   import EcoList from './EcoList.svelte';
   import Slider from './Slider.svelte';
   import { SL, SLIDERS, setSlider } from './kieutruot.svelte';
-  import { THEMES, currentTheme, setTheme, type ThemeId } from './theme';
+  import { THEMES, ACCENTS, UI_SCALES, accent, setAccent, setTheme, setUiScale, themeChoice, uiScale, type ThemeChoice, type ThemeId } from './theme';
   import Lin from './Lin.svelte';
   import Gi from './Gi.svelte';
   import WaveSpeed from './WaveSpeed.svelte';
@@ -113,7 +113,18 @@
     queued: [`Sẽ cài bản ${NEW} khi thoát app`, 'Bạn cứ làm tiếp.'],
     err: ['Không kiểm tra được', 'Không kết nối được GitHub. Kiểm tra mạng rồi thử lại.'],
   } as Record<string, string[]>)[upd.st]);
-  const cur = currentTheme(), themes = Object.keys(THEMES) as ThemeId[];
+  const choice = themeChoice(), acc = accent();
+  let scale = $state(uiScale());
+  const OWN: ThemeId[] = ['a', 'b', 'c', 'd'];
+  /** đúng 5 ô và 2 màu mỗi ô như Mạc Họa Kỳ Studio */
+  const MODES: [ThemeChoice, string, string, string][] = [
+    ['f', 'Mạc Họa Kỳ', '#082b2a', '#10413f'], ['e', 'Tối', '#0d0d0e', '#2b2b2e'], ['g', 'Xám', '#3d3d3d', '#606060'],
+    ['h', 'Sáng', '#d6d6d6', '#f7f7f7'], ['auto', 'Theo máy', 'linear-gradient(120deg,#0d0d0e 50%,#d6d6d6 50%)', '#8888'],
+  ];
+  /** đổi màu = tải lại trang, mở lại đúng popup */
+  const reopen = () => localStorage.setItem('synk.openPane', 'set');
+  const pickTheme = (id: ThemeChoice) => { if (id !== choice) { reopen(); setTheme(id); } };
+  const pickAccent = (c: string) => { if (c !== acc) { reopen(); setAccent(c); } };
   const NAV: [string, string, string][] = [
     ['ui', 'Giao diện', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 7l6-1M12 12h9M12 17l6 1'],
     ['gen', 'Chung', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5'],
@@ -363,20 +374,42 @@
   </section>
   <About page="team" {say} go={p => (tab = p)} />
   {:else}
-  <section class="card cp-set">
-    <h3>Màu giao diện</h3>
-    <div class="ths">{#each themes as id}<button class:on={id === cur} title={THEMES[id].hint} onclick={() => { if (id !== cur) { localStorage.setItem('synk.openPane', 'set'); setTheme(id); } }}><span class="th" style="background:{THEMES[id].css?.['--bg']}"><i style="background:{THEMES[id].css?.['--s2']}"></i>{#each THEMES[id].sw.slice(1) as c}<u style="background:{c}"></u>{/each}</span>{THEMES[id].name}</button>{/each}</div>
-  </section>
-  <section class="card cp-set">
-    <h3>Nút trượt tháo ổ</h3>
-    <p class="sub">Kéo thử ngay tại đây. Bấm tên để dùng cho Trang chủ và khay.</p>
-    <div class="sls">{#each SLIDERS as x (x.id)}<div class="sl" class:on={SL.kind === x.id}>
-      <Slider kind={x.id} label={tried === x.id ? 'Đã ngắt · rút cáp' : 'Trượt để tháo'} done={tried === x.id} onfull={() => trySl(x.id)} />
-      <button onclick={() => { setSlider(x.id); say(`Đang dùng nút ${x.name}`); }} aria-pressed={SL.kind === x.id}><i></i><b>{x.name}</b><span>{x.hint}</span></button></div>{/each}</div>
-  </section>
-  <section class="card cp-set">
-    <h3><Lin k="dots" />Màn chấm sáng</h3>
-    <div class="rows"><div class="r wv-r"><WaveSpeed inline /></div></div>
+  <section class="card cp-set ui-rows">
+    <div class="srow">
+      <div class="sl-h"><b>Chế độ màu</b><small>Theo máy: tự đổi cùng Windows.</small></div>
+      <div class="thms" role="group" aria-label="Chế độ màu">
+        {#each MODES as [id, name, a, b]}<button class:on={choice === id} aria-pressed={choice === id} onclick={() => pickTheme(id)}><i style="--a:{a};--b:{b}">{#if id === 'f'}<s></s>{/if}</i>{name}</button>{/each}
+      </div>
+    </div>
+    <div class="srow">
+      <div class="sl-h"><b>Màu nhấn</b><small>Dùng cho nút chính, công tắc và đường CPU.</small></div>
+      <div class="accs" role="group" aria-label="Màu nhấn">
+        <button class="auto" class:on={!acc} title="Theo chủ đề" aria-label="Màu theo chủ đề" onclick={() => pickAccent('')}>A</button>
+        {#each ACCENTS as c}<button class:on={acc === c} style="background:{c}" title={c} aria-label="Màu {c}" onclick={() => pickAccent(c)}></button>{/each}
+      </div>
+    </div>
+    <div class="srow uisz">
+      <div class="sl-h"><b>Cỡ giao diện</b><small>Kéo để đổi cỡ nút, chữ và bảng. Thả ra là áp dụng.</small></div>
+      <div class="uisl"><input type="range" min="0" max="3" step="1" bind:value={scale} onchange={() => setUiScale(Number(scale))} aria-label="Cỡ giao diện" />
+        <div class="uitk" aria-hidden="true">{#each ['Nhỏ', 'Vừa', 'Chuẩn', 'Lớn'] as n, i}<span class:on={Number(scale) === i}>{n}</span>{/each}</div></div>
+      <div class="uipv" aria-hidden="true"><div style="zoom:{UI_SCALES[Number(scale)]}"><b>S.ynk</b><p>CPU<em>42%</em></p><p>SSD<em>36°C</em></p><span>Tháo ổ</span></div></div>
+    </div>
+    <div class="srow wide">
+      <div class="sl-h"><b>Nút trượt tháo ổ</b><small>Kéo thử ngay tại đây. Bấm tên để dùng cho Trang chủ và khay.</small></div>
+      <div class="sls">{#each SLIDERS as x (x.id)}<div class="sl" class:on={SL.kind === x.id}>
+        <Slider kind={x.id} label={tried === x.id ? 'Đã ngắt · rút cáp' : 'Trượt để tháo'} done={tried === x.id} onfull={() => trySl(x.id)} />
+        <button onclick={() => { setSlider(x.id); say(`Đang dùng nút ${x.name}`); }} aria-pressed={SL.kind === x.id}><i></i><b>{x.name}</b><span>{x.hint}</span></button></div>{/each}</div>
+    </div>
+    <div class="srow wide">
+      <div class="sl-h"><b>Màn chấm sáng</b><small>Tốc độ sóng trên màn chấm ở Trang chủ.</small></div>
+      <div class="rows"><div class="r wv-r"><WaveSpeed inline /></div></div>
+    </div>
+    <div class="srow">
+      <div class="sl-h"><b>Chủ đề riêng S.ynk</b><small>4 bộ màu cũ của app.</small></div>
+      <div class="thms" role="group" aria-label="Chủ đề riêng">
+        {#each OWN as id}<button class:on={choice === id} aria-pressed={choice === id} title={THEMES[id].hint} onclick={() => pickTheme(id)}><i style="--a:{THEMES[id].sw[0]};--b:{THEMES[id].sw[1]}"></i>{THEMES[id].name.replace(/^. · /, '')}</button>{/each}
+      </div>
+    </div>
   </section>
   {/if}
   </div>

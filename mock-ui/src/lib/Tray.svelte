@@ -10,9 +10,13 @@
   import Logo from './Logo.svelte';
   import Wordmark from './Wordmark.svelte';
   import Slider from './Slider.svelte';
+  import { SL, wording } from './kieutruot.svelte';
   import TrayHold from './TrayHold.svelte';
   import Dialog from './Dialog.svelte';
   import TrayDevs from './TrayDevs.svelte';   // 09/12 thiết bị + pin + nút nhanh
+  import TrayShots from './TrayShots.svelte';
+  import ShotLayer from './ShotLayer.svelte';
+  import { fakeCapture } from './gan-day.svelte';
   import { E, active, tryEject, reconnect, nudgeReconnect } from './eject.svelte';
 
   const TAG: Record<string, string> = { cpu: 'CPU · %', gpu: 'GPU · %', ram: 'RAM · %', net: 'Mạng · Mb/s' };
@@ -33,7 +37,7 @@
     : E.phase === 'ejecting' ? (E.steps.find(s => s.st === 'run')?.t ?? 'Đang tháo…')
     : !d ? 'Cắm ổ USB để theo dõi'
     : E.err ? E.err
-    : active().length ? `${active().length} app đang giữ ổ, trượt để dọn rồi tháo`
+    : active().length ? `${active().length} app đang giữ ổ, ${wording(SL.kind, 'trượt để dọn rồi tháo')}`
     : `ghi ${S.speed.toFixed(0)} · đọc ${S.read.toFixed(0)} MB/s · đệm ${S.dirty.toFixed(0)} MB`);
 
   async function grip(e: PointerEvent) {
@@ -56,7 +60,7 @@
   }
   /** chụp / quay từ khay: ẩn khay rồi mở lớp phủ khoanh vùng */
   async function cap(kind: 'img' | 'vid') {
-    if (!isTauri) return;
+    if (!isTauri) { fakeCapture(kind); return; }
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
     const { invoke } = await import('@tauri-apps/api/core');
     await getCurrentWindow().hide();
@@ -94,6 +98,7 @@
       </div>
     {/each}
   </div>
+  {#if !isTauri}<TrayShots all={() => openMain('cap')} />{/if}
   <TrayDevs open={openMain} />
   <TrayHold />
   {#if d || E.phase !== 'live'}
@@ -104,4 +109,5 @@
     <Slider off label="Chưa cắm ổ USB" onfull={() => { msg = 'Cắm ổ USB để tháo'; setTimeout(() => (msg = ''), 2500); }} />
   {/if}
 </div>
+<ShotLayer />
 <Dialog />

@@ -23,8 +23,11 @@ if (w === 'recbar' || w === 'recframe') {   // lúc đang quay: thanh nổi / vi
   document.body.classList.add('capbody');   // không chạy số liệu / quét app giữ ổ trong cửa sổ chụp
   mount(Cap, { target: document.getElementById('app')! });
 } else {
-  if (w === 'tray') document.body.classList.add('tray');
-  else {   // 08/12: cửa sổ chính trong suốt, S.ynk tự bo góc 28 (= card 18 + khe 10, đồng tâm); phóng to → góc vuông
+  if (w === 'tray') {
+    document.body.classList.add('tray');
+    // plain browser: draw the tray at its real window size in the bottom right corner
+    if (!SHOT && !('__TAURI_INTERNALS__' in window)) document.body.classList.add('mocktray');
+  } else {   // 08/12: cửa sổ chính trong suốt, S.ynk tự bo góc 28 (= card 18 + khe 10, đồng tâm); phóng to → góc vuông
     document.body.classList.add('mainwin');
     if ('__TAURI_INTERNALS__' in window) import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
       const cw = getCurrentWindow();

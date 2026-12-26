@@ -12,7 +12,7 @@ export type Target = { tile?: TileId; col?: 0 | 1; zone: Zone };
 // 1.0.23: 'tools' = hàng tiện ích (Quản lý font · Dọn dẹp · Hiện phím · Chụp màn · Premiere) tách khỏi thẻ Thiết bị thành ô riêng
 export const ALL: TileId[] = ['hero', 'apps', 'tools', 'cpu', 'gpu', 'ram', 'ssd', 'net', 'drives', 'sysdisk', 'mixer'];
 /** cao nhỏ nhất của ô (px) — dùng cả khi kẹp kéo khe lẫn min-height CSS */
-export const MIN_H: Record<TileId, number> = { hero: 160, apps: 120, tools: 70, cpu: 96, gpu: 96, ram: 96, ssd: 96, net: 96, drives: 150, sysdisk: 110, mixer: 110 };
+export const MIN_H: Record<TileId, number> = { hero: 160, apps: 120, tools: 56, cpu: 96, gpu: 96, ram: 96, ssd: 96, net: 96, drives: 150, sysdisk: 64, mixer: 64 };
 export const MIN_COL = 260;   // bề rộng cột nhỏ nhất (px)
 export const MIN_TILE_W = 120; // bề rộng ô nhỏ nhất khi ghép đôi (px)
 
@@ -22,10 +22,10 @@ const R = (t: TileId[], h = 0, w?: [number, number]): Row => (w ? { t, h, w } : 
 export const PRESETS: { id: string; name: string; tip: string; make: () => Layout }[] = [
   { id: 'def', name: 'Mặc định', tip: 'Như mẫu UI test: màn chấm · thiết bị · tiện ích · ổ C + mixer bên trái, chỉ số + tháo ổ bên phải', make: () => ({
     cols: [0.69, 0.31],
-    // bố cục mặc định (khung 1100×744 → hero 730×243 · thiết bị 215 · tiện ích 70 ·
-    // ổ đĩa 432×110 + mixer 288×110 | 4 ô chỉ số 159×96 · mạng 328×96 · tháo ổ 328×350)
-    rows: [[R(['hero'], 1.5264), R(['apps'], 1.3451), R(['tools'], 0.4389), R(['sysdisk', 'mixer'], 0.6897, [0.6, 0.4])],
-      [R(['cpu', 'gpu'], 0.6019), R(['ram', 'ssd'], 0.6019), R(['net'], 0.6019), R(['drives'], 2.1944)]] }) },
+    // 26/12, người dùng chốt: khung 1100×744 → hero 249 · thiết bị 269 · tiện ích 55 · ổ đĩa + mixer 64 |
+    // 3 hàng chỉ số 97 · tháo ổ + app giữ ổ 343
+    rows: [[R(['hero'], 1.566), R(['apps'], 1.692), R(['tools'], 0.346), R(['sysdisk', 'mixer'], 0.396, [0.6, 0.4])],
+      [R(['cpu', 'gpu'], 0.612), R(['ram', 'ssd'], 0.612), R(['net'], 0.612), R(['drives'], 2.164)]] }) },
   { id: 'big', name: 'Màn chấm to', tip: 'Màn chấm sáng cao hơn, mixer sang cột phải', make: () => ({
     cols: [0.72, 0.28],
     rows: [[R(['hero'], 300), R(['apps'], 170), R(['tools']), R(['sysdisk'], 118)],

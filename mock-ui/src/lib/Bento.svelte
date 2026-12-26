@@ -20,7 +20,7 @@
   const reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   /** vùng bấm bên trong ô không được nhấc (nút, thanh trượt, ô nhập, công cụ màn chấm…) */
-  const NO_DRAG = 'button,input,select,textarea,a,label,.eject,.lcd-tools,.link,[data-open],.steps,.ej-err';
+  const NO_DRAG = 'button,input,select,textarea,a,label,[role=slider],.eject,.lcd-tools,.link,[data-open],.steps,.ej-err';
   const snap = () => $state.snapshot(B.L) as Layout;
 
   /* ---------- FLIP: các ô trượt về chỗ mới ---------- */
@@ -180,7 +180,8 @@
   const SLIM = 44;
   const canSlim = new URLSearchParams(location.search).get('gon') !== '0';
   const holding = $derived(canSlim && E.phase === 'live' && !!S.drive && blocking().length > 0);
-  const slim = (row: Row, c: 0 | 1) => holding && !compact && row.t.every(t => SENS.includes(t)) && B.L.rows[c].some(r => r.t.includes('drives'));
+  // Thẻ chỉ số luôn giữ cỡ to (người dùng chốt 26/12); danh sách app giữ ổ tự cuộn trong ô tháo.
+  const slim = (_row: Row, _c: 0 | 1) => false;
   const rowFlex = (row: Row) => (row.h > 0 && !compact ? `${row.h} 1 0px` : '0 0 auto');
 
   /* ---------- 09/12: canh "đường nối" 2 cột ----------
@@ -301,7 +302,7 @@
 </script>
 
 {#snippet rowEl(row: Row, c: 0 | 1, r: number)}
-  <div class="brow" class:slim={slim(row, c)} data-row="{c}-{r}" style="flex:{slim(row, c) ? `0 0 ${SLIM}px` : seam[`${c}-${r}`] ? `0 0 ${seam[`${c}-${r}`]}px` : rowFlex(row)}">
+  <div class="brow" class:slim={slim(row, c)} data-row="{c}-{r}" style="flex:{slim(row, c) ? `0 0 ${SLIM}px` : seam[`${c}-${r}`] ? `0 0 ${seam[`${c}-${r}`]}px` : rowFlex(row)}{compact ? '' : `;min-height:${slim(row, c) ? SLIM : Math.max(...row.t.map(t => MIN_H[t]))}px`}">
     {#each row.t as id, k (id)}
       {#if k === 1}<div class="gut p" class:act={actGut === `p${c}-${r}`} role="separator" aria-orientation="vertical" title="Kéo để chia lại 2 ô · nhấp đúp = chia đôi"
         onpointerdown={e => startPair(e, c, r)} ondblclick={() => resetPair(c, r)}></div>{/if}
