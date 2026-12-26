@@ -377,8 +377,14 @@
   <section class="card cp-set ui-rows">
     <div class="srow">
       <div class="sl-h"><b>Chế độ màu</b><small>Theo máy: tự đổi cùng Windows.</small></div>
-      <div class="thms" role="group" aria-label="Chế độ màu">
-        {#each MODES as [id, name, a, b]}<button class:on={choice === id} aria-pressed={choice === id} onclick={() => pickTheme(id)}><i style="--a:{a};--b:{b}">{#if id === 'f'}<s></s>{/if}</i>{name}</button>{/each}
+      <div class="thstack">
+        <div class="thms" role="group" aria-label="Chế độ màu">
+          {#each MODES as [id, name, a, b]}<button class:on={choice === id} aria-pressed={choice === id} onclick={() => pickTheme(id)}><i style="--a:{a};--b:{b}">{#if id === 'f'}<s></s>{/if}</i>{name}</button>{/each}
+        </div>
+        <small class="thcap">Bộ màu S.ynk</small>
+        <div class="thms" role="group" aria-label="Bộ màu S.ynk">
+          {#each OWN as id}<button class:on={choice === id} aria-pressed={choice === id} title={THEMES[id].hint} onclick={() => pickTheme(id)}><i style="--a:{THEMES[id].sw[0]};--b:{THEMES[id].sw[1]}"></i>{THEMES[id].name.replace(/^. · /, '')}</button>{/each}
+        </div>
       </div>
     </div>
     <div class="srow">
@@ -404,12 +410,6 @@
       <div class="sl-h"><b>Màn chấm sáng</b><small>Tốc độ sóng trên màn chấm ở Trang chủ.</small></div>
       <div class="rows"><div class="r wv-r"><WaveSpeed inline /></div></div>
     </div>
-    <div class="srow">
-      <div class="sl-h"><b>Chủ đề riêng S.ynk</b><small>4 bộ màu cũ của app.</small></div>
-      <div class="thms" role="group" aria-label="Chủ đề riêng">
-        {#each OWN as id}<button class:on={choice === id} aria-pressed={choice === id} title={THEMES[id].hint} onclick={() => pickTheme(id)}><i style="--a:{THEMES[id].sw[0]};--b:{THEMES[id].sw[1]}"></i>{THEMES[id].name.replace(/^. · /, '')}</button>{/each}
-      </div>
-    </div>
   </section>
   {/if}
   </div>
@@ -417,6 +417,8 @@
 </div>
 
 <style>
+  .thstack{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+  .thcap{color:var(--t3);font-size:11px}
   .set-top{position:sticky;top:0;z-index:6;display:flex;align-items:center;justify-content:space-between;padding:6px 6px 6px 14px;border-radius:999px;background:color-mix(in srgb,var(--s2) 90%,transparent);backdrop-filter:blur(12px)}
   .set-top b{font-size:13px;font-weight:600;color:var(--t1)}
   .set-x{all:unset;cursor:pointer;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:var(--t2);background:var(--s3);transition:background .12s,color .12s}
