@@ -21,6 +21,7 @@ pub mod dich;
 pub mod caidat;
 pub mod cleanup;
 pub mod dungluong;
+pub mod thungrac;
 pub mod eject;
 pub mod fontmay;
 pub mod fonts;

@@ -102,6 +102,7 @@ static EXTRA: &[(&str, &[u8])] = &[
     ("synk/dl-up.svg", include_bytes!("../assets/icons/dl-up.svg")),
     ("synk/dl-next.svg", include_bytes!("../assets/icons/dl-next.svg")),
     ("synk/dl-down.svg", include_bytes!("../assets/icons/dl-down.svg")),
+    ("synk/dl-trash.svg", include_bytes!("../assets/icons/dl-trash.svg")),
     ("synk/dl-x.svg", include_bytes!("../assets/icons/dl-x.svg")),
     ("synk/dl-plus.svg", include_bytes!("../assets/icons/dl-plus.svg")),
     ("synk/dl-minus.svg", include_bytes!("../assets/icons/dl-minus.svg")),

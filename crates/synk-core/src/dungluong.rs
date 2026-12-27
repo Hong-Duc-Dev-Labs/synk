@@ -1,4 +1,4 @@
-//! Tab Dung lượng: quét ổ / thư mục, tính ô bản đồ, tìm và chia nhóm. CHỈ ĐỌC: không có hàm nào ở đây ghi hay xoá file.
+//! Tab Dung lượng: quét ổ / thư mục, tính ô bản đồ, tìm và chia nhóm. CHỈ ĐỌC: không có hàm nào ở đây ghi hay xoá file (đưa vào Thùng rác: xem thungrac.rs).
 //! Cách chia ô bản đồ, bảng màu và bố cục theo Gridisk (MIT, © 2026 Dring); xem THIRD-PARTY-NOTICES.md.
 
 use std::collections::HashMap;
@@ -42,8 +42,10 @@ struct Busy {
     scan: Option<(char, String, Arc<Ctl>)>,
     /// các ổ đang được tháo: cấm bắt đầu quét
     held: Vec<(char, String)>,
+    /// các ổ đang có mục được kiểm tra hoặc đưa vào Thùng rác
+    moving: Vec<(char, String, Arc<Ctl>)>,
 }
-static BUSY: Mutex<Busy> = Mutex::new(Busy { scan: None, held: Vec::new() });
+static BUSY: Mutex<Busy> = Mutex::new(Busy { scan: None, held: Vec::new(), moving: Vec::new() });
 
 fn busy() -> std::sync::MutexGuard<'static, Busy> {
     BUSY.lock().unwrap_or_else(|e| e.into_inner())
@@ -77,8 +79,41 @@ pub fn hold_drive(l: char) -> Hold {
             ctl.stop();
         }
     }
-    b.held.push((l, s));
+    b.held.push((l, s.clone()));
+    // đang đo hay đưa file vào Thùng rác: bảo dừng đo, rồi chờ xong (thường dưới một giây), tối đa 5 giây
+    for m in b.moving.iter().filter(|m| same((m.0, &m.1), (l, &s))) {
+        m.2.stop();
+    }
+    for _ in 0..100 {
+        if !b.moving.iter().any(|m| same((m.0, &m.1), (l, &s))) {
+            break;
+        }
+        drop(b);
+        std::thread::sleep(Duration::from_millis(50));
+        b = busy();
+    }
     Hold(l)
+}
+
+/// Đang kiểm tra hoặc đưa mục trên ổ này vào Thùng rác.
+pub struct Moving(Arc<Ctl>);
+impl Drop for Moving {
+    fn drop(&mut self) {
+        let mut b = busy();
+        if let Some(i) = b.moving.iter().position(|h| Arc::ptr_eq(&h.2, &self.0)) {
+            b.moving.remove(i);
+        }
+    }
+}
+/// Tháo ổ sẽ dừng `ctl` và chờ giá trị này được buông. None = ổ đang được tháo.
+pub fn use_drive(l: char, ctl: Arc<Ctl>) -> Option<Moving> {
+    let s = serial(l);
+    let mut b = busy();
+    if b.held.iter().any(|h| same((h.0, &h.1), (l, &s))) {
+        return None;
+    }
+    b.moving.push((l, s, ctl.clone()));
+    Some(Moving(ctl))
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +132,7 @@ struct Node {
     mtime: u32,
 }
 
+#[derive(Clone)]
 pub struct Tree {
     nodes: Vec<Node>,
     names: Vec<u8>,
@@ -224,10 +260,8 @@ impl Tree {
         }
         self.order = (0..self.nodes.len() as u32).collect();
         for i in 0..self.nodes.len() {
-            let x = self.nodes[i];
-            if x.n > 1 {
-                let nodes = &self.nodes;
-                self.order[x.first as usize..(x.first + x.n) as usize].sort_unstable_by_key(|&k| (std::cmp::Reverse(nodes[k as usize].bytes), k));
+            if self.nodes[i].n > 1 {
+                self.sort(i as u32);
             }
         }
     }
@@ -236,14 +270,59 @@ impl Tree {
     fn each(&self, top: u32, mut f: impl FnMut(u32)) {
         let mut st = vec![top];
         while let Some(d) = st.pop() {
-            let x = self.at(d);
-            for k in x.first..x.first + x.n {
+            // đi theo `order`: mục đã bỏ khỏi cây không còn trong đó
+            for &k in self.kids(d) {
                 f(k);
                 if self.at(k).n > 0 {
                     st.push(k);
                 }
             }
         }
+    }
+
+    /// Có mục nào mang cờ này không.
+    pub(crate) fn any(&self, flag: u16) -> bool {
+        self.nodes.iter().any(|n| n.flags & flag != 0)
+    }
+    /// `k` là `top` hoặc nằm trong nó.
+    pub fn inside(&self, k: u32, top: u32) -> bool {
+        let mut c = Some(k);
+        while let Some(u) = c {
+            if u == top {
+                return true;
+            }
+            c = self.up(u);
+        }
+        false
+    }
+
+    /// Bỏ một mục khỏi cây và trừ nó ra khỏi mọi thư mục chứa nó (sau khi mục đã vào Thùng rác).
+    pub fn remove(&mut self, n: u32) {
+        let Some(up) = self.up(n) else { return };
+        let x = self.nodes[up as usize];
+        let range = x.first as usize..(x.first + x.n) as usize;
+        let Some(i) = self.order[range.clone()].iter().position(|k| *k == n) else { return };
+        self.order[range][i..].rotate_left(1);
+        self.nodes[up as usize].n -= 1;
+        let gone = self.nodes[n as usize];
+        let dirs = gone.dirs + u32::from(gone.flags & DIR != 0);
+        let mut c = Some(up);
+        while let Some(u) = c {
+            let y = &mut self.nodes[u as usize];
+            y.bytes = y.bytes.saturating_sub(gone.bytes);
+            y.files = y.files.saturating_sub(gone.files);
+            y.dirs = y.dirs.saturating_sub(dirs);
+            c = self.up(u);
+            // thư mục nhỏ đi thì thứ hạng của nó trong thư mục cha có thể đổi
+            if let Some(p) = c {
+                self.sort(p);
+            }
+        }
+    }
+    fn sort(&mut self, d: u32) {
+        let x = self.nodes[d as usize];
+        let nodes = &self.nodes;
+        self.order[x.first as usize..(x.first + x.n) as usize].sort_unstable_by_key(|&k| (std::cmp::Reverse(nodes[k as usize].bytes), k));
     }
 
     pub fn largest(&self, top: u32, limit: usize) -> Vec<u32> {
@@ -517,6 +596,9 @@ pub fn scan(root: &Path, ctl: Arc<Ctl>) -> Result<Tree, ScanErr> {
         if b.held.iter().any(|h| same((h.0, &h.1), (letter, &sn))) {
             return Err(ScanErr::Root("ổ đang được tháo".into()));
         }
+        if ctl.stopped() {
+            return Err(ScanErr::Stopped); // đã thôi trước khi tới lượt: đừng dừng lượt mới hơn
+        }
         if let Some((_, _, old)) = b.scan.replace((letter, sn, ctl.clone())) {
             old.stop();
         }
@@ -527,6 +609,11 @@ pub fn scan(root: &Path, ctl: Arc<Ctl>) -> Result<Tree, ScanErr> {
         b.scan = None;
     }
     r
+}
+
+/// Đo một thư mục trước khi xoá. Không chiếm chỗ của lượt quét đang hiện; gọi khi đang giữ [`use_drive`].
+pub(crate) fn measure(root: &Path, ctl: &Ctl) -> Result<Tree, ScanErr> {
+    walk(root, root.to_string_lossy().into_owned(), ctl)
 }
 
 fn walk(root: &Path, shown: String, ctl: &Ctl) -> Result<Tree, ScanErr> {
@@ -768,6 +855,83 @@ mod tests {
         assert_eq!(t.under(a, ROOT), k[0]);
         assert_eq!(t.mtime(k[0]), 100, "thư mục lấy ngày của file mới nhất");
         assert_eq!(t.largest(ROOT, 2).iter().map(|k| t.bytes(*k)).collect::<Vec<_>>(), [60, 30]);
+    }
+
+    #[test]
+    fn bo_muc_khoi_cay() {
+        let mut t = sample();
+        let phim = t.kids(ROOT)[0];
+        let a = t.kids(phim)[0];
+        let anh = t.kids(ROOT)[1];
+        assert!(t.inside(a, phim) && t.inside(a, ROOT) && t.inside(a, a) && !t.inside(phim, a) && !t.inside(anh, phim));
+        t.remove(a);
+        assert_eq!((t.bytes(phim), t.files(phim), t.bytes(ROOT), t.files(ROOT), t.dirs(ROOT)), (30, 1, 40, 2, 1));
+        assert_eq!(t.largest(ROOT, 9).iter().map(|k| t.name(*k)).collect::<Vec<_>>(), ["b.mov", "ảnh.png"]);
+        t.remove(a); // bỏ hai lần không trừ hai lần
+        assert_eq!(t.bytes(ROOT), 40);
+        let b = t.kids(phim)[0];
+        t.remove(b);
+        assert_eq!(t.kids(ROOT), [anh, phim], "thư mục rỗng tụt xuống cuối");
+        t.remove(phim);
+        assert_eq!((t.bytes(ROOT), t.files(ROOT), t.dirs(ROOT), t.kids(ROOT).len()), (10, 1, 0, 1));
+        t.remove(ROOT);
+        assert_eq!(t.bytes(ROOT), 10);
+    }
+
+    /// 300 cây ngẫu nhiên, bỏ dần từng mục; sau mỗi lần so với cộng lại từ đầu.
+    #[test]
+    fn bo_muc_ngau_nhien() {
+        fn sum(t: &Tree, n: u32) -> (u64, u32, u32) {
+            let own = t.at(n);
+            if own.flags & DIR == 0 {
+                return (own.bytes, 1, 0);
+            }
+            let k = t.kids(n);
+            assert!(k.windows(2).all(|w| t.bytes(w[0]) >= t.bytes(w[1])), "sai thứ tự");
+            k.iter().fold((0, 0, 0), |a, &c| {
+                let x = sum(t, c);
+                assert_eq!((t.bytes(c), t.up(c)), (x.0, Some(n)));
+                (a.0 + x.0, a.1 + x.1, a.2 + x.2 + u32::from(t.is_dir(c)))
+            })
+        }
+        let mut seed = 7u64;
+        let mut rnd = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let mut done = 0;
+        for _ in 0..300 {
+            let mut t = Tree::new(r"X:\".into());
+            let mut dirs = vec![ROOT];
+            while let Some(u) = dirs.pop() {
+                let n = 1 + rnd(5);
+                let kinds: Vec<bool> = (0..n).map(|_| t.nodes.len() < 60 && rnd(3) == 0).collect();
+                let v: Vec<_> = kinds.iter().enumerate().map(|(i, dir)| if *dir { d(&format!("d{i}")) } else { f(&format!("f{i}.mp4"), 1 + rnd(50) as u64) }).collect();
+                let k = t.add(u, &v);
+                dirs.extend(kinds.iter().enumerate().filter(|x| *x.1).map(|(i, _)| k + i as u32));
+            }
+            t.settle();
+            while !t.kids(ROOT).is_empty() {
+                let mut n = ROOT;
+                loop {
+                    let k = t.kids(n);
+                    n = k[rnd(k.len())];
+                    if t.kids(n).is_empty() || rnd(3) == 0 {
+                        break;
+                    }
+                }
+                t.remove(n);
+                done += 1;
+                assert_eq!(sum(&t, ROOT), (t.bytes(ROOT), t.files(ROOT), t.dirs(ROOT)));
+                assert!(t.largest(ROOT, 99).iter().all(|k| !t.inside(*k, n)));
+                assert_eq!(t.largest(ROOT, 999).len(), t.files(ROOT) as usize);
+                assert_eq!(t.find(ROOT, &Query { text: "mp4".into(), ..Query::default() }, 0, 999).count as u32, t.files(ROOT));
+                assert!(treemap(&t, ROOT, Rect { x: 0., y: 0., w: 900., h: 600. }, 4).iter().all(|x| !t.inside(x.node, n)));
+                assert_eq!(t.breakdown(ROOT, Group::Cat, 0).iter().map(|s| s.bytes).sum::<u64>(), t.bytes(ROOT));
+            }
+            assert_eq!((t.bytes(ROOT), t.files(ROOT), t.dirs(ROOT)), (0, 0, 0));
+        }
+        assert!(done > 1000);
     }
 
     #[test]

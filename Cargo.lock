@@ -7093,6 +7093,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.37.2",
  "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]

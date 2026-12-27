@@ -1550,6 +1550,7 @@ impl Render for MainWin {
             )
         });
         let dlg = dlg.or_else(|| crate::dondep::dialog(window, cx));
+        let dlg = dlg.or_else(|| if self.pane == Pane::Disk { crate::dungluong::dialog(window, cx) } else { None });
         let dlg = dlg.or_else(|| crate::hethong::dialog(window, cx));
         let dlg = dlg.or_else(|| crate::fontmay::dialog(window, cx));
         let dlg = dlg.or_else(|| {
@@ -1739,7 +1740,7 @@ impl Render for MainWin {
             })
             .on_key_down(move |e, window, cx| {
                 let k = &e.keystroke;
-                if on_disk && crate::dungluong::key(k, window, cx) {
+                if on_disk && crate::dungluong::key(k, e.is_held, window, cx) {
                     return;
                 }
                 if k.key == "escape" {
@@ -1885,7 +1886,7 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
     cx.spawn(async move |cx| {
         let wait = |ms: u64| cx.background_executor().timer(Duration::from_millis(ms));
         wait(9000).await; // đủ lâu để quét xong app giữ ổ
-        let steps: [(&str, u64); 23] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-he-sinh-thai", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("7b-dung-luong", 1200), ("7c-dung-luong-ban-do", 4000), ("7d-dung-luong-danh-sach", 700), ("7e-dung-luong-file-lon", 900), ("7f-dung-luong-bao-cao", 900), ("7g-dung-luong-tim", 1200), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700), ("13-he-thong-phan-cung", 2500), ("14-he-thong-lich-su", 1500), ("15-he-thong-ket-noi", 1500), ("16-he-thong-tien-trinh", 1500), ("17-he-thong-khoi-dong", 3500)];
+        let steps: [(&str, u64); 24] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-he-sinh-thai", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("7b-dung-luong", 1200), ("7c-dung-luong-ban-do", 4000), ("7d-dung-luong-danh-sach", 700), ("7e-dung-luong-file-lon", 900), ("7f-dung-luong-bao-cao", 900), ("7g-dung-luong-tim", 1200), ("7h-dung-luong-xoa", 1500), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700), ("13-he-thong-phan-cung", 2500), ("14-he-thong-lich-su", 1500), ("15-he-thong-ket-noi", 1500), ("16-he-thong-tien-trinh", 1500), ("17-he-thong-khoi-dong", 3500)];
         let saved = cx.update(|cx| bento_now(cx));
         // SYNK_CHUP=caidat: chỉ phần Cài đặt; SYNK_CHUP=nha: chỉ Trang chủ (thử cỡ cửa sổ)
         let only = std::env::var("SYNK_CHUP").unwrap_or_default();

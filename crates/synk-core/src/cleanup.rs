@@ -77,6 +77,11 @@ impl Logger {
     }
 }
 
+/// Ghi một dòng vào nhật ký dọn dẹp (tab Dung lượng dùng chung sổ này).
+pub(crate) fn note(cat: &str, p: &Path, bytes: u64, res: &str) {
+    Logger::open(&log_path()).line(cat, p, bytes, res);
+}
+
 /// thời gian địa phương dạng 2026-12-07 15:04:05 (không cần thư viện ngày giờ)
 pub fn chrono_now() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;

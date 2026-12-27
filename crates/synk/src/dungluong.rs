@@ -1,5 +1,5 @@
 //! Tab Dung lượng: màn chọn ổ → quét → Bản đồ / Danh sách / File lớn / Báo cáo, tìm và lọc (DiskMap.svelte, DiskReport.svelte).
-//! CHỈ XEM: không có nút xoá. Lõi ở synk-core dungluong.rs; bố cục và bảng màu theo Gridisk (MIT, © 2026 Dring).
+//! Xoá = chỉ đưa vào Thùng rác, luôn hỏi trước (dungluong/xoa.rs). Lõi ở synk-core dungluong.rs; bố cục và bảng màu theo Gridisk (MIT, © 2026 Dring).
 
 use crate::model::model;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -19,6 +19,8 @@ use synk_ui::widgets::{ink_on, mono_text, tip, ui_text};
 mod baocao;
 mod khung;
 mod pix;
+mod xoa;
+pub use xoa::dialog;
 use pix::pix;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -36,7 +38,7 @@ enum View {
     Big,
     Report,
 }
-type MapKey = (u32, u32, u32, u32, u8);
+type MapKey = (u32, u32, u32, u32, u32, u8);
 
 struct Dl {
     stage: Stage,
@@ -75,7 +77,12 @@ struct Dl {
     focus: Option<FocusHandle>,
     menu: Option<(Point<Pixels>, u32)>,
     msg: String,
+    /// câu báo là lỗi
+    msg_bad: bool,
     msg_gen: u32,
+    del: Option<xoa::Del>,
+    /// tăng mỗi khi bỏ mục khỏi cây: số tính từ cây cũ về muộn thì bỏ
+    rev: u32,
 }
 impl Default for Dl {
     fn default() -> Self {
@@ -112,7 +119,10 @@ impl Default for Dl {
             focus: None,
             menu: None,
             msg: String::new(),
+            msg_bad: false,
             msg_gen: 0,
+            del: None,
+            rev: 0,
         }
     }
 }
@@ -291,6 +301,10 @@ fn start(cx: &mut App, root: PathBuf) {
 }
 
 fn reset_result(d: &mut Dl) {
+    xoa::cancel(d);
+    if matches!(d.del, Some(xoa::Del::Ask(..))) {
+        d.del = None;
+    }
     d.tree = None;
     d.view = View::Map;
     d.cur = ROOT;
@@ -425,7 +439,7 @@ fn query(cx: &mut App, f: impl FnOnce(&mut Dl)) {
 fn need(cx: &mut App) {
     let d = dl(cx);
     let Some(t) = d.tree.clone() else { return };
-    let (gen, cur, by) = (d.gen, d.cur, d.by);
+    let (gen, cur, by) = ((d.gen, d.rev), d.cur, d.by);
     if matches!(d.view, View::Big | View::Report) && d.big.as_ref().is_none_or(|b| b.0 != cur) {
         d.big = Some((cur, Rc::new(vec![])));
         let t = t.clone();
@@ -433,7 +447,7 @@ fn need(cx: &mut App) {
             let v = cx.background_spawn(async move { t.largest(cur, 1000) }).await;
             cx.update(|cx| {
                 // so khoá đang chờ, không so thư mục đang xem: đi chỗ khác rồi quay lại vẫn có kết quả
-                if dl(cx).gen == gen && dl(cx).big.as_ref().is_some_and(|b| b.0 == cur) {
+                if (dl(cx).gen, dl(cx).rev) == gen && dl(cx).big.as_ref().is_some_and(|b| b.0 == cur) {
                     set(cx, |d| d.big = Some((cur, Rc::new(v))));
                 }
             });
@@ -446,7 +460,7 @@ fn need(cx: &mut App) {
         cx.spawn(async move |cx| {
             let v = cx.background_spawn(async move { t.breakdown(cur, by, now()) }).await;
             cx.update(|cx| {
-                if dl(cx).gen == gen && dl(cx).report.as_ref().is_some_and(|r| r.0 == (cur, by)) {
+                if (dl(cx).gen, dl(cx).rev) == gen && dl(cx).report.as_ref().is_some_and(|r| r.0 == (cur, by)) {
                     set(cx, |d| d.report = Some(((cur, by), Rc::new(v))));
                 }
             });
@@ -458,14 +472,26 @@ fn need(cx: &mut App) {
 /* ---- thao tác ---- */
 
 fn say(cx: &mut App, m: impl Into<String>) {
-    let m = m.into();
+    note(cx, m.into(), false, 2600)
+}
+/// Lý do không xoá được: câu dài, để lâu hơn.
+fn warn(cx: &mut App, m: String) {
+    note(cx, m, true, 6000)
+}
+/// Để nguyên tới câu báo kế tiếp.
+fn hold(cx: &mut App, m: String) {
     set(cx, |d| {
         d.msg = m;
+        d.msg_bad = false;
         d.msg_gen += 1;
     });
+}
+fn note(cx: &mut App, m: String, bad: bool, ms: u64) {
+    hold(cx, m);
+    dl(cx).msg_bad = bad;
     let g = dl(cx).msg_gen;
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_millis(2600)).await;
+        cx.background_executor().timer(Duration::from_millis(ms)).await;
         cx.update(|cx| {
             if dl(cx).msg_gen == g {
                 set(cx, |d| d.msg.clear());
@@ -475,8 +501,8 @@ fn say(cx: &mut App, m: impl Into<String>) {
     .detach();
 }
 pub fn toast(cx: &mut App) -> Option<(String, bool)> {
-    let m = &cx.try_global::<Dl>()?.msg;
-    (!m.is_empty()).then(|| (m.clone(), false))
+    let d = cx.try_global::<Dl>()?;
+    (!d.msg.is_empty()).then(|| (d.msg.clone(), d.msg_bad))
 }
 fn reveal(cx: &mut App, n: u32) {
     dl(cx).menu = None;
@@ -495,7 +521,7 @@ fn copy(cx: &mut App, n: u32) {
 }
 
 /// Phím của tab. Trả `true` nếu đã xử lý.
-pub fn key(k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
+pub fn key(k: &Keystroke, held: bool, window: &mut Window, cx: &mut App) -> bool {
     let d = dl(cx);
     if d.stage != Stage::Result {
         return false;
@@ -513,6 +539,14 @@ pub fn key(k: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
         return false;
     }
     match k.key.as_str() {
+        "escape" if matches!(d.del, Some(xoa::Del::Check(_))) => set(cx, |d| {
+            xoa::cancel(d);
+        }),
+        "delete" if d.sel.is_some() && !ctrl && !alt && !k.modifiers.shift => {
+            if let (false, Some(n)) = (held, d.sel) {
+                xoa::ask(cx, n);
+            }
+        }
         "escape" if d.menu.is_some() => set(cx, |d| d.menu = None),
         "escape" if d.filters => set(cx, |d| d.filters = false),
         "escape" if d.sel.is_some() => set(cx, |d| d.sel = None),
@@ -853,6 +887,13 @@ pub fn dev(cx: &mut App, step: &str) {
             d.found_map = true;
             d.q = Query { cat: Some(0), ..Query::default() };
         }),
+        "7h-dung-luong-xoa" => {
+            query(cx, |d| d.q = Query::default());
+            if let Some(k) = dl(cx).tree.clone().and_then(|t| t.kids(ROOT).first().copied()) {
+                set(cx, |d| d.sel = Some(k));
+                xoa::ask(cx, k);
+            }
+        }
         _ => {}
     }
 }

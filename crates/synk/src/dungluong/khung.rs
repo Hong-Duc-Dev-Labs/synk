@@ -409,7 +409,7 @@ fn bando(window: &mut Window, cx: &mut App, t: &Arc<Tree>) -> AnyElement {
     let p = &theme(cx).css;
     let d = cx.default_global::<Dl>();
     let (w, h) = (f32::from(d.area.size.width), f32::from(d.area.size.height));
-    let key: MapKey = (d.gen, d.cur, w.to_bits(), h.to_bits(), d.depth);
+    let key: MapKey = (d.gen, d.rev, d.cur, w.to_bits(), h.to_bits(), d.depth);
     if d.tiles.as_ref().is_none_or(|x| x.0 != key) {
         let v = core::treemap(t, d.cur, Rect { x: 3., y: 3., w: (w - 6.).max(0.), h: (h - 6.).max(0.) }, d.depth);
         d.tiles = Some((key, Rc::new(v)));
@@ -757,6 +757,9 @@ fn info(cx: &mut App, t: &Arc<Tree>) -> AnyElement {
         acts = acts.child(soft("dl-mo", p).flex_1().on_click(move |_, _, cx| reveal(cx, f)).child(icon("dl-open", 15., p.t1)).child(ui_text(12.5, false, 17., p.t1).child("Mở vị trí")));
     }
     acts = acts.child(soft("dl-chep", p).w(px(34.)).flex_none().tooltip(tip("Chép đường dẫn")).on_click(move |_, _, cx| copy(cx, f)).child(icon("dl-copy", 14., p.t1)));
+    if sel.is_some() && f != cur && f != ROOT {
+        acts = acts.child(soft("dl-xoa", p).w(px(34.)).flex_none().tooltip(tip("Chuyển vào Thùng rác (Delete)")).on_click(move |_, _, cx| xoa::ask(cx, f)).child(icon("dl-trash", 14., p.bad)));
+    }
 
     let pair = |a: &'static str, b: String| div().flex().justify_between().gap(px(10.)).child(ui_text(12., false, 17., p.t3).flex_none().child(a)).child(cut(ui_text(12., true, 17., p.t1)).child(b));
     let mut side = div()
@@ -932,7 +935,7 @@ fn foot(cx: &mut App, t: &Arc<Tree>, map: bool) -> Div {
             div()
                 .id("dl-i")
                 .flex_none()
-                .tooltip(tip("Chỉ đọc tên, cỡ và ngày của file, không mở và không xoá gì. Cỡ là kích thước logic: file thưa và liên kết cứng tính đủ ở mỗi nơi. Mục bỏ qua là nơi Windows không cho đọc, nên tổng có thể khác số \"đã dùng\" của ổ."))
+                .tooltip(tip("Chỉ đọc tên, cỡ và ngày của file, không mở file. Xoá là đưa vào Thùng rác và luôn hỏi trước. Cỡ là kích thước logic: file thưa và liên kết cứng tính đủ ở mỗi nơi. Mục bỏ qua là nơi Windows không cho đọc, nên tổng có thể khác số \"đã dùng\" của ổ."))
                 .child(icon("dl-info", 13., p.t3)),
         )
 }
@@ -941,7 +944,7 @@ fn menu(cx: &mut App, t: &Arc<Tree>) -> Option<AnyElement> {
     let (pos, n) = cx.global::<Dl>().menu?;
     let p = &theme(cx).css;
     let s3 = p.s3;
-    let item = |id: &'static str, ic: &'static str, text: &'static str, f: fn(&mut App, u32)| {
+    let item = |id: &'static str, ic: &'static str, text: &'static str, c: Rgba, f: fn(&mut App, u32)| {
         div()
             .id(id)
             .flex()
@@ -953,16 +956,17 @@ fn menu(cx: &mut App, t: &Arc<Tree>) -> Option<AnyElement> {
             .cursor_pointer()
             .hover(move |s| s.bg(s3))
             .on_click(move |_, _, cx| f(cx, n))
-            .child(icon(ic, 13., p.t1))
-            .child(ui_text(12.5, false, 17., p.t1).child(text))
+            .child(icon(ic, 13., c))
+            .child(ui_text(12.5, false, 17., c).child(text))
     };
     let b = menu_box(cx)
         .w(px(196.))
         .p(px(5.))
         .rounded(px(14.))
-        .when(t.is_dir(n), |d| d.child(item("dl-m1", "dl-enter", "Vào thư mục", enter)))
-        .child(item("dl-m2", "dl-open", "Mở vị trí", reveal))
-        .child(item("dl-m3", "dl-copy", "Chép đường dẫn", copy));
+        .when(t.is_dir(n), |d| d.child(item("dl-m1", "dl-enter", "Vào thư mục", p.t1, enter)))
+        .child(item("dl-m2", "dl-open", "Mở vị trí", p.t1, reveal))
+        .child(item("dl-m3", "dl-copy", "Chép đường dẫn", p.t1, copy))
+        .child(item("dl-m4", "dl-trash", "Chuyển vào Thùng rác", p.bad, xoa::ask));
     Some(
         deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(div().id("dl-menu").occlude().on_mouse_down_out(|_, _, cx| set(cx, |d| d.menu = None)).child(b)))
             .with_priority(10)
