@@ -1,167 +1,221 @@
 <div align="center">
 
-<img src="assets/brand/S.ynk-icon-512.png" width="112" alt="S.ynk">
+<a href="https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest"><img src="docs/anh/bia.png" width="100%" alt="S.ynk 1.3: Trang chủ và cửa sổ khay trên Windows 11"></a>
 
-# S.ynk
+<br><br>
 
-### Trượt một cái. Rút ổ. Không mất dữ liệu.
+[![Bản mới nhất](https://img.shields.io/github/v/release/Hong-Duc-Dev-Labs/synk?style=for-the-badge&label=b%E1%BA%A3n%20m%E1%BB%9Bi&color=d7f36b&labelColor=17171a)](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest)
+[![Lượt tải](https://img.shields.io/github/downloads/Hong-Duc-Dev-Labs/synk/total?style=for-the-badge&label=l%C6%B0%E1%BB%A3t%20t%E1%BA%A3i&color=d984f7&labelColor=17171a)](https://github.com/Hong-Duc-Dev-Labs/synk/releases)
+![Windows 11](https://img.shields.io/badge/Windows%2011-x64-64d5f0?style=for-the-badge&labelColor=17171a)
+![Rust](https://img.shields.io/badge/Rust-GPUI-eb947f?style=for-the-badge&logo=rust&logoColor=white&labelColor=17171a)
 
-Tháo SSD an toàn và cả một bộ đồ nghề cho người làm sáng tạo trên Windows 11.<br>
-Viết bằng Rust + GPUI · nhẹ, nhanh, nằm gọn dưới khay.
+### [⬇&nbsp; Tải S.ynk cho Windows 11](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest)
 
-[![Bản mới nhất](https://img.shields.io/github/v/release/Hong-Duc-Dev-Labs/synk?style=for-the-badge&label=b%E1%BA%A3n%20m%E1%BB%9Bi&color=c9f26b&labelColor=17171a)](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest)
-[![Lượt tải](https://img.shields.io/github/downloads/Hong-Duc-Dev-Labs/synk/total?style=for-the-badge&label=l%C6%B0%E1%BB%A3t%20t%E1%BA%A3i&color=b99bff&labelColor=17171a)](https://github.com/Hong-Duc-Dev-Labs/synk/releases)
-![Windows 11](https://img.shields.io/badge/Windows%2011-x64-64d5f0?style=for-the-badge&logo=windows11&logoColor=white&labelColor=17171a)
-![Rust](https://img.shields.io/badge/Rust-GPUI-ff9f43?style=for-the-badge&logo=rust&logoColor=white&labelColor=17171a)
-
-**[⬇️ Tải bộ cài](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest)** &nbsp;·&nbsp;
-[Có gì mới](CHANGELOG.md) &nbsp;·&nbsp;
-[Báo lỗi](https://github.com/Hong-Duc-Dev-Labs/synk/issues)
+[Có gì mới](CHANGELOG.md) &nbsp;·&nbsp; [Cài đặt](#cài-đặt) &nbsp;·&nbsp; [Phím tắt](#phím-tắt) &nbsp;·&nbsp; [Báo lỗi](https://github.com/Hong-Duc-Dev-Labs/synk/issues)
 
 </div>
 
-<div align="center">
+<br>
 
-<img src="docs/anh/giao-dien.png" width="860" alt="Cài đặt giao diện: 6 bộ màu và các kiểu nút trượt tháo ổ">
+> **“Thiết bị đang được sử dụng.”**
+>
+> Windows không nói **app nào** đang giữ ổ. S.ynk thì có: chỉ ra app và file, đóng đúng chỗ, đẩy hết dữ liệu xuống ổ rồi mới ngắt.
+> App còn đang ghi thì S.ynk không tháo cưỡng bức.
 
-</div>
+<br>
 
----
+## Mới trong 1.3
 
-## Vì sao có S.ynk
+| | |
+|---|---|
+| **Trang chủ** | Dựng lại thành các ô: màn chấm lớn, thiết bị có ảnh thật, thanh ổ đĩa, chỉnh âm lượng từng app |
+| **Dung lượng** | Tab mới: xem ổ và thư mục nào đang chiếm chỗ |
+| **Cài đặt** | Mở thành hộp nổi ngay trên tab đang xem |
+| **Khay** | Thiết bị xếp thành thẻ có ảnh, pin và nút nhanh |
+| **Thanh tab** | Mỗi tab một màu, gọn lại khi cửa sổ hẹp |
 
-> *“Thiết bị đang được sử dụng.”*
+<br>
 
-Ai rút SSD ngoài cũng từng gặp câu này, và Windows không nói **app nào** đang giữ.
-S.ynk bắt đầu từ đúng chuyện đó: chỉ ra app và file đang giữ ổ, đóng đúng chỗ, đẩy hết dữ liệu xuống ổ rồi mới ngắt.
-**Không bao giờ tháo cưỡng bức khi app còn đang ghi.**
-
-<table>
-<tr>
-<td width="40%" valign="top"><img src="docs/anh/thao-o.png" alt="Thẻ ổ T7 Shield với đồ thị và nút trượt tháo"></td>
-<td width="60%" valign="top"><img src="docs/anh/hien-phim.png" alt="Tab Hiện phím với bản xem trước và tuỳ chọn vị trí"></td>
-</tr>
-<tr>
-<td align="center"><sub>Trượt để dọn và tháo</sub></td>
-<td align="center"><sub>Hiện phím khi quay hướng dẫn</sub></td>
-</tr>
-</table>
-
-## Có gì bên trong
+## Tháo ổ bằng một cú trượt
 
 <table>
 <tr>
-<td width="50%" valign="top">
+<td width="34%" valign="top"><img src="docs/anh/khay.png" alt="Cửa sổ khay: thông số máy, thẻ thiết bị và nút trượt tháo ổ"></td>
+<td width="66%" valign="top">
 
-### 💾 Tháo ổ & sức khoẻ
-- Trượt một lần: dọn tiến trình nền → flush → khoá ổ → ngắt USB
-- Thấy rõ app nào giữ file nào, đóng ngay từ khay
-- App còn mở file thì hỏi trước, tháo hỏng thì nói lý do
-- Nhiệt độ, tuổi thọ, giờ chạy, lịch sử ghi / đọc (NVMe SMART)
-- Đặt tên và màu riêng cho từng ổ
-- Trang riêng cho T7 và T7 Shield, sao lưu nhanh trước khi rút
+**Nằm gọn dưới khay, bấm là hiện.**
 
-</td>
-<td width="50%" valign="top">
+Trượt một lần, S.ynk làm lần lượt:
 
-### 📸 Chụp & quay
-- Chụp vùng hoặc toàn màn, quay video
-- Mũi tên thẳng / cong / gấp khúc, làm mờ, đánh số, chữ
-- Bôi đen chữ ngay trên ảnh, dịch bằng Google Lens
-- Hút màu HEX
-- Lịch sử ảnh và video
-- Hiện phím / chuột khi quay hướng dẫn
+1. Đóng tiến trình nền đang giữ ổ
+2. Ghi nốt bộ nhớ đệm xuống ổ
+3. Khoá và gỡ volume
+4. Ngắt USB, rồi báo rút cáp
 
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
+Có app còn mở file thì S.ynk hỏi trước. Tháo không được thì nói rõ lý do.
 
-### 🔍 Spotlight — `Alt` + `Space`
-- Mở app, tìm file, gõ lệnh trong một ô
-- Máy tính, đổi đơn vị, ngày giờ, múi giờ
-- Lịch sử clipboard, snippet, lệnh tự viết
-- Xếp cửa sổ, khoá / ngủ / tắt máy (hỏi lại)
-- Widget CPU, RAM, ổ đĩa
-
-</td>
-<td width="50%" valign="top">
-
-### 🧹 Dọn dẹp & hệ thống
-- Bản đồ ổ C, quét rác theo loại
-- Bật / tắt app khởi động cùng máy
-- Theo dõi CPU, GPU, RAM, mạng
-- Xem driver, dịch vụ, kết nối
-- Quản lý font: xem, cài, gỡ (vào Thùng rác)
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### 🖱️ Thiết bị
-- Pin chuột và tai nghe Bluetooth, lịch sử 7 ngày
-- DPI, tần số gửi cho Razer Viper V3 Pro
-- EQ 10 băng và bộ lọc DAC cho TP35 Pro
-- Gain, đèn Chroma cho Seiren V3
-- Đổi nhanh loa / micro mặc định
-
-</td>
-<td width="50%" valign="top">
-
-### 🎨 Làm của riêng bạn
-- 6 bộ màu giao diện
-- Nút trượt tháo nhiều kiểu
-- Bố cục Trang chủ tự chọn
-- Phím tắt đổi được
-- Chuyển project Premiere 2022 ⇄ 2026
-- Tự cập nhật, có kiểm SHA-256
+- Nhiệt độ, tuổi thọ, giờ chạy, lượng ghi và đọc của SSD
+- Trang riêng cho Samsung T7 và T7 Shield
+- Sao lưu nhanh các thư mục đã chọn trước khi rút
+- Nhiều kiểu nút trượt: khoá kéo, lăn xu, ăn chấm, rắn săn mồi, chạy tới cờ…
 
 </td>
 </tr>
 </table>
+
+<br>
+
+## Thấy ngay cái gì đang ăn hết ổ
+
+<img src="docs/anh/dung-luong.png" width="100%" alt="Bản đồ dung lượng: mỗi ô là một thư mục, ô càng to càng chiếm nhiều chỗ">
+
+Mỗi ô là một thư mục, càng to càng chiếm nhiều chỗ. Bấm đúp để đi vào, `Ctrl` + lăn chuột để xem sâu hơn.
+
+<table>
+<tr>
+<td width="42%" valign="top">
+
+- **Bản đồ, Danh sách, File lớn, Báo cáo** của cùng một lượt quét
+- Tìm theo tên, dùng được `*.mp4`
+- Lọc theo loại, cỡ và ngày sửa
+- Mở vị trí hoặc chép đường dẫn bằng chuột phải
+- **Chỉ xem.** Tab này không có nút xoá
+
+</td>
+<td width="58%" valign="top"><img src="docs/anh/bao-cao.png" alt="Báo cáo dung lượng chia theo thư mục, đuôi file, loại hoặc thời gian"></td>
+</tr>
+</table>
+
+<sub>Ảnh chụp app thật với một ổ dữ liệu mẫu.</sub>
+
+<br>
+
+## Chuột, mic, DAC ở cùng một chỗ
+
+<img src="docs/anh/thiet-bi.png" width="100%" alt="Tab Thiết bị: mức DPI, pin, tần số gửi của Razer Viper V3 Pro">
+
+| Thiết bị | Làm được |
+|---|---|
+| **Razer Viper V3 Pro** | Pin, 5 mức DPI, tần số gửi |
+| **Razer Seiren V3 Chroma** | Bật tắt mic, gain, đèn |
+| **TP35 Pro** | EQ 10 băng, bộ lọc DAC, cắm vào là tự nhận âm thanh |
+| **Logitech MX Master 3** | Pin, Easy-Switch |
+| **Bluetooth** | Pin của thiết bị có Battery Service |
+
+<br>
+
+## Và cả bộ đồ nghề
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 📸 Chụp và quay
+Chụp vùng hoặc toàn màn, quay video có tiếng máy và micro. Mũi tên, đánh số, làm mờ, chữ. Bôi đen chữ ngay trên ảnh, dịch bằng Google Lens, hút màu.
+
+</td>
+<td width="50%" valign="top">
+
+### 🔍 Spotlight &nbsp;`Alt` `Space`
+Mở app, tìm file, tính toán, đổi đơn vị và múi giờ trong một ô. Có lịch sử clipboard, snippet và lệnh tự viết.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🧹 Dọn dẹp
+Quét rác theo loại, bạn chọn rồi mới xoá. Bật tắt app khởi động cùng máy.
+
+</td>
+<td width="50%" valign="top">
+
+### 📈 Hệ thống
+CPU, GPU, RAM, mạng. Lịch sử tài nguyên, kết nối, tiến trình, driver và dịch vụ.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🎬 Premiere
+Chuyển project qua lại giữa Premiere 2022 và 2026. Kiểm tra media nằm ngoài ổ.
+
+</td>
+<td width="50%" valign="top">
+
+### 🔤 Font
+Xem, cài, gỡ font (gỡ thì vào Thùng rác). Nạp font tạm theo ổ, rút ổ là gỡ.
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>Hiện phím và chuột khi quay hướng dẫn</b></summary>
+<br>
+<img src="docs/anh/hien-phim.png" width="100%" alt="Tab Hiện phím: xem trước, vị trí, thời gian hiện và hiệu ứng">
+</details>
+
+<br>
+
+## Tối, sáng, hay màu của bạn
+
+<img src="docs/anh/mau.png" width="100%" alt="Trang chủ ở bộ màu Mạc Họa Kỳ và bộ màu Sáng">
+
+Chọn chế độ màu, màu nhấn, kiểu nút trượt và cách xếp các ô ở Trang chủ.
+
+<details>
+<summary><b>Xem hộp Cài đặt</b></summary>
+<br>
+<img src="docs/anh/cai-dat.png" width="100%" alt="Hộp Cài đặt: chế độ màu, màu nhấn và các kiểu nút trượt">
+</details>
+
+<br>
 
 ## Cài đặt
 
 1. Tải **`S.ynk-Setup-v<phiên bản>.exe`** ở [trang Releases](https://github.com/Hong-Duc-Dev-Labs/synk/releases/latest).
-2. Chạy bộ cài. Cài đặt cũ được giữ nguyên.
-3. S.ynk nằm dưới khay hệ thống.
+2. Chạy bộ cài. Đang dùng bản cũ thì cài đè, thiết lập được giữ lại.
+3. Tìm S.ynk ở khay hệ thống.
 
-Không muốn cài? Tải `S.ynk-windows-amd64.zip`, giải nén rồi mở `S.ynk.exe`.
+Không muốn cài thì tải `S.ynk-windows-amd64.zip`, giải nén rồi mở `S.ynk.exe`.
 
 > [!NOTE]
-> Bộ cài chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo. Đối chiếu mã SHA-256 với `checksums.txt` trong cùng bản phát hành trước khi chạy.
+> Bộ cài chưa có chữ ký số nên SmartScreen có thể cảnh báo. Hãy đối chiếu mã SHA-256 với `checksums.txt` trong cùng bản phát hành.
 
 ## Phím tắt
 
 | Phím | Việc |
 |---|---|
-| `Win` + `Shift` + `E` | Mở màn tháo ổ |
-| `PrtSc` hoặc `Win` + `Shift` + `S` | Chụp màn hình |
-| `Win` + `Shift` + `R` | Quay màn hình |
-| `Win` + `Shift` + `C` | Hút màu |
-| `Alt` + `Space` | Spotlight |
+| `Win` `Shift` `E` | Mở màn tháo ổ |
+| `PrtSc` hoặc `Win` `Shift` `S` | Chụp màn hình |
+| `Win` `Shift` `R` | Quay màn hình |
+| `Win` `Shift` `C` | Hút màu |
+| `Alt` `Space` | Spotlight |
 
 Đổi được trong tab **Chụp**. `PrtSc` luôn là phím chụp nhanh.
 
-## Quyền riêng tư & an toàn
+## Quyền riêng tư
 
 - Dữ liệu nằm trên máy bạn, ở `%LOCALAPPDATA%\S.ynk\`.
-- **Dịch, chép chữ và tìm bằng ảnh sẽ gửi ảnh vùng chọn lên Google Lens.** Không muốn thì đừng dùng ba nút đó.
-- Hiện phím không ghi lại phím bạn gõ. Lịch sử clipboard mặc định tắt.
-- Việc xoá hoặc đóng app còn dữ liệu chưa lưu đều phải xác nhận.
+- **Dịch, chép chữ và tìm bằng ảnh sẽ gửi vùng ảnh đã chọn lên Google Lens.** Không muốn thì đừng dùng ba nút đó.
+- Hiện phím không lưu lại phím bạn gõ. Lịch sử clipboard mặc định tắt.
+- Tab Dung lượng chỉ đọc tên, cỡ và ngày của file, không mở file.
 
 <details>
 <summary><b>Giới hạn hiện tại</b></summary>
 
 - Một số mục trong tab Thiết bị là **bản mẫu**, chưa ghi vào phần cứng, và có ghi rõ trên trang.
-- Logitech MX Master 3 chỉ đọc, không ghi.
-- Các lệnh lọc / mic / cân bằng của TP35 Pro làm theo tài liệu giao thức, cần xác nhận thêm trên phần cứng.
+- Logitech MX Master 3 chỉ đọc, trừ Easy-Switch.
+- Các lệnh lọc, mic và cân bằng của TP35 Pro làm theo tài liệu giao thức, cần xác nhận thêm trên phần cứng.
 - Nhiệt độ GPU chỉ đọc được trên card NVIDIA. RAM và chipset hiện “—” vì Windows không có API chuẩn.
-- Pin Bluetooth chỉ có ở thiết bị hỗ trợ Battery Service.
+- Dung lượng tính theo kích thước logic. File thưa và liên kết cứng được tính đủ ở mỗi nơi, nên tổng có thể khác số của Windows.
 - Chính sách tháo của Windows chỉ hiển thị, chưa đổi được từ app.
 
 </details>
+
+<br>
 
 ## Dành cho người làm mã
 
@@ -193,7 +247,7 @@ scripts/release/ đóng gói bộ cài
 
 `crates/` là nguồn sự thật. `mock-ui/` chỉ để thử giao diện và có thể lệch so với app.
 
-Phát hành: `scripts/release/phat-hanh.ps1` (cần Inno Setup và Python). Thiết kế: [docs/DESIGN.md](docs/DESIGN.md).
+Phát hành: `scripts/release/phat-hanh.ps1` (cần Inno Setup và Python). Thiết kế: [docs/DESIGN.md](docs/DESIGN.md). Phần dùng của bên thứ ba: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ---
 
