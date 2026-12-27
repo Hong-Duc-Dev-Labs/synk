@@ -6,6 +6,7 @@
 //! - TP35 Pro: đọc thông tin, chỉnh EQ và tiền khuếch đại qua HID.
 
 pub mod audio;
+pub mod mixer;
 pub mod hid;
 pub mod logitech;
 pub mod razer;

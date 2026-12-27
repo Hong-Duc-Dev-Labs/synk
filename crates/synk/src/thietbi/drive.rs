@@ -201,7 +201,7 @@ pub fn page(cx: &App, d: &Drive, window: &Window) -> Div {
         .child(bold(t(name(d), 15., p.t1)))
         .child(t(format!("{brand} · {}", size_text(d.total)), 11., p.t3))
         .child(div().h(px(150.)).flex().items_center().justify_center().map(|e| {
-            match kind(&d.product, &d.label).and_then(synk_ui::devimg::dev_card) {
+            match kind(&d.product, &d.label).and_then(|k| synk_ui::devimg::dev_card(k, false)) {
                 Some(im) => e.child(img(im).h(px(146.)).w(px(100.)).object_fit(ObjectFit::Contain)),
                 None => e.child(layered("drive", 64., 64., &[("c0", p.t2), ("c1", p.ok)])),
             }

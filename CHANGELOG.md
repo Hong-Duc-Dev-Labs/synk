@@ -1,4 +1,14 @@
-﻿## [1.2.4] — 2026-12-27
+﻿## [1.3.0] — 2026-12-27
+
+- **Trang chủ:** dựng lại theo bản mẫu đã duyệt: màn chấm lớn, thẻ thiết bị có ảnh, thanh ổ đĩa, chỉnh âm lượng từng app. Bố cục tự kéo ở bản cũ được thay bằng bố cục mặc định mới; muốn đổi thì bấm nút Bố cục rồi kéo lại.
+- **Dung lượng:** tab mới để xem ổ và thư mục nào chiếm chỗ, có Bản đồ, Danh sách, File lớn, Báo cáo, tìm và lọc. Tab này chỉ xem, không xoá file. Bố cục theo Gridisk (MIT).
+- **Cài đặt:** mở thành hộp nổi trên tab đang xem; chế độ màu và màu nhấn nằm cạnh nhau.
+- **Khay:** thiết bị xếp thành thẻ có ảnh, pin và nút nhanh; bấm thẻ để mở đúng thiết bị.
+- **Thanh tab:** mỗi tab một màu, tự gọn khi cửa sổ hẹp.
+- **Tháo ổ:** đang quét dung lượng của ổ thì tự dừng trước khi tháo.
+- **Sửa lỗi:** app thoát đột ngột khi gặp tên app có dấu hoặc chữ Hán; đóng cửa sổ bằng Alt+F4 không trả lại bộ nhớ.
+
+## [1.2.4] — 2026-12-27
 
 - **Thiết bị:** khi app ẩn ở khay, pin và trạng thái sạc của chuột được đọc mỗi 10 giây (trước là 30), nên thẻ "Đang sạc" và "Pin yếu" hiện sớm hơn.
 

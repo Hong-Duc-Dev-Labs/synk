@@ -1,12 +1,12 @@
 //! Trang chủ cửa sổ chính (GĐ 4 — app/src/lib/Main.svelte tab "drive" + Bento.svelte).
 //! Bento 2 cột · hàng · 1–2 ô (bento-core.ts); cửa sổ < 700 px → 1 cột, hàng tự cao, thân cuộn dọc.
-//! Ô: thẻ ổ (hero: tên ổ + chip, màn chấm frameMain, dải media Premiere, 4 ô số + nút trượt tháo),
-//! danh sách app giữ ổ (blk), 4 ô chỉ số CPU/GPU/RAM/SSD (sen), Mạng, Ổ khác.
+//! Ô: màn chấm (hero), Thiết bị (apps), Tiện ích (tools), Ổ đĩa (sysdisk), Mixer, 4 ô chỉ số CPU/GPU/RAM/SSD (sen), Mạng,
+//! nút trượt tháo ổ + app đang giữ ổ (drives).
 //! Số đo theo app.css + ui-standard.css + themes.css (dòng CSS ghi kèm) và cây style chuẩn chuan/main-*.json.
 //! Container query (@container hero / blk) tính từ bề rộng ô — bento tự chia nên biết trước bề rộng từng ô.
 
 use super::tray::{cat_ico, stable_max, tcls, TCls, TrayState, View, WAVE_PTS};
-use crate::icons::{icon, layered};
+use crate::icons::icon;
 use crate::lcd::{
     self,
     chart::{Chart, Series},
@@ -14,7 +14,7 @@ use crate::lcd::{
     Lit,
 };
 use crate::theme::{alpha, theme, Theme};
-use crate::widgets::controls::{Btn, Eject, MBar, Pill, Range, Seg, Tone};
+use crate::widgets::controls::{Btn, Eject, MBar, Pill, Range, Tone};
 use crate::widgets::titlebar::TitleBar;
 use crate::widgets::truot;
 use crate::widgets::wave::WaveSpeed;
@@ -22,6 +22,8 @@ use crate::widgets::{label, mono_label, mono_text, tip, ui_text};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
+
+mod tiles;
 
 // ---------------------------------------------------------------- bố cục bento (bento-core.ts)
 
@@ -36,7 +38,12 @@ pub enum Tile {
     Ram,
     Ssd,
     Net,
+    /// nút trượt tháo ổ + app đang giữ ổ
     Drives,
+    /// dung lượng từng ổ
+    SysDisk,
+    /// âm lượng loa và từng app
+    Mixer,
 }
 
 impl Tile {
@@ -51,6 +58,8 @@ impl Tile {
             "ssd" => Self::Ssd,
             "net" => Self::Net,
             "drives" => Self::Drives,
+            "sysdisk" => Self::SysDisk,
+            "mixer" => Self::Mixer,
             _ => return None,
         })
     }
@@ -66,31 +75,32 @@ impl Tile {
             Self::Ssd => "ssd",
             Self::Net => "net",
             Self::Drives => "drives",
+            Self::SysDisk => "sysdisk",
+            Self::Mixer => "mixer",
         }
     }
     /// bento-core.ts MIN_H — cao nhỏ nhất của ô
     pub fn min_h(self) -> f32 {
         match self {
-            Self::Hero => 268.,
-            // 1.0.22: theo nội dung thật bản Rust — Thiết bị: đầu 42 + 1 hàng thẻ ngang 116 + tiện ích 58 + đệm 22;
-            // cột phải: khung giữ ổ (đầu + 1 app + tiến trình nền) + Ổ khác
-            Self::Apps => 180., // 1.0.23: hàng tiện ích ra ô riêng → đầu 42 + 1 hàng thẻ 116 + đệm 22
-            Self::Tools => 70.,
-            Self::Drives => 280.,
-            _ => 112., // 1.0.23: ô chỉ số Rust cao ~112 (96 → chữ số bị cắt khi hàng co, mẫu Theo dõi)
+            Self::Hero => 160.,
+            Self::Apps => 120.,
+            Self::Tools => 56.,
+            Self::Drives => 190., // nút trượt 52 + đầu 24 + 2 app
+            Self::SysDisk | Self::Mixer => 64.,
+            _ => 96.,
         }
     }
 }
 
 /// Hàng: 1–2 ô; `h` = 0 tự cao theo nội dung, > 0 trọng số chia phần cao còn lại; `w` tỉ lệ 2 ô.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub t: Vec<Tile>,
     pub h: f32,
     pub w: Option<[f32; 2]>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub cols: [f32; 2],
     pub rows: [Vec<Row>; 2],
@@ -99,34 +109,53 @@ pub struct Layout {
 impl Default for Layout {
     /// PRESETS[0] "Mặc định"
     fn default() -> Self {
-        let r = |t: &[Tile], h: f32| Row { t: t.to_vec(), h, w: None };
-        use Tile::*;
-        Self {
-            cols: [0.69, 0.31],
-            rows: [vec![r(&[Hero], 0.), r(&[Apps], 1.), r(&[Tools], 0.)], vec![r(&[Cpu, Gpu], 0.), r(&[Ram, Ssd], 0.), r(&[Net], 0.), r(&[Drives], 1.)]],
-        }
+        Self::preset("def")
     }
 }
 
 /// bento-core.ts PRESETS: (id, tên, gợi ý)
 pub const PRESETS: [(&str, &str, &str); 4] = [
-    ("def", "Mặc định", "Ổ + màn chấm + app bên trái, chỉ số bên phải"),
-    ("big", "Màn chấm to", "Màn chấm sáng cao gấp đôi, cột chỉ số hẹp"),
+    ("def", "Mặc định", "Màn chấm, thiết bị, tiện ích, ổ đĩa bên trái · chỉ số và tháo ổ bên phải"),
+    ("big", "Màn chấm to", "Màn chấm sáng cao hơn, mixer sang cột phải"),
     ("mon", "Theo dõi", "Ô chỉ số to, chia đôi màn hình"),
-    ("ej", "Tháo nhanh", "Danh sách app giữ ổ lên đầu"),
+    ("ej", "Tháo nhanh", "Tháo ổ và app giữ ổ lên đầu cột trái"),
 ];
 
 impl Layout {
-    /// Bố cục mẫu theo id (không biết → Mặc định).
+    /// Bố cục mẫu theo id (không biết → Mặc định). `h` là trọng số, lấy đúng của bento-core.ts.
     pub fn preset(id: &str) -> Self {
-        let r = |t: &[Tile], h: f32| Row { t: t.to_vec(), h, w: None };
         use Tile::*;
-        let right = |h: f32, d: f32| vec![r(&[Cpu, Gpu], h), r(&[Ram, Ssd], h), r(&[Net], h), r(&[Drives], d)];
+        let r = |t: &[Tile], h: f32| Row { t: t.to_vec(), h, w: None };
+        let disk_mix = |h: f32| Row { t: vec![SysDisk, Mixer], h, w: Some([0.6, 0.4]) };
         match id {
-            "big" => Self { cols: [0.74, 0.26], rows: [vec![r(&[Hero], 2.), r(&[Apps], 1.), r(&[Tools], 0.)], right(0., 1.)] },
-            "mon" => Self { cols: [0.5, 0.5], rows: [vec![r(&[Hero], 0.), r(&[Apps], 1.), r(&[Tools], 0.)], right(1., 0.)] },
-            "ej" => Self { cols: [0.66, 0.34], rows: [vec![r(&[Apps], 1.), r(&[Tools], 0.), r(&[Hero], 0.)], right(0., 1.)] },
-            _ => Self::default(),
+            "big" => Self {
+                cols: [0.72, 0.28],
+                rows: [
+                    vec![r(&[Hero], 300.), r(&[Apps], 170.), r(&[Tools], 0.), r(&[SysDisk], 80.)],
+                    vec![r(&[Cpu, Gpu], 112.), r(&[Ram, Ssd], 112.), r(&[Net], 112.), r(&[Mixer], 130.), r(&[Drives], 230.)],
+                ],
+            },
+            "mon" => Self {
+                cols: [0.5, 0.5],
+                rows: [
+                    vec![r(&[Hero], 230.), r(&[Apps], 200.), r(&[Tools], 0.), r(&[SysDisk], 80.)],
+                    vec![r(&[Cpu, Gpu], 130.), r(&[Ram, Ssd], 130.), r(&[Net, Mixer], 130.), r(&[Drives], 240.)],
+                ],
+            },
+            "ej" => Self {
+                cols: [0.66, 0.34],
+                rows: [
+                    vec![r(&[Drives], 250.), r(&[Apps], 200.), r(&[Tools], 0.), disk_mix(70.)],
+                    vec![r(&[Cpu, Gpu], 112.), r(&[Ram, Ssd], 112.), r(&[Net], 112.), r(&[Hero], 267.)],
+                ],
+            },
+            _ => Self {
+                cols: [0.69, 0.31],
+                rows: [
+                    vec![r(&[Hero], 1.566), r(&[Apps], 1.692), r(&[Tools], 0.346), disk_mix(0.396)],
+                    vec![r(&[Cpu, Gpu], 0.612), r(&[Ram, Ssd], 0.612), r(&[Net], 0.612), r(&[Drives], 2.164)],
+                ],
+            },
         }
     }
 }
@@ -171,38 +200,75 @@ pub struct Blocker {
     pub msg: SharedString,
 }
 
-/// Ổ khác trong thẻ "Ổ khác".
+/// Một ổ trong ô "Ổ đĩa".
 #[derive(Clone, Debug)]
-pub struct OtherDrive {
-    pub letter: SharedString,
-    /// serial (hoặc khoá ổn định) để lưu tên/màu riêng
-    pub serial: SharedString,
+pub struct Disk {
+    pub letter: char,
     pub name: SharedString,
-    pub color: SharedString,
-    pub usb: bool,
-    pub free: u64,
+    pub system: bool,
     pub total: u64,
-    /// MB/s ghi hiện tại (chỉ ổ USB được PDH theo dõi)
-    pub write: f32,
-    pub busy: Option<f32>,
+    pub free: u64,
+    /// phần đã dùng chia theo loại; ổ chưa chia thì chỉ có một phần "Đã dùng"
+    pub parts: Vec<DiskPart>,
 }
-
-/// Sức khoẻ + lịch sử ghi của ổ đang chọn (thẻ "Ổ & sức khoẻ").
-#[derive(Clone, Debug, Default)]
-pub struct DriveHealth {
-    pub serial: SharedString,
+#[derive(Clone, Debug)]
+pub struct DiskPart {
     pub name: SharedString,
-    pub color: SharedString,
-    pub policy: SharedString,
-    /// true = Quick removal (an toàn để rút), false = Better performance / không rõ
-    pub policy_ok: bool,
-    /// dòng SMART đã định dạng
-    pub smart: SharedString,
-    pub today_write: u64,
-    pub today_read: u64,
-    pub total_write: u64,
-    pub total_read: u64,
+    pub bytes: u64,
+    pub color: Rgba,
 }
+impl Disk {
+    fn pct(&self) -> u32 {
+        (100. * self.total.saturating_sub(self.free) as f64 / self.total.max(1) as f64).round() as u32
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DiskAct {
+    Pick(char),
+    /// quét rác ổ hệ thống
+    Scan,
+    /// mở ổ trong Explorer
+    Open(char),
+}
+pub type OnDisk = Rc<dyn Fn(DiskAct, &mut Window, &mut App)>;
+
+/// Ô Mixer: loa mặc định + từng app đang có tiếng.
+#[derive(Clone, Debug, Default)]
+pub struct MixState {
+    /// loa mặc định
+    pub out_id: SharedString,
+    /// loa / tai nghe chọn được: (id, tên)
+    pub outs: Vec<(SharedString, SharedString)>,
+    pub vol: f32,
+    pub muted: bool,
+    pub levels: Vec<f32>,
+    pub apps: Vec<MixRow>,
+    /// menu chọn loa đang mở
+    pub open: bool,
+}
+#[derive(Clone, Debug)]
+pub struct MixRow {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub short: SharedString,
+    pub bg: Rgba,
+    pub fg: Rgba,
+    pub vol: f32,
+    pub muted: bool,
+    pub peak: f32,
+}
+/// `None` = âm lượng tổng, còn lại là [`MixRow::key`]
+#[derive(Clone, Debug, PartialEq)]
+pub enum MixAct {
+    Vol(Option<SharedString>, f32),
+    Mute(Option<SharedString>, bool),
+    Menu(bool),
+    /// đổi loa mặc định theo id
+    Out(SharedString),
+    /// mở Cài đặt âm thanh của Windows
+    Windows,
+}
+pub type OnMix = Rc<dyn Fn(MixAct, &mut Window, &mut App)>;
 
 /// 09/12 — 1 thiết bị trên thẻ "Thiết bị" ở Trang chủ (Main.svelte .hdev2 · DevQuick.svelte).
 #[derive(Clone, Debug)]
@@ -306,21 +372,7 @@ pub enum Media {
 #[derive(Clone, Debug)]
 pub struct HomeState {
     pub t: TrayState,
-    /// nhãn ổ (lchip "G: · T7 Shield")
-    pub label: SharedString,
-    /// màu riêng của ổ (hex, rỗng = mặc định)
-    pub color: SharedString,
-    /// sức khoẻ + lịch sử ổ đang chọn; None = chưa có ổ
-    pub health: Option<DriveHealth>,
-    pub fs: SharedString,
-    pub bus: SharedString,
-    pub total: u64,
-    pub free: u64,
-    /// font từ ổ: None = không hiện chip; Some(None) = đang nạp; Some(Some(n))
-    pub fonts: Option<Option<usize>>,
-    /// 1.0.25: số họ font đã cài trong máy (ô tiện ích Quản lý font); None = chưa quét
-    pub fam_may: Option<usize>,
-    /// chữ chip sao lưu ("2 giờ trước", "42%", "Sao lưu lỗi"); None = chưa bật sao lưu
+    /// chữ ngắn về sao lưu ("42%", "Sao lưu lỗi"); None = không có gì để báo
     pub backup: Option<SharedString>,
     pub media: Media,
     pub blockers: Vec<Blocker>,
@@ -329,13 +381,17 @@ pub struct HomeState {
     pub closing_all: bool,
     pub denied: usize,
     pub self_on_drive: bool,
-    pub others: Vec<OtherDrive>,
+    /// ô Ổ đĩa: mọi ổ, ổ đang xem
+    pub disks: Vec<Disk>,
+    pub disk: char,
+    pub mix: MixState,
+    /// 1.0.25: số họ font đã cài trong máy (ô tiện ích Quản lý font); None = chưa quét
+    pub fam_may: Option<usize>,
     pub cpu_sub: SharedString,
     pub gpu_sub: SharedString,
     pub ram_sub: SharedString,
     pub net_u: f32,
     pub net_name: SharedString,
-    pub host: SharedString,
     pub layout: Layout,
     /// 09/12: công cụ / tiến trình nền đang giữ ổ (node, bash, cargo…) — gộp 1 dòng, tự tắt khi trượt
     pub tools: Vec<SharedString>,
@@ -348,66 +404,6 @@ pub struct HomeState {
     pub keys_on: bool,
     /// 1.0.15: thứ tự ô tiện ích (kéo thả để sắp xếp) — khoá: font, clean, keys, cap, pr
     pub tool_order: Vec<SharedString>,
-    /// 1.0.18: thẻ dưới hiện Âm thanh thay cho Thiết bị
-    pub hview_au: bool,
-    /// 1.0.18: Âm thanh đang xem micro (false = loa / tai nghe)
-    pub au_cap: bool,
-    pub au: Vec<AuRow>,
-    /// thông báo ngắn ("Âm thanh mặc định → TP35 Pro")
-    pub au_msg: SharedString,
-}
-
-/// 1.0.18 — một nguồn âm thanh của Windows trên trang chủ
-#[derive(Clone, Debug, Default)]
-pub struct AuRow {
-    pub id: SharedString,
-    /// tên đầy đủ của Windows: "Headphones (TP35 Pro)"
-    pub name: SharedString,
-    pub capture: bool,
-    /// 0…100
-    pub vol: f32,
-    pub muted: bool,
-    pub def: bool,
-    /// mức tiếng lúc này 0…1
-    pub peak: f32,
-}
-
-/// 1.0.18 — thao tác trên mục Âm thanh
-#[derive(Clone)]
-pub enum AuAct {
-    /// true = xem Âm thanh, false = Thiết bị
-    View(bool),
-    /// true = micro
-    Cap(bool),
-    Vol(SharedString, f32),
-    Mute(SharedString, bool),
-    Default(SharedString),
-    OpenWin,
-}
-
-/// "Headphones (TP35 Pro)" → ("TP35 Pro", loại icon, tên loại). Màn HDMI: "ASUS PA279 (NVIDIA High Definition Audio)" → "ASUS PA279".
-pub fn au_split(name: &str, capture: bool) -> (String, &'static str, &'static str) {
-    let n = name.to_lowercase();
-    let (outer, inner) = match (name.find('('), name.rfind(')')) {
-        (Some(i), Some(j)) if j > i => (name[..i].trim().to_string(), name[i + 1..j].trim().to_string()),
-        _ => (name.to_string(), String::new()),
-    };
-    let gpu = ["nvidia", "amd high", "intel(r) display", "high definition audio"].iter().any(|k| inner.to_lowercase().contains(k));
-    let dev = if inner.is_empty() || gpu { outer } else { inner.replace("(R)", "").trim().to_string() };
-    let (ico, k) = if capture {
-        ("au-mic", "Micro")
-    } else if gpu || n.contains("hdmi") || n.contains("displayport") {
-        ("au-hdmi", "Màn hình")
-    } else if ["bluetooth", "hands-free", "airpods", "buds", "wh-"].iter().any(|k| n.contains(k)) {
-        ("au-bt", "Bluetooth")
-    } else if ["digital", "spdif", "optical"].iter().any(|k| n.contains(k)) {
-        ("au-digital", "Quang / số")
-    } else if ["headphone", "headset", "tai nghe"].iter().any(|k| n.contains(k)) {
-        ("au-head", "Tai nghe")
-    } else {
-        ("au-spk", "Loa")
-    };
-    (dev, ico, k)
 }
 
 /// 1.0.15: ô tiện ích đang kéo (giá trị kéo + hình đi theo chuột)
@@ -429,15 +425,6 @@ impl Render for ToolDrag {
 
 pub const TOOL_KEYS: [&str; 5] = ["font", "clean", "keys", "cap", "pr"];
 
-const GB: f64 = 1073741824.;
-
-/// 1.0.9: chiều cao thẻ Thiết bị đo ở khung trước (như @container của web) → đủ cao (≥ 330) mới hiện hàng tiện ích
-static DEV_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-fn hexc(s: &str) -> Rgba {
-    let v = u32::from_str_radix(s.trim().trim_start_matches('#'), 16).unwrap_or(0xd4f03c);
-    rgb(v)
-}
-
 /// byte → chuỗi gọn có đơn vị (B / KB / MB / GB / TB)
 pub fn human_bytes(b: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
@@ -451,10 +438,6 @@ pub fn human_bytes(b: u64) -> String {
     format!("{s} {}", units[i])
 }
 
-/// state.svelte.ts gb(): byte → GB, dấu phẩy thập phân
-pub fn gb(b: u64, d: usize) -> String {
-    format!("{:.*}", d, b as f64 / GB).replace('.', ",")
-}
 /// state.svelte.ts vn()
 pub fn vn(v: f32, d: usize) -> String {
     format!("{v:.d$}").replace('.', ",")
@@ -871,10 +854,9 @@ pub struct Home {
     /// 1.0.7 — 3 nút nhanh trên thẻ ổ (Main.svelte .hero-top .qa): "vung" · "full" · "vid"
     on_quick: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
     on_focus_app: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
+    on_disk: Option<OnDisk>,
+    on_mix: Option<OnMix>,
     on_tool_move: Option<Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>>,
-    on_au: Option<Rc<dyn Fn(AuAct, &mut Window, &mut App)>>,
-    on_drive_pick: Option<OnId>,
-    on_drive_edit: Option<OnId>,
 }
 
 /// nhấn chuột lên nút trượt: tham số = quãng kéo tối đa của núm (px)
@@ -902,25 +884,18 @@ impl Home {
             on_quick: None,
             on_focus_app: None,
             on_tool_move: None,
-            on_au: None,
-            on_drive_pick: None,
-            on_drive_edit: None,
+            on_disk: None,
+            on_mix: None,
         }
     }
-    /// 1.0.27: chọn ổ USB khác làm ổ đang theo dõi (lưu theo serial)
-    pub fn on_drive_pick(mut self, f: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
-        self.on_drive_pick = Some(Rc::new(f));
+    /// ô Ổ đĩa: chọn ổ xem, quét rác, mở ổ
+    pub fn on_disk(mut self, f: impl Fn(DiskAct, &mut Window, &mut App) + 'static) -> Self {
+        self.on_disk = Some(Rc::new(f));
         self
     }
-    /// 1.0.27: đổi tên / màu riêng của ổ
-    pub fn on_drive_edit(mut self, f: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
-        self.on_drive_edit = Some(Rc::new(f));
-        self
-    }
-    /// 3 nút chụp nhanh trên thẻ ổ: "vung" (chụp vùng) · "full" (toàn màn) · "vid" (quay)
-    /// 1.0.18: thao tác trên mục Âm thanh (đổi mặc định, âm lượng, tắt tiếng…)
-    pub fn on_au(mut self, f: impl Fn(AuAct, &mut Window, &mut App) + 'static) -> Self {
-        self.on_au = Some(Rc::new(f));
+    /// ô Mixer: âm lượng, tắt tiếng, đổi loa
+    pub fn on_mix(mut self, f: impl Fn(MixAct, &mut Window, &mut App) + 'static) -> Self {
+        self.on_mix = Some(Rc::new(f));
         self
     }
 
@@ -1030,20 +1005,12 @@ impl RenderOnce for Home {
         let tile = |me: &Self, id: Tile, w: f32, window: &mut Window, cx: &mut App, _eject: &mut Option<AnyElement>| -> AnyElement {
             match id {
                 Tile::Hero => me.hero(w, window, cx).into_any_element(),
-                // 09/12: ô "apps" = thẻ Thiết bị to; ô "drives" = cột phải: app giữ ổ (gọn) + Ổ khác
                 Tile::Apps => me.devs(w, window, cx).into_any_element(),
-                Tile::Drives => div()
-                    .id("rcol")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(me.apps(w, window, cx))
-                    .child(me.drives(window, cx).flex_none().flex_shrink(1.))
-                    .into_any_element(),
+                Tile::SysDisk => me.sysdisk(w, window, cx).into_any_element(),
+                Tile::Mixer => me.mixer(w, window, cx).into_any_element(),
+                Tile::Drives => me.drives(w, window, cx).into_any_element(),
                 Tile::Net => me.net(window, cx).into_any_element(),
-                Tile::Tools => me.tools(cx).into_any_element(),
+                Tile::Tools => me.tools(w, cx).into_any_element(),
                 k => me.sen(k, window, cx).into_any_element(),
             }
         };
@@ -1098,7 +1065,7 @@ impl RenderOnce for Home {
                         .flex_grow(fw)
                         .flex_shrink(1.)
                         .flex_basis(px(0.))
-                        .min_h(px(id.min_h()))
+                        .map(|d| if compact { d.h(px(me.stack_h(id, tw))) } else { d.min_h(px(id.min_h())) })
                         .child(tile(me, id, tw, window, cx, eject)),
                 );
             }
@@ -1118,17 +1085,11 @@ impl RenderOnce for Home {
             let sum = l.cols[0] + l.cols[1];
             // 1.0.22: cao BẰNG khung (các hàng co giãn lấp đầy) nhưng không thấp hơn tổng tối thiểu của cột cao nhất → cửa sổ thấp
             // thì thân dài ra và CUỘN (1.0.20: cao cố định → thẻ tràn ra ngoài bị cắt sát góc bo; 1.0.21 min_h_full: cao theo
-            // toàn bộ nội dung → hàng tiện ích bị đẩy xuống). Hàng tự cao (h = 0) tính theo cỡ thường gặp.
-            let est = |t: Tile| match t {
-                Tile::Hero => 350.,
-                Tile::Apps | Tile::Drives => 300.,
-                Tile::Tools => 70.,
-                _ => 112.,
-            };
+            // toàn bộ nội dung → hàng tiện ích bị đẩy xuống). 
             let need = (0..2)
                 .map(|c| {
                     let rows = &l.rows[c];
-                    rows.iter().map(|r| r.t.iter().map(|&t| if r.h > 0. { t.min_h() } else { est(t) }).fold(0., f32::max)).sum::<f32>() + 10. * (rows.len().max(1) - 1) as f32
+                    rows.iter().map(|r| r.t.iter().map(|&t| t.min_h()).fold(0., f32::max)).sum::<f32>() + 10. * (rows.len().max(1) - 1) as f32
                 })
                 .fold(0., f32::max);
             let mut b = div().flex().h_full().min_h(px(need));
@@ -1149,7 +1110,7 @@ impl RenderOnce for Home {
             b.w(px(bw))
         };
 
-        let tb = self.titlebar.take().unwrap_or_else(|| TitleBar::new(0).sub(st.host.clone()).into_any_element());
+        let tb = self.titlebar.take().unwrap_or_else(|| TitleBar::new(0).into_any_element());
         div()
             .size_full()
             .flex()
@@ -1175,184 +1136,24 @@ impl RenderOnce for Home {
 }
 
 impl Home {
+    /// Cao của ô khi cửa sổ hẹp, các ô xếp 1 cột rồi cuộn.
+    fn stack_h(&self, t: Tile, w: f32) -> f32 {
+        match t {
+            Tile::Hero => 230.,
+            Tile::Apps => self.devs_h(w),
+            Tile::Drives => 330.,
+            t => t.min_h(),
+        }
+    }
+
     // ------------------------------------------------------------ thẻ ổ
 
     fn hero(&self, w: f32, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         let th = theme(cx);
         let p = &th.css;
-        let sk = hero_skin(th);
-        let st = &self.st;
-        let s = &st.t;
-        let q = w - 2. - 20.; // @container hero = hộp nội dung thẻ
-        let (q640, q500, q380) = (q <= 640., q <= 500., q <= 380.);
-        let off = matches!(s.phase, super::tray::Phase::Done | super::tray::Phase::Reconnecting);
-        let live = s.phase == super::tray::Phase::Live;
-        let has = s.drive.is_some() && !off;
-
-        // tên + chữ ổ
-        let (d_name, d_letter): (SharedString, Option<SharedString>) = if off {
-            (if s.e_name.is_empty() { "Ổ USB".into() } else { s.e_name.clone() }, s.e_letter.clone())
-        } else {
-            match &s.drive {
-                Some((n, l)) => (n.clone(), Some(l.clone())),
-                None => ("Chưa cắm ổ USB".into(), None),
-            }
-        };
-        let tb = |b: u64| format!("{:.2}", b as f64 / 1099511627776.).replace('.', ",");
-        let meta: SharedString = if off {
-            if s.phase == super::tray::Phase::Done { "Đã ngắt khỏi máy · cáp vẫn cắm".into() } else { "Đang kết nối lại…".into() }
-        } else if s.drive.is_some() {
-            let used = st.total.saturating_sub(st.free);
-            let cap = if st.total > 1u64 << 40 { format!("{} / {} TB", tb(used), tb(st.total)) } else { format!("{} / {} GB", gb(used, 2), gb(st.total, 2)) };
-            let bus = if st.bus.is_empty() { "USB" } else { &st.bus };
-            let fs = if st.fs.is_empty() { "—" } else { &st.fs };
-            format!("{bus} · {fs} · {cap}").into()
-        } else {
-            "Cắm ổ USB (T7 Shield) để S.ynk theo dõi".into()
-        };
-        let (tone, ptxt): (Tone, SharedString) = match s.phase {
-            super::tray::Phase::Done => (Tone::Ok, "Có thể rút cáp".into()),
-            super::tray::Phase::Ejecting => (Tone::Warn, "Đang tháo…".into()),
-            super::tray::Phase::Reconnecting => (Tone::Warn, "Đang kết nối lại…".into()),
-            _ if s.drive.is_none() => (Tone::Idle, "Chưa cắm ổ".into()),
-            _ if st.cleaning => (Tone::Warn, "Đang dọn…".into()),
-            _ if s.speed > 2. => (Tone::Warn, "Đang ghi".into()),
-            _ if s.active > 0 => (Tone::Bad, held_text(st.blockers.len(), st.tools.len()).into()),
-            _ if !st.scanned => (Tone::Idle, "Đang kiểm tra…".into()),
-            _ => (Tone::Ok, "Sẵn sàng tháo".into()),
-        };
-
-        // 09/12 — luật căn chữ trong viên: cao 20, lề ngang = nửa chiều cao (10), chữ Be Vietnam Pro (không mono)
-        let lock = |txt: SharedString, lead: Option<AnyElement>| {
-            let has_lead = lead.is_some();
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(5.))
-                .h(px(20.))
-                .pl(px(if has_lead { 2. } else { 10. }))
-                .pr(px(10.))
-                .border_1()
-                .border_color(sk.lock_border)
-                .rounded(px(999.))
-                .bg(sk.lock_bg)
-                .children(lead)
-                .child(label(window, txt, 10., false, 14.5, sk.lock_fg))
-        };
-        // tên ổ gọn 13/600 + chữ ổ nhỏ mờ (Main.svelte .drive-name / .dl)
-        let mut name_row = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .min_w_0()
-            .h(px(20.))
-            .when(!st.color.is_empty(), |d| d.child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(hexc(&st.color))))
-            .child(clip(ui_text(13., true, 18.85, sk.name)).flex_shrink(1.).child(d_name))
-            .when_some(d_letter.clone(), |d, l| d.child(label(window, format!("{l}:"), 10., false, 14.5, p.t3).flex_none()));
-        if has && !q380 {
-            // 1.0.8: chip bấm được (web .fchip → Cài đặt mục font; .bkchip → sao lưu ngay, chuột phải → Cài đặt)
-            let fq = self.on_quick.clone();
-            let chip = |id: &'static str, body: Div, left: &'static str, right: Option<&'static str>| {
-                let (fl, fr) = (fq.clone(), fq.clone());
-                div()
-                    .id(id)
-                    .flex_none()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .child(body)
-                    .when_some(fl, move |d, f| d.on_click(move |_, w, cx| f(left, w, cx)))
-                    .when_some(fr.zip(right), |d, (f, k)| d.on_mouse_down(MouseButton::Right, move |_, w, cx| f(k, w, cx)))
-            };
-            if let Some(f) = &st.fonts {
-                let t: SharedString = match f {
-                    Some(n) => n.to_string().into(),
-                    None => "đang nạp".into(),
-                };
-                name_row = name_row.child(chip("fchip", lock(t, Some(font_key(15.).into_any_element())).when(f.is_none(), |d| d.opacity(0.6)), "fonts", None));
-            }
-            if let Some(b) = &st.backup {
-                let bad = matches!(b.as_ref(), "Sao lưu lỗi" | "Sao lưu thiếu");
-                let body = lock(b.clone(), Some(div().pl(px(6.)).child(icon("refresh", 11., if bad { p.bad } else { sk.lock_fg })).into_any_element()))
-                    .when(bad, |d| d.border_color(alpha(p.bad, 0.5)));
-                name_row = name_row.child(chip("bkchip", body, "backup", Some("backup-set")));
-            }
-        }
-        let top = div()
-            .flex()
-            .items_center()
-            .gap(px(if q380 { 8. } else { 12. }))
-            .min_w_0()
-            .when(!q500, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .size(px(36.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(sk.ic_border)
-                        .bg(sk.ic_bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(layered("drive", 20., 20., &[("c0", rgb(0x9095a8)), ("c1", if has { rgb(0x5dff7a) } else { rgb(0x5a5f72) })])),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(name_row)
-                    .child(clip(ui_text(11., false, 15.95, sk.meta)).child(meta)),
-            )
-            .when(s.phase == super::tray::Phase::Done, |d| {
-                let f = self.on_reconnect.clone();
-                d.child(Btn::new("reconnect", if q500 { "" } else { "Kết nối lại" }).pri().when_some(f, |b, f| b.on_click(move |_, w, cx| f(w, cx))))
-            })
-            // .qa: nền s3 bo tròn, đệm 3, khe 2; nút 28 × 24, icon 15 nét 1,6 (t2 → t1 khi rê); nút quay có chấm đỏ
-            .when(!q380, |d| {
-                let f = self.on_quick.clone();
-                let qb = |id: &'static str, ico: &'static str, rec: bool, what: &'static str| {
-                    let f = f.clone();
-                    div()
-                        .id(id)
-                        .relative()
-                        .w(px(28.))
-                        .h(px(24.))
-                        .rounded(px(999.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.s1))
-                        .tooltip(tip(what))
-                        .child(icon(ico, 15., p.t2))
-                        .when(rec, |d| d.child(div().absolute().top(px(8.4)).left(px(10.4)).size(px(7.2)).rounded(px(3.6)).bg(rgb(0xff5f57))))
-                        .when_some(f, |d, f| {
-                            let k: &'static str = match id {
-                                "qa-vung" => "vung",
-                                "qa-full" => "full",
-                                _ => "vid",
-                            };
-                            d.on_click(move |_, w, cx| f(k, w, cx))
-                        })
-                };
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .gap(px(2.))
-                        .p(px(3.))
-                        .rounded(px(999.))
-                        .bg(p.s3)
-                        .child(qb("qa-vung", "qa-vung", false, "Chụp vùng"))
-                        .child(qb("qa-full", "qa-full", false, "Chụp toàn màn hình"))
-                        .child(qb("qa-vid", "qa-rec", true, "Quay màn hình / dừng quay")),
-                )
-            })
-            .child(Pill::new(tone, ptxt).small(q500).when_some(sk.pill, |pl, c| pl.solid(c)));
+        let s = &self.st.t;
+        let q = w - 2. - 44.;
+        let narrow = q <= 460.;
 
         // màn chấm + nhãn + công cụ
         let lcd_left: Div = {
@@ -1384,7 +1185,7 @@ impl Home {
                 .bg(th.t.lcd_bg)
                 .cursor_pointer()
         };
-        let fv = self.on_view.clone();
+        let (fv, fd) = (self.on_view.clone(), self.on_quick.clone());
         let lcd_right: SharedString = match s.phase {
             super::tray::Phase::Done => "đã ngắt khỏi máy".into(),
             super::tray::Phase::Reconnecting => "đang kết nối lại…".into(),
@@ -1398,37 +1199,39 @@ impl Home {
             .items_center()
             .gap(px(10.))
             .map(|d| match s.view {
-                View::Ssd => d.when(!q640, |d| d.child(mono_label(window, lcd_right, 10., false, 14.5, p.t3))),
+                View::Ssd => d.when(!narrow, |d| d.child(mono_label(window, lcd_right, 10., false, 14.5, p.t3))),
                 View::Cpu => d.child(tchip(window, View::Cpu, s.cpu_t, "nóng nhất ", p.ok, p.t3, None, th)),
                 View::Gpu => d.child(tchip(window, View::Gpu, s.gpu_t, "", p.ok, p.t3, None, th)),
                 View::Ram => d.child(tchip(window, View::Ram, s.ram_t, "", p.ok, p.t3, None, th)),
                 View::Net => d.child(tchip(window, View::Net, s.pch_t, "chipset ", p.ok, p.t3, None, th)),
             })
             .child(WaveSpeed::new("lcd-wave", s.wave).still(true))
+            .when(!narrow, |d| {
+                d.child(
+                    tool_btn("lcd-more")
+                        .tooltip(tip("Mở tab Hệ thống: phần cứng, lịch sử, tiến trình"))
+                        .child(label(window, "chi tiết", 10., false, 14.5, p.t2))
+                        .child(icon("expand", 11., p.t3))
+                        .when_some(fd, |d, f| d.on_click(move |_, w, cx| f("go-sys", w, cx))),
+                )
+            })
             .when(s.view != View::Ssd, |d| {
-                d.child(tool_btn("lcd-x").child(icon("close-sm", 11., p.t3)).when_some(fv.clone(), |d, f| d.on_click(move |_, w, cx| f(View::Ssd, w, cx))))
+                d.child(tool_btn("lcd-x").px(px(4.)).tooltip(tip("Về tốc độ ổ")).child(icon("close-sm", 11., p.t3)).when_some(fv, |d, f| d.on_click(move |_, w, cx| f(View::Ssd, w, cx))))
             });
-        let lbl_max = q - 2. * sk.lcd_mx - if q500 { 120. } else { 210. };
         let st2 = self.st.clone();
-        // app.css:938 `.tile .lcd-wrap{flex:1 1 178px}` đứng sau luật @container (150 / 128) → luôn 178
-        let lcd_basis = 178.;
-        let _ = q380;
         let lcd = div()
             .relative()
-            .flex_grow(1.)
-            .flex_shrink(1.)
-            .flex_basis(px(lcd_basis))
-            .min_h(px(120.))
-            .when(sk.lcd_mx > 0., |d| d.mt(px(10.)).mx(px(sk.lcd_mx)))
+            .flex_1()
+            .min_h(px(100.))
             .rounded(px(8.))
             .border_1()
-            .border_color(if th.id == 'c' { p.line } else { clear() })
+            .border_color(p.line)
             .bg(th.t.lcd_bg)
             .child(
                 canvas(
                     |_, _, _| {},
                     move |b, _, window, cx| {
-                        let g = lcd::Grid::new(b, 7.2);
+                        let g = lcd::Grid::new(b, 9.6);
                         if g.cols == 0 || g.rows == 0 {
                             return;
                         }
@@ -1440,251 +1243,96 @@ impl Home {
                 .inset_0()
                 .size_full(),
             )
-            .child(div().absolute().left(px(14.)).top(px(9.)).max_w(px(lbl_max.max(0.))).overflow_hidden().child(lcd_left))
+            .child(div().absolute().left(px(14.)).top(px(9.)).max_w(px((q - if narrow { 130. } else { 270. }).max(0.))).overflow_hidden().child(lcd_left))
             .child(tools);
-
-        // dải media Premiere
-        let media = if has && live {
-            match &st.media {
-                Media::Scanning => Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .w_full()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.line)
-                        .bg(p.s2)
-                        .child(div().flex_none().size(px(10.)).rounded(px(5.)).border_2().border_color(p.line2))
-                        .child(ui_text(11., false, 15.95, p.t2).child("Đang kiểm tra dự án Premiere trên ổ…"))
-                        .into_any_element(),
-                ),
-                Media::Out(np, nf, sz) => {
-                    let f = self.on_media.clone();
-                    Some(
-                        div()
-                            .id("mc-strip")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .w_full()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(rgba(255, 160, 80, 0.35))
-                            .bg(rgba(255, 160, 80, 0.08))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(24.))
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(rgb(0x6b46c1))
-                                    .bg(rgb(0x2a1a4a))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(ui_text(11., true, 15.95, rgb(0xc9a2ff)).child("Pr")),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(clip(ui_text(11., true, 15.95, p.t1)).child(format!("{np} dự án dùng {nf} file ngoài ổ")))
-                                    .child(clip(ui_text(10., false, 14.5, p.t3)).child(format!("{sz} · về máy kia sẽ báo Media Offline"))),
-                            )
-                            .child(label(window, "Xem & gom", 11., true, 15.95, rgb(0xffb36b)).flex_none())
-                            .when_some(f, |d, f| d.on_click(move |_, w, cx| f(w, cx)))
-                            .into_any_element(),
-                    )
-                }
-                Media::Collected(n) => Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .w_full()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.line)
-                        .bg(p.s2)
-                        .child(div().flex_none().size(px(8.)).rounded(px(4.)).bg(p.ok))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(clip(ui_text(11., true, 15.95, p.t1)).child(format!("Đã gom {n} file vào ổ")))
-                                .child(clip(ui_text(10., false, 14.5, p.t3)).child("xem cách mở dự án ở máy kia")),
-                        )
-                        .into_any_element(),
-                ),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        // 4 ô số + nút trượt
-        let n = s.h.ssd.len().max(1) as f32;
-        let avg = s.h.ssd.iter().sum::<f32>() / n;
-        let peak = s.h.ssd.iter().copied().fold(0f32, f32::max);
-        let ncol = if q380 { 2. } else { 4. };
-        let (sw, ew) = if q640 { ((q - 8. * (ncol - 1.)) / ncol, q) } else { ((q - 32. - 230.) / 4., 230.) };
-        let sstat = |k: &str, v: String, unit: &str| {
-            div()
-                .flex_none()
-                .w(px(sw))
-                .min_w_0()
-                .overflow_hidden()
-                .py(px(7.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .bg(sk.st_bg)
-                .when(sk.st_inset, |d| {
-                    d.shadow(vec![BoxShadow { color: p.line.into(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: true }])
-                })
-                .child(clip(ui_text(10., false, 14.5, sk.st_k)).child(k.to_string()))
-                .child(num_unit(window, v, 15., true, sk.st_v, unit.to_string(), 10.5, sk.st_small, 3.).mt(px(1.)))
-        };
-        let ej: AnyElement = {
-            {
-                let kind = truot::chosen(cx);
-                let fd = self.on_eject_down.clone();
-                let has = s.drive.is_some() || off;
-                if kind != truot::Kind::Dot {
-                    let max = kind.span(ew, 52.);
-                    use super::tray::Phase;
-                    truot::Skin::new("hero-eject", kind, if has { s.ej_text.clone() } else { "Chưa cắm ổ USB".into() }, ew, 52.)
-                        .drag(self.eject_drag)
-                        .off(!has)
-                        .done(s.phase == Phase::Done)
-                        .busy(matches!(s.phase, Phase::Ejecting | Phase::Reconnecting))
-                        .blocked(s.active > 0 && live)
-                        .when_some(fd.filter(|_| has), |e, f| e.on_down(move |_, w, cx| f(max, w, cx)))
-                        .into_any_element()
-                } else {
-                let max = ew - 2. - 42. - 10.;
-                let e = if s.drive.is_some() || off {
-                    Eject::new(s.ej_text.clone()).when(th.id != 'a', |e| e.hero()).done(s.phase == super::tray::Phase::Done).blocked(s.active > 0 && live)
-                } else {
-                    Eject::new("Chưa cắm ổ USB").when(th.id != 'a', |e| e.hero()).off(true)
-                };
-                e.when_some(sk.eject, |e, (b, l)| e.skin(b, l))
-                    .drag(self.eject_drag)
-                    .when_some(fd, |e, f| e.on_down(move |_, w, cx| f(max, w, cx)))
-                    .into_any_element()
-                }
-            }
-        };
-        let foot = div()
-            .flex()
-            .when(q640, |d| d.flex_wrap())
-            .items_center()
-            .gap(px(8.)) // ui-standard.css `.hero-foot{gap:var(--gap-row)}` đè app.css `gap:6px 8px`
-            .child(sstat("Ghi hiện tại", format!("{:.0}", s.speed), "MB/s"))
-            .child(sstat("Trung bình", format!("{avg:.0}"), "MB/s"))
-            .child(sstat("Cao nhất", format!("{peak:.0}"), "MB/s"))
-            .child(sstat("Đệm toàn máy", format!("{:.0}", s.dirty), "MB"))
-            .child(div().flex_none().w(px(ew)).when(q640, |d| d.mt(px(4.))).child(ej));
-
-        let err = (!s.err.is_empty() && !matches!(s.phase, super::tray::Phase::Ejecting | super::tray::Phase::Reconnecting)).then(|| ej_err(s.err.clone(), th));
-
-        // câu trạng thái của việc tháo: bước đang chạy, hoặc vì sao chưa tháo được
-        let note: Option<SharedString> = if err.is_some() {
-            None
-        } else if s.phase == super::tray::Phase::Ejecting {
-            s.run_step.clone()
-        } else {
-            Some(s.note.clone()).filter(|n| !n.is_empty())
-        };
-        let note = note.map(|n| {
-            let a = th.id == 'a';
-            div()
-                .flex()
-                .flex_none()
-                .items_start()
-                .gap(px(8.))
-                .py(px(6.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .bg(if a { rgba(0, 0, 0, 0.85) } else { p.s3 })
-                .child(div().flex_none().size(px(7.)).mt(px(5.)).rounded(px(3.5)).bg(if s.phase == super::tray::Phase::Done { p.ok } else { p.warn }))
-                .child(ui_text(11., false, 16.5, if a { rgb(0xdddddd) } else { p.t1 }).flex_1().min_w_0().whitespace_normal().child(n))
-        });
-
         div()
             .id("hero")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(10.))
+            .p(px(22.))
             .rounded(px(18.))
             .border_1()
-            .border_color(sk.border)
-            .bg(sk.bg)
+            .border_color(card_border(th))
+            .bg(p.s2)
             .overflow_hidden()
-            .child(top)
             .child(lcd)
-            .children(media)
-            .child(foot)
-            .children(err)
-            .children(note)
     }
 
     // ------------------------------------------------------------ app giữ ổ
 
-    fn apps(&self, w: f32, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    fn drives(&self, w: f32, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         let th = theme(cx);
-        let p = &th.css;
         let st = &self.st;
         let s = &st.t;
         let q = w - 2. - 20.;
-        let (q460, q340) = (q <= 460., q <= 340.);
+        let roomy = q > 460.;
         let live = s.phase == super::tray::Phase::Live;
         let off = matches!(s.phase, super::tray::Phase::Done | super::tray::Phase::Reconnecting);
         let letter = if off { s.e_letter.clone() } else { s.drive.as_ref().map(|d| d.1.clone()) };
         let n_act = st.blockers.iter().filter(|b| !b.resolved).count();
+        let slider = self.eject_box(w, window, cx);
+        let p = &th.css;
 
-        let mut head = div()
+        let count = match (n_act, st.tools.len()) {
+            (0, 0) => String::new(),
+            (a, 0) => format!("{a} app"),
+            (a, t) => format!("{a} app · {t} nền"),
+        };
+        // app đứng yên không chịu đóng → thêm nút buộc đóng cả loạt
+        let stuck = st.blockers.iter().any(|b| b.stuck && !b.resolved);
+        let small = |id: &'static str, t: &'static str, fg: Rgba, f: Option<OnAct>| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(24.))
+                .px(px(11.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.line2)
+                .bg(p.s3)
+                .child(label(window, t, 11., true, 15.95, fg))
+                .map(|d| match f {
+                    Some(f) => d.cursor_pointer().hover(|s| s.bg(p.s1)).on_click(move |_, w, cx| f(w, cx)),
+                    None => d.opacity(0.5),
+                })
+        };
+        let idle = |f: &Option<OnAct>| f.clone().filter(|_| !st.closing_all);
+        let rescan = self.on_rescan.clone();
+        let head = div()
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
-            .gap_x(px(10.))
-            .gap_y(px(6.))
-            .mb(px(8.))
-            .child(label(window, format!("Đang giữ ổ {}", letter.map(|l| format!("{l}:")).unwrap_or_default()), 13., true, 18.85, p.t2))
-            .when(n_act > 0 && live, |d| d.child(mono_label(window, held_text(n_act, 0), 10., false, 14.5, p.t2)))
-            .child(div().flex_1());
-        if live && s.drive.is_some() && !q340 {
-            let f = self.on_rescan.clone();
-            head = head.child(Btn::new("rescan", if st.scanning { "Đang quét…" } else { "Quét lại" }).ghost().when_some(f, |b, f| b.on_click(move |_, w, cx| f(w, cx))));
-        }
-        if n_act > 0 && live {
-            let (f1, f2) = (self.on_close_all_force.clone(), self.on_close_all.clone());
-            head = head.child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .ml_auto()
-                    .when(!q460, |d| {
-                        d.child(Btn::new("close-all-force", "Buộc đóng").ghost().fg(p.bad).disabled(st.closing_all).when_some(f1, |b, f| b.on_click(move |_, w, cx| f(w, cx))))
-                    })
-                    .child(Btn::new("close-all", if st.closing_all { "Đang đóng…" } else { "Đóng tất cả" }).disabled(st.closing_all).when_some(f2, |b, f| b.on_click(move |_, w, cx| f(w, cx)))),
-            );
-        }
+            .gap(px(8.))
+            .min_h(px(24.))
+            .child(label(window, format!("Đang giữ ổ {}", letter.map(|l| format!("{l}:")).unwrap_or_default()), 13., true, 18.85, p.t2).flex_none())
+            .child(div().flex_1().min_w_0().overflow_hidden().when(live && w > 280., |d| d.child(mono_label(window, count, 10., false, 14.5, p.t2))))
+            .when(live && s.drive.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("rescan")
+                        .size(px(24.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(12.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.s3))
+                        .tooltip(tip("Quét lại app đang mở file trên ổ (tự quét mỗi 4 giây)"))
+                        .child(icon("refresh", 12., if st.scanning { p.ok } else { p.t3 }))
+                        .when_some(rescan, |d, f| d.on_click(move |_, w, cx| f(w, cx))),
+                )
+            })
+            .when(n_act > 0 && live, |d| {
+                d.when(stuck || roomy, |d| {
+                    d.child(small("close-all-force", "Buộc đóng", p.bad, idle(&self.on_close_all_force)).tooltip(tip("Đóng lịch sự; app nào chưa thoát sau 8 giây sẽ bị buộc tắt")))
+                })
+                .child(small("close-all", if st.closing_all { "Đang đóng…" } else { "Đóng hết" }, p.t1, idle(&self.on_close_all)).tooltip(tip("Đóng lịch sự mọi app đang giữ ổ; app còn việc chưa lưu sẽ tự hỏi")))
+            });
 
         // dòng tiến trình nền (Main.svelte .tools-row): gộp node / bash / cargo… thành 1 dòng, tự tắt khi trượt
         // 1.0.22: nằm CUỐI danh sách app và cuộn cùng (trước đứng cố định dưới → cửa sổ thấp thì che hết danh sách)
@@ -1695,8 +1343,8 @@ impl Home {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .mt(px(6.))
-                .py(px(7.))
+                .mt(px(4.))
+                .py(px(6.))
                 .px(px(10.))
                 .rounded(px(10.))
                 .bg(p.s1)
@@ -1707,9 +1355,9 @@ impl Home {
                 ))
                 .child(Btn::new("kill-tools", "Tắt ngay").ghost().when_some(f, |b, f| b.on_click(move |_, w, cx| f(w, cx))))
         });
-        let empty = |child: AnyElement| div().flex().items_center().gap(px(12.)).py(px(16.)).px(px(8.)).child(child);
+        let empty = |child: AnyElement| div().flex().items_center().gap(px(12.)).py(px(10.)).px(px(6.)).child(child);
         let list: AnyElement = if s.phase == super::tray::Phase::Done {
-            empty(Pill::new(Tone::Ok, "Ổ đã ngắt — không app nào còn giữ").into_any_element()).into_any_element()
+            empty(Pill::new(Tone::Ok, "Ổ đã ngắt, không app nào còn giữ").into_any_element()).into_any_element()
         } else if s.drive.is_none() && live {
             empty(ui_text(11., true, 15.95, p.t3).child("Chưa cắm ổ USB").into_any_element()).into_any_element()
         } else if !st.scanned {
@@ -1719,63 +1367,60 @@ impl Home {
                 .when(st.denied > 0, |d| d.child(ui_text(11.5, false, 16.7, p.t3).child(format!("· {} tiến trình hệ thống không xem được", st.denied))))
                 .into_any_element()
         } else {
-            let ic = if q340 { 28. } else { 34. };
-            let gap = if q460 { 10. } else { 12. };
             let mut l = div().id("blk-list").flex().flex_col().gap(px(2.)).flex_1().min_h_0().overflow_y_scroll();
             for (i, b) in st.blockers.iter().enumerate() {
-                let fr = self.on_resolve.clone();
+                let fr = self.on_resolve.clone().filter(|_| !b.busy);
                 let (ff, fid) = (self.on_focus_app.clone().filter(|_| !b.resolved), b.id.clone());
                 let id = b.id.clone();
-                let why_c = if b.write > 0.3 { p.warn } else { p.t2 };
-                let line1 = div()
-                    .flex()
-                    .items_end()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(label(window, b.name.clone(), 13., true, 18.85, p.t1).flex_none())
-                    .when(!q460, |d| d.child(clip(ui_text(11., true, 15.95, why_c)).ml(px(8.)).mb(px(1.)).child(format!("· {}", b.why))));
-                let files: SharedString = if !b.msg.is_empty() { b.msg.clone() } else { b.files.replace("  ", " ").into() };
-                let row = div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(10.))
-                    .map(|d| {
-                        if b.resolved {
-                            d.child(div().min_w(px(92.)).flex().justify_center().child(Pill::new(Tone::Ok, "Đã nhả")))
-                        } else {
-                            let hard = b.stuck || b.act.contains("hẳn");
-                            d.child(
-                                Btn::new(("act", i), if b.busy { SharedString::from("Đang đóng…") } else if b.stuck { "Buộc tắt".into() } else { b.act.clone() })
-                                    .min_w(92.)
-                                    .disabled(b.busy)
-                                    .when(hard && !b.busy, |bt| bt.fg(p.bad))
-                                    .when_some(fr, |bt, f| bt.on_click(move |_, w, cx| f(id.clone(), w, cx))),
-                            )
-                        }
-                    });
+                let why_c = if b.write > 0.3 { p.warn } else { p.t3 };
+                let why: SharedString = if !b.msg.is_empty() { b.msg.clone() } else { b.why.clone() };
+                let hard = b.stuck || b.act.contains("hẳn");
+                let act: AnyElement = if b.resolved {
+                    Pill::new(Tone::Ok, "Đã nhả").into_any_element()
+                } else {
+                    let text: SharedString = if b.busy { "Đang đóng…".into() } else if b.stuck { "Buộc tắt".into() } else { b.act.clone() };
+                    div()
+                        .id(("act", i))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .h(px(24.))
+                        .min_w(px(82.))
+                        .px(px(11.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(p.line2)
+                        .bg(p.s3)
+                        .child(label(window, text, 11., true, 15.95, if hard && !b.busy { p.bad } else { p.t1 }))
+                        .map(|d| match fr {
+                            Some(f) => d.cursor_pointer().hover(|s| s.bg(p.s1)).on_click(move |_, w, cx| f(id.clone(), w, cx)),
+                            None => d.opacity(0.5),
+                        })
+                        .into_any_element()
+                };
                 l = l.child(
                     div()
                         .id(("app", i))
                         .flex()
+                        .flex_none()
                         .items_center()
-                        .gap(px(gap))
-                        .py(px(if q460 { 8. } else { 9. }))
-                        .px(px(if q460 { 6. } else { 8. }))
-                        .rounded(px(8.))
-                        .hover(|s| s.bg(p.s3))
+                        .gap(px(8.))
+                        .py(px(5.))
+                        .px(px(4.))
+                        .rounded(px(10.))
+                        .hover(|s| s.bg(alpha(p.s3, 0.6)))
                         .when(b.resolved, |d| d.opacity(0.38))
                         .child(
                             div()
                                 .flex_none()
-                                .size(px(ic))
-                                .rounded(px(6.))
+                                .size(px(26.))
+                                .rounded(px(7.))
                                 .bg(b.bg)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(ui_text(if q340 { 11. } else { 13. }, true, 18.85, b.fg).child(b.short.clone())),
+                                .child(ui_text(11., true, 15.95, b.fg).child(b.short.clone())),
                         )
                         .child(
                             div()
@@ -1784,11 +1429,12 @@ impl Home {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(line1)
-                                .child(clip(mono_text(10., false, 14.5, p.t3)).child(files))
-                                .when_some(ff, |d, f| d.cursor_pointer().tooltip(tip("Bấm để mở app này lên trước")).on_click(move |_, w, cx| f(fid.clone(), w, cx))),
+                                .child(clip(ui_text(11.5, true, 16.7, p.t1)).child(b.name.clone()))
+                                .child(clip(ui_text(10., b.write > 0.3, 14.5, why_c)).child(why))
+                                .tooltip(tip(if b.files.is_empty() { b.name.clone() } else { b.files.replace("  ", " ").into() }))
+                                .when_some(ff, |d, f| d.cursor_pointer().on_click(move |_, w, cx| f(fid.clone(), w, cx))),
                         )
-                        .child(row),
+                        .child(act),
                 );
             }
             if let Some(t) = tools_row.take() {
@@ -1800,163 +1446,29 @@ impl Home {
         let cleaned = (!st.cleaned.is_empty()).then(|| {
             clip(ui_text(10., false, 14.5, p.t3)).mt(px(6.)).child(format!("Đã tự tắt: {}", st.cleaned.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")))
         });
-        div()
-            .id("blk")
-            .flex_1()
-            // còn app giữ ổ thì luôn thấy được ít nhất 2 dòng; thẻ Ổ & sức khoẻ bên dưới co lại và cuộn
-            .min_h(px(if st.blockers.is_empty() { 0. } else { 170. }))
-            // 1.0.22: có overflow → cao tối thiểu = 0, danh sách app co lại + cuộn bên trong (web .blk.mini .blk-list),
-            // không kéo dài cả thân Trang chủ đẩy hàng tiện ích bên trái xuống dưới
-            .overflow_hidden()
+        self.card("blk", th)
             .flex()
             .flex_col()
+            .gap(px(8.))
             .p(px(10.))
-            .rounded(px(18.))
-            .border_1()
-            .border_color(card_border(th))
-            .bg(p.s2)
+            .child(slider)
             .child(head)
             .when(st.self_on_drive && live, |d| {
-                d.child(ej_err("S.ynk đang chạy từ chính ổ này nên tự chặn tháo — chép S.ynk.exe ra ổ C rồi mở lại.".into(), th).mb(px(8.)))
+                d.child(ej_err("S.ynk đang chạy từ chính ổ này nên tự chặn tháo. Chép S.ynk.exe ra ổ C rồi mở lại.".into(), th))
             })
             .child(list)
             .children(tools_row)
             .children(cleaned)
     }
 
-    // ------------------------------------------------------------ 1.0.18: Âm thanh (HomeAudio.svelte)
-
-    fn au_view(&self, window: &mut Window, cx: &mut App) -> Div {
-        let p = &theme(cx).css;
-        let st = &self.st;
-        let fa = self.on_au.clone();
-        let n_out = st.au.iter().filter(|a| !a.capture).count();
-        let n_in = st.au.len() - n_out;
-        let top = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(Seg::new("au-cap", [format!("Loa · tai nghe  {n_out}"), format!("Micro  {n_in}")], st.au_cap as usize).when_some(fa.clone(), |s, f| s.on_pick(move |i, w, cx| f(AuAct::Cap(i == 1), w, cx))))
-            .child(div().flex_1())
-            .child(if st.au_msg.is_empty() {
-                clip(ui_text(10.5, false, 14., p.t3)).child("Bấm tên để dùng làm mặc định · kéo thanh để chỉnh")
-            } else {
-                clip(ui_text(11., false, 14., p.ok)).child(st.au_msg.clone())
-            });
-        let mut rows: Vec<&AuRow> = st.au.iter().filter(|a| a.capture == st.au_cap).collect();
-        rows.sort_by(|a, b| b.def.cmp(&a.def).then((b.peak > 0.02).cmp(&(a.peak > 0.02))).then(a.name.cmp(&b.name)));
-        let mut list = div().id("au-rows").flex_1().min_h_0().flex().flex_col().gap(px(6.)).overflow_y_scroll();
-        if rows.is_empty() {
-            list = list.child(ui_text(11., false, 15.95, p.t3).py(px(16.)).px(px(8.)).child(if st.au_cap { "Không thấy micro nào trong Windows" } else { "Không thấy loa / tai nghe nào trong Windows" }));
-        }
-        for (i, a) in rows.into_iter().enumerate() {
-            let (dev, ico, kind) = au_split(&a.name, a.capture);
-            let live = a.peak > 0.02 && !a.muted;
-            let state = if a.muted { " · đã tắt tiếng" } else if live { if a.capture { " · đang thu" } else { " · đang phát" } } else { "" };
-            let id = a.id.clone();
-            let def = a.def;
-            let who = div()
-                .id(("au-who", i))
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .when(!def, |d| d.cursor_pointer())
-                .child(
-                    div()
-                        .size(px(32.))
-                        .flex_none()
-                        .rounded(px(9.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(p.s2)
-                        .when(live, |d| d.border_1().border_color(alpha(p.ok, 0.4)))
-                        .child(icon(ico, 17., if live { p.ok } else { p.t2 })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(clip(ui_text(12.5, true, 17., if a.muted { p.t2 } else { p.t1 })).child(dev))
-                        .child(clip(ui_text(10., false, 14., p.t3)).child(format!("{kind}{state}"))),
-                )
-                .when(def, |d| d.child(div().flex_none().px(px(8.)).py(px(2.)).rounded(px(999.)).bg(p.ok).child(ui_text(10., true, 14., rgb(0x111111)).child("Mặc định"))))
-                .when(!def, |d| d.child(div().flex_none().px(px(9.)).py(px(2.)).rounded(px(999.)).border_1().border_color(p.line2).child(ui_text(10.5, false, 14., p.t2).child("Dùng"))))
-                .when_some(fa.clone().filter(|_| !def), |d, f| {
-                    let id = id.clone();
-                    d.on_click(move |_, w, cx| f(AuAct::Default(id.clone()), w, cx))
-                });
-            let muted = a.muted;
-            let mbtn = div()
-                .id(("au-mute", i))
-                .size(px(28.))
-                .flex_none()
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(p.s2))
-                .child(icon(if muted { "au-mute" } else if a.capture { "au-mic" } else { "au-vol" }, 15., if muted { p.bad } else { p.t2 }))
-                .when_some(fa.clone(), |d, f| {
-                    let id = id.clone();
-                    d.on_click(move |_, w, cx| f(AuAct::Mute(id.clone(), !muted), w, cx))
-                });
-            let meter = div()
-                .h(px(3.))
-                .w(px(190.))
-                .rounded(px(2.))
-                .bg(p.s2)
-                .overflow_hidden()
-                .child(div().h_full().w(relative(if muted { 0. } else { a.peak.clamp(0., 1.) })).bg(if a.peak > 0.9 { p.bad } else if a.peak > 0.75 { p.warn } else { p.ok }));
-            let range = Range::new(SharedString::from(format!("au-vol-{}", a.id)), 0., 100., 1., a.vol.round()).w(190.).bare().when_some(fa.clone(), |r, f| {
-                let id = id.clone();
-                r.on_change(move |v, w, cx| f(AuAct::Vol(id.clone(), v), w, cx))
-            });
-            let ctl = div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(mbtn)
-                .child(div().flex().flex_col().gap(px(3.)).child(meter).child(range))
-                .child(div().w(px(28.)).flex_none().flex().justify_end().child(mono_text(12., true, 17., p.t1).child(if muted { "—".to_string() } else { format!("{}", a.vol.round()) })));
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .pl(px(8.))
-                    .pr(px(10.))
-                    .py(px(8.))
-                    .rounded(px(12.))
-                    .bg(p.s3)
-                    .border_1()
-                    .border_color(if def { alpha(p.ok, 0.35) } else { rgba(0, 0, 0, 0.) })
-                    .hover(|s| s.bg(p.s1))
-                    .child(who)
-                    .child(ctl),
-            );
-        }
-        let _ = window;
-        div().flex_1().min_h_0().flex().flex_col().gap(px(8.)).child(top).child(list)
-    }
-
-    // ------------------------------------------------------------ thẻ Thiết bị (Main.svelte .hdev2)
-
-
     /// 1.0.23 — ô bento Tiện ích (web Main.svelte `id === 'tools'` · .htcard): 5 nút, kéo thả để sắp xếp
-    fn tools(&self, cx: &mut App) -> Stateful<Div> {
+    fn tools(&self, w: f32, cx: &mut App) -> Stateful<Div> {
         let th = theme(cx);
         let p = &th.css;
         let st = &self.st;
         // 1.0.9 (web .htools): Quản lý font (aA) · Dọn dẹp · Hiện phím (công tắc) · Chụp màn · Premiere — chỉ khi thẻ ≥ 330 px
         // 1.0.15: luôn hiện (web Main.svelte .htools), 5 cột đều, kéo thả để sắp xếp
+            let slim = w < 620.; // hẹp: chỉ còn icon, tên ở tooltip
             let fq = self.on_quick.clone();
             let fm = self.on_tool_move.clone();
             let tool = |id: &'static str, k: &'static str, ic: AnyElement, t: &'static str, sub: SharedString| {
@@ -1973,9 +1485,12 @@ impl Home {
                 let ok = p.ok;
                 div()
                     .id(id)
-                    .flex_1()
+                    // ô có công tắc rộng hơn một chút cho đủ tên
+                    .flex_grow(if id == "ht-keys" { 1.12 } else { 1. })
+                    .flex_shrink(1.)
+                    .flex_basis(px(0.))
                     .min_w_0()
-                    .h(px(48.))
+                    .h(px(38.))
                     .on_drag(ToolDrag(key.clone()), |d, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<ToolDrag>(move |s, _, _, _| s.border_color(ok).bg(alpha(ok, 0.08)))
                     .when_some(fm, move |d, fm| {
@@ -1988,28 +1503,32 @@ impl Home {
                     })
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .rounded(px(12.))
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .rounded(px(10.))
                     .bg(p.s3)
                     .border_1()
                     .border_color(rgba(0, 0, 0, 0.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.s1).border_color(p.line2))
                     .child(ic)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .min_w_0()
-                            .flex_1()
-                            .child(clip(ui_text(12., true, 17.4, p.t1)).child(t))
-                            .child(clip(ui_text(10., false, 14.5, p.t3)).child(sub)),
-                    )
+                    .map(|d| {
+                        if slim {
+                            return d.justify_center().tooltip(tip(t));
+                        }
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .flex_1()
+                                .child(clip(ui_text(12., true, 17.4, p.t1)).child(t))
+                                .child(clip(ui_text(10., false, 14.5, p.t3)).child(sub)),
+                        )
+                    })
                     .when_some(f, move |d, f| d.on_click(move |_, w, cx| f(k, w, cx)))
             };
-            let hi = |name: &'static str, c: Rgba| div().size(px(28.)).flex_none().rounded(px(8.)).flex().items_center().justify_center().bg(alpha(c, 0.16)).child(icon(name, 16., c)).into_any_element();
+            let hi = |name: &'static str, c: Rgba| div().size(px(26.)).flex_none().rounded(px(8.)).flex().items_center().justify_center().bg(alpha(c, 0.16)).child(icon(name, 16., c)).into_any_element();
             let fonts_sub: SharedString = match st.fam_may {
                 Some(n) => format!("{n} họ").into(),
                 None => "font máy".into(),
@@ -2018,16 +1537,16 @@ impl Home {
             let fk = self.on_quick.clone();
             let knob = div()
                 .id("ht-keys-sw")
-                .w(px(34.))
-                .h(px(20.))
+                .w(px(28.))
+                .h(px(16.))
                 .flex_none()
                 .relative()
                 .rounded(px(999.))
-                .bg(if on { alpha(p.ok, 0.22) } else { p.s3 })
+                .bg(if on { alpha(p.ok, 0.22) } else { p.s1 })
                 .border_1()
                 .border_color(if on { alpha(p.ok, 0.5) } else { p.line2 })
                 .cursor_pointer()
-                .child(div().absolute().top(px(2.)).left(px(if on { 15. } else { 2. })).size(px(14.)).rounded(px(7.)).bg(if on { p.ok } else { p.t3 }))
+                .child(div().absolute().top(px(2.)).left(px(if on { 14. } else { 2. })).size(px(10.)).rounded(px(5.)).bg(if on { p.ok } else { p.t3 }))
                 .when_some(fk, |d, f| {
                     d.on_click(move |_, w, cx| {
                         cx.stop_propagation();
@@ -2064,280 +1583,13 @@ impl Home {
                 .flex()
                 .flex_col()
                 .justify_center()
-                .p(px(10.))
+                .p(px(8.))
                 .rounded(px(18.))
                 .border_1()
                 .border_color(card_border(th))
                 .bg(p.s2)
                 .overflow_hidden()
                 .child(row)
-    }
-
-    fn devs(&self, w: f32, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        let th = theme(cx);
-        let p = &th.css;
-        let st = &self.st;
-        let fo = self.on_dev_open.clone();
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .mb(px(8.))
-            // 1.0.18: Thiết bị | Âm thanh
-            .child({
-                let fa = self.on_au.clone();
-                let n_out = st.au.iter().filter(|a| !a.capture).count();
-                Seg::new("hview", [format!("Thiết bị  {}", st.devices.len()), format!("Âm thanh  {n_out}")], st.hview_au as usize)
-                    .when_some(fa, |s, f| s.on_pick(move |i, w, cx| f(AuAct::View(i == 1), w, cx)))
-            })
-            .child(div().flex_1())
-            .when(!st.hview_au, |d| d.child(Btn::new("dev-open", "Mở tab Thiết bị ›").ghost().when_some(fo.clone(), |b, f| b.on_click(move |_, w, cx| f("".into(), w, cx)))))
-            .when(st.hview_au, |d| {
-                let fa = self.on_au.clone();
-                d.child(Btn::new("au-win", "Cài đặt âm thanh Windows ›").ghost().when_some(fa, |b, f| b.on_click(move |_, w, cx| f(AuAct::OpenWin, w, cx))))
-            });
-        // 1.0.7 — khớp web (app.css .hdev2): lưới auto-fit ≥ 130, khe 10, thẻ canh trái nền s3 (rê → s1), ảnh 96 nền sáng mờ,
-        // tên 13/600 + dòng hãng 10 t3, trạng thái mono 11 (pin 18 / chấm đèn), nút nhanh cỡ "big" (DevQuick.svelte)
-        // 1.0.21 (web: thẻ NẰM NGANG) — lưới auto-fit minmax(250, 1fr), hàng cao theo nội dung, xếp từ trên
-        let iw = (w - 22.).max(120.); // thẻ .hdev2: đệm 10 × 2 + viền 1 × 2
-        // từ 3 thiết bị: thẻ gọn, 3 thẻ một hàng để không thẻ nào bị cắt
-        let n = st.devices.len();
-        let many = n > 2 && iw >= 560.;
-        let cols = if many { 3 } else { (((iw + 10.) / 260.).floor() as usize).max(1) };
-        let wide_of = |k: usize| ((iw - 10. * (k as f32 - 1.)) / k as f32 - 0.5).floor();
-        let mut grid = div().id("dgrid").flex().flex_wrap().items_start().content_start().gap(px(10.)).flex_1().min_h_0().overflow_y_scroll();
-        if st.devices.is_empty() {
-            grid = grid.child(ui_text(11., false, 15.95, p.t3).py(px(16.)).px(px(8.)).child("Chưa cắm thiết bị S.ynk hỗ trợ — cắm dây / đầu thu rồi chờ vài giây"));
-        }
-        for (i, d) in st.devices.iter().enumerate() {
-            let id = d.id.clone();
-            let f = fo.clone();
-            let pic = div()
-                .id(("dpic", i))
-                .size(px(if many { 52. } else { 96. }))
-                .flex_none()
-                .overflow_hidden()
-                .rounded(px(10.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .bg(Rgba { r: 1., g: 1., b: 1., a: 0.03 })
-                .when_some(crate::devimg::dev_card(&d.id), |e, im| e.child(img(im).w(relative(0.84)).h(relative(0.84)).object_fit(ObjectFit::Contain)))
-                .when(crate::devimg::dev_card(&d.id).is_none(), |e| e.child(icon(if d.id.starts_with("bt:") { "au-bt" } else { "tab-dev" }, 34., p.t3)));
-            let name = div()
-                .id(("dname", i))
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .min_w_0()
-                .max_w_full()
-                .cursor_pointer()
-                .child(clip(ui_text(if many { 12. } else { 13. }, true, if many { 16. } else { 18.85 }, p.t1)).child(d.name.clone()))
-                .when(!many && !d.brand.is_empty(), |e| e.child(ui_text(10., false, 14.5, p.t3).child(d.brand.clone())));
-            let st_col = if d.low { p.warn } else { p.t2 };
-            let status = div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(18.))
-                .when_some(d.battery, |e, (b, c)| e.child(crate::widgets::controls::pin(cx, b, c, 12.)))
-                .when_some(d.led, |e, c| {
-                    e.child(div().size(px(8.)).rounded(px(4.)).bg(c).shadow(vec![BoxShadow {
-                        color: c.into(),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(3.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }]))
-                })
-                .map(|e| match d.gauge {
-                    Some((u, t, full, hot)) => {
-                        let (h, fs) = if many { (13., 10.) } else { (18., 11.) };
-                        e.child(crate::widgets::controls::drive_gauge(window, cx, u, t, full, hot, h, fs))
-                    }
-                    None => e.child(mono_label(window, d.status.clone(), 11., false, 15.95, st_col)),
-                });
-            let fa = self.on_dev_act.clone();
-            // .seg (big): nền s3 bo tròn đệm 2 khe 1, nút tròn 22 mono 11; đang chọn nền ok chữ đen 500; khoá mờ .3
-            let seg = |items: Vec<(bool, SharedString)>, on: Option<usize>, mk: fn(usize) -> DevAct, base: usize| {
-                let mut r = div().flex().flex_none().gap(px(1.)).p(px(2.)).rounded(px(999.)).bg(p.s3);
-                for (k, (en, _tip)) in items.into_iter().enumerate() {
-                    let a = fa.clone();
-                    let sel = on == Some(k);
-                    r = r.child(
-                        div()
-                            .id(("dq", base + i * 16 + k))
-                            .size(px(22.))
-                            .rounded(px(11.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(sel, |e| e.bg(p.ok))
-                            .when(!en, |e| e.opacity(0.3))
-                            .when(en, |e| e.cursor_pointer())
-                            .when(en && !sel, |e| e.hover(|s| s.bg(p.s1)))
-                            .child(mono_label(window, (k + 1).to_string(), 11., sel, 15.95, if sel { rgb(0x000000) } else { p.t2 }))
-                            .when_some(a.filter(|_| en), |e, a| e.on_click(move |_, w, cx| a(mk(k), w, cx))),
-                    );
-                }
-                r.into_any_element()
-            };
-            let quick: Option<AnyElement> = match &d.quick {
-                DevQuick::Dpi(v, on) if !v.is_empty() => Some(seg(v.iter().map(|x| (true, SharedString::from(format!("{x} DPI")))).collect(), *on, DevAct::Dpi, 0)),
-                DevQuick::Switch(ch, on) if !ch.is_empty() => Some(seg(ch.clone(), *on, DevAct::Switch, 1000)),
-                DevQuick::Mute(m) => {
-                    let m = *m;
-                    let (bg, fg) = if m { (alpha(p.bad, 0.22), p.bad) } else { (p.s3, p.t1) };
-                    Some(
-                        div()
-                            .id(("mute", i))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(4.))
-                            .h(px(26.))
-                            .pl(px(6.))
-                            .pr(px(8.))
-                            .rounded(px(999.))
-                            .bg(bg)
-                            .cursor_pointer()
-                            .child(icon(if m { "dq-mic-off" } else { "dq-mic" }, 12., fg))
-                            .child(label(window, if m { "Tắt" } else { "Bật" }, 11., false, 15.95, fg))
-                            .when_some(fa, |e, a| e.on_click(move |_, w, cx| a(DevAct::Mute(!m), w, cx)))
-                            .into_any_element(),
-                    )
-                }
-                DevQuick::Eq { cur, groups, open } => {
-                    let open = *open;
-                    let a = fa.clone();
-                    let (okb, ok) = (alpha(p.ok, 0.45), p.ok);
-                    let btn = div()
-                        .id(("eqb", i))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(28.))
-                        .max_w(px(150.))
-                        .pl(px(9.))
-                        .pr(px(6.))
-                        .rounded(px(999.))
-                        .bg(if open { p.s1 } else { p.s3 })
-                        .border_1()
-                        .border_color(if open { okb } else { p.line2 })
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.s1).border_color(okb))
-                        .child(icon("dq-eq", 13., ok))
-                        .child(clip(ui_text(11., false, 15.95, p.t1)).child(if cur.is_empty() { SharedString::from("EQ") } else { cur.clone() }))
-                        .child(icon("dq-caret", 14., p.t3))
-                        .when_some(a, |e, a| e.on_click(move |_, w, cx| a(DevAct::EqMenu(!open), w, cx)));
-                    let mut wrap = div().relative().flex_none().child(btn);
-                    if open {
-                        let a_out = fa.clone();
-                        let mut m = crate::widgets::menu::menu_box(cx).min_w(px(190.)).max_h(px(420.));
-                        for (g, items) in groups {
-                            m = m.child(ui_text(10., true, 14.5, p.t3).px(px(9.)).pt(px(6.)).pb(px(2.)).child(g.to_uppercase()));
-                            for (k, (n, _why)) in items.iter().enumerate() {
-                                let on = n == cur;
-                                let a = fa.clone();
-                                let n2 = n.clone();
-                                m = m.child(
-                                    div()
-                                        .id(SharedString::from(format!("eqm-{g}-{k}")))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(10.))
-                                        .py(px(6.))
-                                        .px(px(9.))
-                                        .rounded(px(9.))
-                                        .cursor_pointer()
-                                        .when(on, |e| e.bg(alpha(p.ok, 0.14)))
-                                        .hover(|s| s.bg(p.s3))
-                                        .child(label(window, n.clone(), 11., on, 15.95, if on { p.t1 } else { p.t2 }))
-                                        .when(on, |e| e.child(icon("check", 12., p.ok)))
-                                        .when_some(a, |e, a| e.on_click(move |_, w, cx| a(DevAct::EqPick(n2.clone()), w, cx))),
-                                );
-                            }
-                        }
-                        wrap = wrap.child(
-                            deferred(
-                                div()
-                                    .id(("eqm", i))
-                                    .absolute()
-                                    .bottom(px(32.))
-                                    .left_0()
-                                    .occlude()
-                                    .on_mouse_down_out(move |_, w, cx| {
-                                        if let Some(a) = &a_out {
-                                            a(DevAct::EqMenu(false), w, cx)
-                                        }
-                                    })
-                                    .child(m.id("eqm-list").overflow_y_scroll()),
-                            )
-                            .with_priority(10),
-                        );
-                    }
-                    Some(wrap.into_any_element())
-                }
-                DevQuick::Drive(l, b) => Some(b.view(("ddrv", i), *l, 26., window, cx, fa.clone()).into_any_element()),
-                _ => None,
-            };
-            let cw = wide_of(if many && n == 5 && i >= 3 { 2 } else { cols });
-            let quick = quick.map(|q| div().id(("dquick", i)).flex_none().on_click(|_, _, cx| cx.stop_propagation()).child(q));
-            // 1.0.21: ảnh vuông 96 bên trái · tên / trạng thái / nút nhanh bên phải (web .dcard row + .dinfo)
-            grid = grid.child(
-                div()
-                    .id(("dcard", i))
-                    .w(px(cw))
-                    .flex_none()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(if many { 10. } else { 12. }))
-                    .p(px(if many { 6. } else { 10. }))
-                    .rounded(px(14.))
-                    .bg(p.s3)
-                    .hover(|s| s.bg(p.s1))
-                    // bấm chỗ nào trên thẻ cũng mở trang thiết bị (trừ các nút nhanh)
-                    .cursor_pointer()
-                    .when_some(f, |e, f| e.on_click(move |_, w, cx| f(id.clone(), w, cx)))
-                    .child(pic)
-                    .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(if many { 3. } else { 6. })).child(name).map(|e| {
-                        if many {
-                            e.child(div().flex().when(d.gauge.is_some(), |e| e.flex_wrap()).items_center().gap(px(8.)).max_w_full().child(status).children(quick))
-                        } else {
-                            e.child(status).children(quick)
-                        }
-                    })),
-            );
-        }
-        div()
-            .id("hdev")
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .p(px(10.))
-            .rounded(px(18.))
-            .border_1()
-            .border_color(card_border(th))
-            .bg(p.s2)
-            .overflow_hidden()
-            .child(head)
-            .when(!st.hview_au, |d| d.child(grid))
-            .when(st.hview_au, |d| d.child(self.au_view(window, cx)))
-            .child(
-                canvas(
-                    |b, _, _| DEV_H.store(f32::from(b.size.height).to_bits(), std::sync::atomic::Ordering::Relaxed),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
     }
 
     // ------------------------------------------------------------ ô chỉ số
@@ -2361,7 +1613,9 @@ impl Home {
             .min_w_0()
             .flex()
             .flex_col()
-            .p(px(10.))
+            .pt(px(9.))
+            .px(px(10.))
+            .pb(px(4.))
             .rounded(px(18.))
             .border_1()
             .border_color(sk.border)
@@ -2423,8 +1677,8 @@ impl Home {
         let fill = sk.fill.unwrap_or(if f > 0.85 { th.c.bad } else { c });
         let bar = MBar::fluid(f, fill).mark(0.85).when_some(sk.track, |b, t| b.track(t)).when_some(sk.mark, |b, m| b.mark_color(m));
         d.child(self.sen_k(window, th, &sk, kind, k, temp, ""))
-            .child(num_unit(window, format!("{val:.0}"), 22., sk.v_semibold, sk.v, unit.to_string(), 12., sk.small, 0.).mt(px(2.)).mb(px(6.)))
-            .child(div().py(px(3.)).mb(px(6.)).child(bar))
+            .child(num_unit(window, format!("{val:.0}"), 22., sk.v_semibold, sk.v, unit.to_string(), 12., sk.small, 0.).mb(px(4.)))
+            .child(div().py(px(2.)).child(bar))
             .child(clip(mono_text(10., false, 14.5, sk.sub)).mt_auto().child(sub))
     }
 
@@ -2445,8 +1699,7 @@ impl Home {
                 div()
                     .flex()
                     .items_end()
-                    .mt(px(2.))
-                    .mb(px(6.))
+                    .mb(px(4.))
                     .min_w_0()
                     .overflow_hidden()
                     .child(num_unit(window, format!("↓ {nd}"), 22., sk.v_semibold, sk.v, "Mb/s", 12., sk.small, 0.).flex_none())
@@ -2454,130 +1707,8 @@ impl Home {
                     .child(div().flex_none().w(px(22. * 0.6 * 2.)))
                     .child(num_unit(window, format!("↑ {nu}"), 22., sk.v_semibold, sk.v, "Mb/s", 12., sk.small, 0.).flex_none()),
             )
-            .child(div().py(px(3.)).mb(px(6.)).child(bar))
+            .child(div().py(px(2.)).child(bar))
             .child(clip(mono_text(10., false, 14.5, sk.sub)).mt_auto().child(format!("{name} · card mạng không có cảm biến nhiệt")))
-    }
-
-    // ------------------------------------------------------------ ổ khác
-
-    fn drives(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        let th = theme(cx);
-        let p = &th.css;
-        let st = &self.st;
-        let edit_btn = |serial: SharedString| -> Option<AnyElement> {
-            let f = self.on_drive_edit.clone()?;
-            Some(
-                div()
-                    .id(SharedString::from(format!("ed-{serial}")))
-                    .flex_none()
-                    .cursor_pointer()
-                    .text_size(px(9.5))
-                    .text_color(p.t2)
-                    .hover(|s| s.underline())
-                    .child("Đổi")
-                    .on_click(move |_, w, cx| f(serial.clone(), w, cx))
-                    .into_any_element(),
-            )
-        };
-        let mut list = div().id("other-list").flex_1().flex().flex_col().gap(px(8.)).mt(px(8.)).min_h_0().overflow_y_scroll();
-        if let Some(h) = &st.health {
-            let col = hexc(&h.color);
-            let mut blk = div()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .pb(px(8.))
-                .border_b_1()
-                .border_color(p.line)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .min_w_0()
-                        .child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(col))
-                        .child(clip(ui_text(11., true, 15.95, p.t1)).flex_1().child(h.name.clone()))
-                        .children(edit_btn(h.serial.clone())),
-                )
-                .child(clip(mono_text(10., false, 14.5, if h.policy_ok { p.ok } else { p.warn })).child(h.policy.clone()))
-                .child(clip(mono_text(10., false, 14.5, p.t2)).child(h.smart.clone()))
-                .child(clip(mono_text(10., false, 14.5, p.t3)).child(format!("Ghi hôm nay {} · tổng {}", human_bytes(h.today_write), human_bytes(h.total_write))));
-            if h.today_read > 0 {
-                blk = blk.child(clip(mono_text(10., false, 14.5, p.t3)).child(format!("Đọc hôm nay {} · tổng {}", human_bytes(h.today_read), human_bytes(h.total_read))));
-            }
-            list = list.child(blk);
-        } else {
-            list = list.child(ui_text(10., false, 14.5, p.t3).child("Chưa cắm ổ USB để xem sức khoẻ"));
-        }
-        if !st.others.is_empty() {
-            let mut others = div().flex().flex_col().gap(px(8.));
-            for o in &st.others {
-                let pct = if o.total > 0 { (100. * (o.total - o.free.min(o.total)) as f64 / o.total as f64).round() as i64 } else { 0 };
-                let hi = pct >= 90;
-                let fr_d = if o.free < 10 * (1u64 << 30) { 1 } else { 0 };
-                let fpick = self.on_drive_pick.clone().filter(|_| o.usb);
-                let ser = o.serial.clone();
-                let name_row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .when(!o.color.is_empty(), |d| d.child(div().size(px(7.)).flex_none().rounded(px(4.)).bg(hexc(&o.color))))
-                    .child(mono_label(window, format!("{}:", o.letter), 11., false, 15.95, p.t2).flex_none())
-                    .child(clip(ui_text(11., false, 15.95, p.t1)).flex_1().child(o.name.clone()))
-                    .children(edit_btn(o.serial.clone()))
-                    .child(mono_label(window, format!("{pct}%"), 11., false, 15.95, if hi { p.bad } else { p.t2 }).flex_none());
-                let row = div()
-                    .id(SharedString::from(format!("odrv-{}", o.letter)))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .when(o.usb && fpick.is_some(), |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
-                    .when_some(fpick, move |d, f| d.on_click(move |_, w, cx| f(ser.clone(), w, cx)))
-                    .child(name_row)
-                    .child(
-                        div()
-                            .h(px(5.))
-                            .rounded(px(9.))
-                            .bg(p.dot_off)
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(pct as f32 / 100.)).rounded(px(9.)).bg(if hi { p.bad } else { p.t2 })),
-                    )
-                    .child(mono_text(10., false, 14.5, p.t3).child(if o.usb {
-                        let mut s = format!("USB · {}", if o.write >= 0.05 { format!("ghi {:.1} MB/s", o.write) } else if o.busy.unwrap_or(0.) >= 2. { format!("bận {:.0}%", o.busy.unwrap_or(0.)) } else { "trống".into() });
-                        s.push_str(&format!(" · {} / {} GB · bấm để chọn", gb(o.free, fr_d), gb(o.total, 0)));
-                        s
-                    } else {
-                        format!("trống {} / {} GB", gb(o.free, fr_d), gb(o.total, 0))
-                    }));
-                others = others.child(row);
-            }
-            list = list.child(ui_text(9.5, false, 14., p.t3).child("Ổ KHÁC").mt(px(2.)));
-            list = list.child(others);
-        }
-        div()
-            .id("other")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .p(px(10.))
-            .rounded(px(18.))
-            .border_1()
-            .border_color(card_border(th))
-            .bg(p.s2)
-            .overflow_hidden()
-            .child(label(window, "Ổ & sức khoẻ", 13., true, 18.85, p.t2))
-            .child(list)
-    }
-}
-
-/// "2 app + 3 tiến trình nền" (bỏ phần bằng 0).
-fn held_text(apps: usize, tools: usize) -> String {
-    match (apps, tools) {
-        (a, 0) => format!("{a} app giữ ổ"),
-        (0, t) => format!("{t} tiến trình nền giữ ổ"),
-        (a, t) => format!("{a} app + {t} tiến trình nền"),
     }
 }
 

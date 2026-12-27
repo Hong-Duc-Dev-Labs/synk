@@ -20,6 +20,7 @@ pub mod capture;
 pub mod dich;
 pub mod caidat;
 pub mod cleanup;
+pub mod dungluong;
 pub mod eject;
 pub mod fontmay;
 pub mod fonts;

@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use synk_core::eject;
-use synk_ui::screens::home::{Blocker, DevAct, DriveHealth, Home, HomeState, Layout, Media, OtherDrive, Split, PRESETS};
+use synk_ui::screens::home::{Blocker, DevAct, Disk, DiskAct, DiskPart, Home, HomeState, Layout, Media, MixAct, MixRow, MixState, Split, PRESETS};
 use synk_ui::screens::tray::{Phase, View};
 use synk_ui::widgets::dialog::{self, Dialog};
 use synk_ui::widgets::menu::menu_box;
@@ -129,79 +129,151 @@ pub fn go_keys(cx: &mut App) {
 }
 
 /// Chuyển cửa sổ chính sang tab theo tên: "home" · "cap" · "clean" · "dev" · "keys" (nút trong Cài đặt).
-/// 1.0.18 — trạng thái mục Âm thanh trang chủ (micro hay loa; thông báo ngắn)
-#[derive(Default)]
-struct AuUi {
-    cap: bool,
-    msg: String,
-    until: Option<std::time::Instant>,
+/// Ổ đang xem và menu loa của Trang chủ.
+struct HomeUi {
+    disk: char,
+    mix_menu: bool,
+    /// ổ C chia theo loại (đọc từ lần tính gần nhất) và lúc đọc
+    usage: Vec<(&'static str, u64)>,
+    usage_at: Option<std::time::Instant>,
+    counting: bool,
 }
-impl Global for AuUi {}
+impl Default for HomeUi {
+    fn default() -> Self {
+        Self { disk: 'C', mix_menu: false, usage: Vec::new(), usage_at: None, counting: false }
+    }
+}
+impl Global for HomeUi {}
 
-fn au_say(cx: &mut App, m: String) {
-    let au = cx.default_global::<AuUi>();
-    au.msg = m;
-    au.until = Some(std::time::Instant::now() + std::time::Duration::from_millis(2400));
+/// Phần chia loại của ổ hệ thống. Chưa từng tính thì tính một lần ở nền (đi cả ổ, mất tới một phút).
+fn home_usage(cx: &mut App) {
+    let u = cx.default_global::<HomeUi>();
+    if u.usage_at.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        return;
+    }
+    u.usage_at = Some(std::time::Instant::now());
+    u.usage = synk_core::cleanup::usage_cached();
+    if !u.usage.is_empty() || u.counting {
+        return;
+    }
+    u.counting = true;
+    let t = cx.background_spawn(async { synk_core::cleanup::usage() });
+    cx.spawn(async move |cx| {
+        let v = t.await;
+        cx.update(|cx| {
+            // `counting` giữ nguyên: không ghi được bộ nhớ đệm thì cũng chỉ tính một lần mỗi phiên
+            cx.default_global::<HomeUi>().usage = v;
+            redraw(cx);
+        });
+    })
+    .detach();
 }
 
-fn au_act(cx: &mut App, a: synk_ui::screens::home::AuAct) {
-    use synk_core::periph::audio;
-    use synk_ui::screens::home::{au_split, AuAct};
-    match a {
-        AuAct::View(on) => cx.global_mut::<CfgG>().0.set_hview_au(on),
-        AuAct::Cap(c) => cx.default_global::<AuUi>().cap = c,
-        AuAct::Vol(id, v) => {
-            let id = id.to_string();
-            audio::monitor_patch(&id, |d| {
-                d.volume = v / 100.;
-                if v > 0. {
-                    d.muted = false;
-                }
-            });
-            cx.background_spawn(async move {
-                let _ = audio::set_volume(&id, v / 100.);
-                if v > 0. {
-                    let _ = audio::set_mute(&id, false);
-                }
-            })
-            .detach();
-        }
-        AuAct::Mute(id, on) => {
-            let id = id.to_string();
-            audio::monitor_patch(&id, |d| d.muted = on);
-            let name = audio::monitor().into_iter().find(|d| d.id == id).map(|d| au_split(&d.name, d.capture).0).unwrap_or_default();
-            au_say(cx, format!("{name}: {}", if on { "đã tắt tiếng" } else { "bật tiếng" }));
-            cx.background_spawn(async move {
-                if let Err(e) = audio::set_mute(&id, on) {
-                    log(format!("am thanh: tat tieng loi: {e}"));
-                }
-            })
-            .detach();
-        }
-        AuAct::Default(id) => {
-            let id = id.to_string();
-            let cur = audio::monitor().into_iter().find(|d| d.id == id);
-            let (name, cap) = cur.map(|d| (au_split(&d.name, d.capture).0, d.capture)).unwrap_or_default();
-            // đổi ngay trên giao diện; lỗi thì báo + luồng theo dõi đọc lại trạng thái thật
-            for d in audio::monitor().into_iter().filter(|d| d.capture == cap) {
-                let me = d.id == id;
-                audio::monitor_patch(&d.id, move |x| x.def = me);
+fn home_disks(cx: &mut App) -> Vec<Disk> {
+    home_usage(cx);
+    let u = cx.default_global::<HomeUi>().usage.clone();
+    let ssd = synk_ui::theme::theme(cx).cat.ssd;
+    let mut v: Vec<Disk> = model(cx)
+        .drives
+        .iter()
+        .filter(|d| d.total > 0)
+        .map(|d| {
+            let used = d.total.saturating_sub(d.free);
+            let key = synk_core::drive_stats::drive_key(d);
+            let own = if key.is_empty() { String::new() } else { synk_core::drive_stats::profile(&key).name };
+            let name = [own, d.label.clone()].into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| if d.system { "Hệ thống".into() } else { d.bus.clone() });
+            let parts = if d.system && !u.is_empty() { split_usage(&u, used) } else { vec![("Đã dùng", used, ssd)] };
+            Disk {
+                letter: d.letter,
+                name: name.into(),
+                system: d.system,
+                total: d.total,
+                free: d.free,
+                parts: parts.into_iter().map(|(n, bytes, color)| DiskPart { name: n.into(), bytes, color }).collect(),
             }
-            au_say(cx, format!("{} mặc định → {name}", if cap { "Mic" } else { "Âm thanh" }));
-            let t = cx.background_spawn(async move { audio::set_default(&id) });
-            cx.spawn(async move |cx| {
-                if let Err(e) = t.await {
-                    log(format!("am thanh: {e}"));
-                    cx.update(|cx| {
-                        au_say(cx, e);
-                        redraw(cx);
-                    });
+        })
+        .collect();
+    v.sort_by_key(|d| (!d.system, d.letter));
+    v
+}
+
+/// Loại nào to đứng trước, phần chưa xếp loại là "Khác". Số chia loại cũ hơn dung lượng hiện tại nên có thể vượt:
+/// khi đó thu nhỏ đều cho vừa phần đã dùng.
+fn split_usage(u: &[(&'static str, u64)], used: u64) -> Vec<(&'static str, u64, Rgba)> {
+    let sum: u64 = u.iter().map(|x| x.1).sum();
+    let k = if sum > used { used as f64 / sum.max(1) as f64 } else { 1. };
+    let mut v: Vec<_> = u.iter().map(|&(key, b)| (key, (b as f64 * k) as u64)).chain([("other", used.saturating_sub(sum))]).filter(|x| x.1 > 0).collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    v.into_iter()
+        .map(|(key, b)| {
+            let (name, color) = crate::dondep::use_meta(key);
+            (name, b, color)
+        })
+        .collect()
+}
+
+fn disk_act(cx: &mut App, a: DiskAct) {
+    match a {
+        DiskAct::Pick(l) => cx.default_global::<HomeUi>().disk = l,
+        DiskAct::Scan => go_tab(cx, "clean"),
+        DiskAct::Open(l) => {
+            let _ = std::process::Command::new("explorer.exe").arg(format!("{l}:\\")).spawn();
+        }
+    }
+    redraw(cx);
+}
+
+fn home_mix(cx: &mut App) -> MixState {
+    use synk_core::periph::{audio, mixer};
+    let m = mixer::monitor();
+    let open = cx.default_global::<HomeUi>().mix_menu;
+    MixState {
+        // danh sách loa chỉ đọc khi menu mở (luồng theo dõi tự nghỉ khi không ai hỏi)
+        outs: if open { audio::monitor().into_iter().filter(|d| !d.capture).map(|d| (d.id.into(), d.name.into())).collect() } else { Vec::new() },
+        out_id: m.out_id.into(),
+        vol: m.vol,
+        muted: m.muted,
+        levels: m.levels,
+        apps: m
+            .apps
+            .into_iter()
+            .map(|a| {
+                let sys = a.key == mixer::SYSTEM;
+                let (bg, fg) = if sys { (0x2b2b2d, 0xb5b5b0) } else { PAL[(hash(&a.key) % PAL.len() as u32) as usize] };
+                MixRow {
+                    short: if sys { "♪".into() } else { initials(&a.name).into() },
+                    key: a.key.into(),
+                    name: a.name.into(),
+                    bg: rgb(bg),
+                    fg: rgb(fg),
+                    vol: a.vol,
+                    muted: a.muted,
+                    peak: a.peak,
+                }
+            })
+            .collect(),
+        open,
+    }
+}
+
+fn mix_act(cx: &mut App, a: MixAct) {
+    use synk_core::periph::{audio, mixer};
+    match a {
+        MixAct::Vol(k, v) => mixer::send(mixer::Cmd::Vol(k.map(|k| k.to_string()), v)),
+        MixAct::Mute(k, on) => mixer::send(mixer::Cmd::Mute(k.map(|k| k.to_string()), on)),
+        MixAct::Menu(on) => cx.default_global::<HomeUi>().mix_menu = on,
+        MixAct::Out(id) => {
+            cx.default_global::<HomeUi>().mix_menu = false;
+            cx.background_spawn(async move {
+                if let Err(e) = audio::set_default(&id) {
+                    log(format!("doi loa mac dinh loi: {e}"));
                 }
             })
             .detach();
         }
-        AuAct::OpenWin => {
-            let _ = std::process::Command::new("explorer").arg("ms-settings:sound").spawn();
+        MixAct::Windows => {
+            cx.default_global::<HomeUi>().mix_menu = false;
+            let _ = std::process::Command::new("explorer.exe").arg("ms-settings:sound").spawn();
         }
     }
     redraw(cx);
@@ -218,14 +290,30 @@ fn load_pane(cx: &mut App, p: Pane) {
     }
 }
 
+/// Cài đặt là hộp nổi: mở trên tab đang xem, không đổi tab.
+pub fn show_set(cx: &mut App, on: bool) {
+    cx.defer(move |cx| {
+        let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
+        let _ = w.update(cx, |t, window, cx| {
+            t.set = on;
+            t.menu = None;
+            window.focus(&t.focus, cx); // Esc và Ctrl+Z ăn ngay
+            cx.notify();
+        });
+    });
+}
+
 pub fn go_tab(cx: &mut App, name: &str) {
+    if name == "set" {
+        return show_set(cx, true);
+    }
     let p = match name {
         "cap" => Pane::Cap,
         "clean" => Pane::Clean,
+        "disk" => Pane::Disk,
         "dev" => Pane::Dev,
         "keys" => Pane::Keys,
         "pr" => Pane::Pr,
-        "set" => Pane::Set,
         "fm" => Pane::Fm,
         "sys" => Pane::Sys,
         _ => Pane::Home,
@@ -237,6 +325,7 @@ pub fn go_tab(cx: &mut App, name: &str) {
         if let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) {
             if let Err(e) = w.update(cx, |t, _, cx| {
                 t.pane = p;
+                t.set = false;
                 t.menu = None;
                 cx.notify();
             }) {
@@ -343,6 +432,7 @@ pub fn is_open(cx: &App) -> bool {
 fn closed(cx: &mut App) {
     cx.default_global::<Chinh>().win = None;
     crate::hienphim::set_preview(cx, false);
+    crate::dungluong::closed(cx);
     log("dong cua so chinh (an xuong khay)");
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -376,11 +466,12 @@ enum Pane {
     Home,
     Cap,
     Clean,
+    /// xem ổ và thư mục nào chiếm chỗ (chỉ đọc)
+    Disk,
     Dev,
     Keys,
     /// 1.0.7: chuyển .prproj (lõi PrDown)
     Pr,
-    Set,
     /// 1.0.25: font đã cài trong Windows (mở từ ô tiện ích / Cài đặt)
     Fm,
     /// Thông số phần cứng, lịch sử tài nguyên, kết nối/cổng, tiến trình & quy tắc, khởi động & dịch vụ.
@@ -400,6 +491,8 @@ pub struct MainWin {
     /// bản cập nhật cục bộ đã bấm "Để sau" trong phiên này
     upd_skip: String,
     pane: Pane,
+    /// hộp Cài đặt đang mở trên tab hiện tại
+    set: bool,
     menu: Option<Menu>,
     /// vừa bấm Tải lại: icon quay một vòng
     reloading: bool,
@@ -413,6 +506,14 @@ pub struct MainWin {
 
 impl MainWin {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // mọi đường đóng (nút ✕, Alt+F4, thanh tác vụ) đều phải dọn; cửa sổ mới đã mở thì thôi
+        let id = window.window_handle().window_id();
+        cx.on_release(move |_, cx| {
+            if cx.try_global::<Chinh>().and_then(|g| g.win).is_some_and(|w| w.window_id() == id) {
+                closed(cx);
+            }
+        })
+        .detach();
         // Vẽ lại theo nhịp: tab động (Trang chủ / Hiện phím) 33 ms; tab tĩnh 250 ms; cửa sổ không được chọn / thu nhỏ 500 ms.
         // (Trước: luôn 33 ms → ~60% một nhân CPU khi để yên, bấm bị trễ.)
         let anim = cx.spawn_in(window, async move |this, cx| {
@@ -465,7 +566,7 @@ impl MainWin {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.global_mut::<Chinh>().root_focus = Some(focus.clone());
-        Self { drag: 0., dlg: None, upd_skip: String::new(), pane: Pane::Home, menu: None, reloading: false, split: None, drive_edit: None, focus, _tasks: vec![anim, scan] }
+        Self { drag: 0., dlg: None, upd_skip: String::new(), pane: Pane::Home, set: false, menu: None, reloading: false, split: None, drive_edit: None, focus, _tasks: vec![anim, scan] }
             .with_dev_pane()
     }
 
@@ -475,14 +576,15 @@ impl MainWin {
             self.pane = match v.as_str() {
                 "dev" => Pane::Dev,
                 "keys" => Pane::Keys,
-                "set" => Pane::Set,
                 "clean" => Pane::Clean,
+                "disk" => Pane::Disk,
                 "cap" => Pane::Cap,
                 "pr" => Pane::Pr,
                 "fm" => Pane::Fm,
                 "sys" => Pane::Sys,
                 _ => Pane::Home,
             };
+            self.set = v == "set";
         }
         self
     }
@@ -595,6 +697,7 @@ pub fn open_home(cx: &mut App) {
     if let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) {
         if h.update(cx, |t, window, cx| {
             t.pane = Pane::Home;
+            t.set = false;
             t.menu = None;
             if let Some(hw) = sys::hwnd_of(window) {
                 sys::show_front(hw);
@@ -616,6 +719,7 @@ pub fn open_home(cx: &mut App) {
                 let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return false };
                 w.update(cx, |t, _, cx| {
                     t.pane = Pane::Home;
+                    t.set = false;
                     t.menu = None;
                     cx.notify();
                 })
@@ -642,6 +746,7 @@ pub fn home_remind(cx: &mut App) {
                     let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return false };
                     w.update(cx, |t, _, cx| {
                         t.pane = Pane::Home;
+                        t.set = false;
                         t.menu = None;
                         t.dlg = Some(Dlg::HomeRemind(l));
                         cx.notify();
@@ -669,6 +774,7 @@ pub fn tray_eject(cx: &mut App) {
                     let Some(w) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return false };
                     w.update(cx, |t, _, cx| {
                         t.pane = Pane::Home;
+                        t.set = false;
                         t.dlg = Some(Dlg::QuitHost(hosts.clone(), false));
                         cx.notify();
                     })
@@ -751,8 +857,10 @@ fn hash(s: &str) -> u32 {
 fn initials(n: &str) -> String {
     let mut t = n.trim_start();
     for pre in ["Microsoft", "Adobe", "Windows", "Google"] {
-        if t.len() > pre.len() && t[..pre.len()].eq_ignore_ascii_case(pre) && t[pre.len()..].starts_with(char::is_whitespace) {
-            t = t[pre.len()..].trim_start();
+        // `get`: tên có dấu hoặc chữ Hán thì vị trí cắt có thể rơi giữa một ký tự
+        let (Some(head), Some(rest)) = (t.get(..pre.len()), t.get(pre.len()..)) else { continue };
+        if head.eq_ignore_ascii_case(pre) && rest.starts_with(char::is_whitespace) {
+            t = rest.trim_start();
             break;
         }
     }
@@ -831,87 +939,6 @@ pub fn holders(m: &Model) -> (Vec<Blocker>, Vec<SharedString>) {
 fn home_state(m: &Model, layout: Layout) -> HomeState {
     let mut t = m.st.clone();
     t.shift = (m.last_tick.elapsed().as_secs_f32() * 1000. / t.step_ms.max(1.)).clamp(0., 1.);
-    let d = m.drives.iter().find(|d| Some(d.letter) == m.target);
-    let tkey = d.map(synk_core::drive_stats::drive_key).unwrap_or_default();
-    let tprof = if tkey.is_empty() { synk_core::drive_stats::Profile::default() } else { synk_core::drive_stats::profile(&tkey) };
-    let base_name = |o: &synk_core::drives::Drive| {
-        if o.system {
-            "Hệ thống".to_string()
-        } else if !o.label.is_empty() {
-            o.label.clone()
-        } else if o.usb {
-            "USB".into()
-        } else if !o.bus.is_empty() {
-            o.bus.clone()
-        } else {
-            "Ổ".into()
-        }
-    };
-    let others = m
-        .drives
-        .iter()
-        .filter(|o| Some(o.letter) != m.target)
-        .map(|o| {
-            let key = synk_core::drive_stats::drive_key(o);
-            let p = if key.is_empty() { synk_core::drive_stats::Profile::default() } else { synk_core::drive_stats::profile(&key) };
-            let name = if p.name.is_empty() { base_name(o) } else { p.name.clone() };
-            let st = m.drive_stats.iter().find(|s| s.letter == o.letter);
-            OtherDrive {
-                letter: o.letter.to_string().into(),
-                serial: key.into(),
-                name: name.into(),
-                color: p.color.into(),
-                usb: o.usb,
-                free: o.free,
-                total: o.total,
-                write: st.map(|s| (s.write / (1024. * 1024.)) as f32).unwrap_or(0.),
-                busy: st.and_then(|s| s.busy).map(|b| b as f32),
-            }
-        })
-        .collect();
-    let (target_label, target_color) = match d {
-        Some(o) => {
-            let n = if tprof.name.is_empty() { base_name(o) } else { tprof.name.clone() };
-            (n, tprof.color.clone())
-        }
-        None => (String::new(), String::new()),
-    };
-    let health = d.map(|o| {
-        let (today, total, _days) = synk_core::drive_stats::usage(&tkey);
-        let smart = m.smart.clone().or_else(|| synk_core::drive_stats::smart(&tkey));
-        let smart_line = match &smart {
-            Some(s) => {
-                let mut parts: Vec<String> = Vec::new();
-                if let Some(t) = s.temp_c {
-                    parts.push(format!("{t}°C"));
-                }
-                if let Some(w) = s.wear_pct {
-                    parts.push(format!("hao mòn {w}%"));
-                }
-                if let Some(h) = s.power_on_hours {
-                    parts.push(format!("{h} giờ"));
-                }
-                if let Some(b) = s.written_bytes {
-                    parts.push(format!("đã ghi {}", synk_ui::screens::home::human_bytes(b)));
-                }
-                format!("SMART · {}", parts.join(" · "))
-            }
-            None => "SMART chưa đọc được (cần quyền admin / ổ qua cầu USB)".to_string(),
-        };
-        let p = o.policy;
-        DriveHealth {
-            serial: tkey.clone().into(),
-            name: target_label.clone().into(),
-            color: target_color.clone().into(),
-            policy: format!("Tháo an toàn: {}", p.map(synk_core::devices::policy_text).unwrap_or("không rõ")).into(),
-            policy_ok: p == Some(3),
-            smart: smart_line.into(),
-            today_write: today.write,
-            today_read: today.read,
-            total_write: total.write,
-            total_read: total.read,
-        }
-    });
     let (blockers, tools) = holders(m);
     let info = m.info.as_ref();
     let gpu_sub: SharedString = match (info.and_then(|i| i.gpu_name.clone()), m.vram_used) {
@@ -926,14 +953,6 @@ fn home_state(m: &Model, layout: Layout) -> HomeState {
     };
     HomeState {
         t,
-        label: target_label.into(),
-        color: target_color.into(),
-        health,
-        fs: d.map(|d| d.fs.clone()).unwrap_or_default().into(),
-        bus: d.map(|d| d.bus.clone()).unwrap_or_default().into(),
-        total: d.map(|d| d.total).unwrap_or(0),
-        free: d.map(|d| d.free).unwrap_or(0),
-        fonts: None,
         fam_may: None,
         backup: None,
         media: Media::None,
@@ -943,7 +962,9 @@ fn home_state(m: &Model, layout: Layout) -> HomeState {
         closing_all: m.ej.closing_all,
         denied: m.ej.denied,
         self_on_drive: m.ej.self_on_drive,
-        others,
+        disks: Vec::new(),
+        disk: 'C',
+        mix: MixState::default(),
         cpu_sub: match info {
             Some(i) => format!("{} · {} luồng", short_cpu(&i.cpu_name), i.threads).into(),
             None => "—".into(),
@@ -952,7 +973,6 @@ fn home_state(m: &Model, layout: Layout) -> HomeState {
         ram_sub: format!("{} / {} GB", gbf(m.ram_used as f64, 1), gbf(info.map(|i| i.ram_total).unwrap_or(0) as f64, 0)).into(),
         net_u: m.net_u,
         net_name: m.net_name.clone().into(),
-        host: info.map(|i| i.host.clone()).unwrap_or_default().into(),
         layout,
         tools,
         cleaning: m.ej.cleaning,
@@ -960,10 +980,6 @@ fn home_state(m: &Model, layout: Layout) -> HomeState {
         devices: Vec::new(),
         keys_on: false,
         tool_order: vec![],
-        hview_au: false,
-        au_cap: false,
-        au: vec![],
-        au_msg: "".into(),
     }
 }
 
@@ -988,39 +1004,23 @@ impl Render for MainWin {
         let (_, layout) = bento_now(cx);
         let mut st = home_state(model(cx), layout);
         st.devices = crate::thietbi::home_devs(cx, true);
-        // 1.0.8: chip font / sao lưu + dải media Premiere trên thẻ ổ (web Main.svelte .fchip / .bkchip / media strip)
+        // dải media Premiere, tiến độ sao lưu
         let tgt = model(cx).target;
         crate::mediachk::track(cx, tgt);
         st.media = crate::mediachk::home_media(cx);
         st.backup = crate::caidat::home_backup(cx);
+        st.disks = home_disks(cx);
+        st.disk = cx.default_global::<HomeUi>().disk;
+        if self.pane == Pane::Home {
+            st.mix = home_mix(cx);
+        }
         st.keys_on = cx.try_global::<crate::hienphim::Hp>().is_some_and(|h| h.st.cfg.enabled);
         st.tool_order = cx.global::<CfgG>().0.home_tools().into_iter().map(Into::into).collect();
-        // 1.0.18: Âm thanh — chỉ đọc (và chạy luồng theo dõi) khi đang xem mục này
-        st.hview_au = cx.global::<CfgG>().0.hview_au();
-        {
-            let au = cx.default_global::<AuUi>();
-            st.au_cap = au.cap;
-            if au.until.is_some_and(|t| t > std::time::Instant::now()) {
-                st.au_msg = au.msg.clone().into();
-            }
-        }
-        if st.hview_au {
-            st.au = synk_core::periph::audio::monitor()
-                .into_iter()
-                .map(|d| synk_ui::screens::home::AuRow { id: d.id.into(), name: d.name.into(), capture: d.capture, vol: d.volume * 100., muted: d.muted, def: d.def, peak: d.peak })
-                .collect();
-        }
-        st.fonts = match synk_core::fonts::brief() {
-            ("loading", _) => Some(None),
-            (_, n) if n > 0 => Some(Some(n)),
-            _ => None,
-        };
         // 1.0.25: dòng phụ ô tiện ích "Quản lý font" = số họ font đã cài trong máy (None = chưa quét)
         st.fam_may = Some(synk_core::fontmay::brief()).filter(|(_, n)| *n > 0).map(|(_, n)| n);
         let maxed = window.is_maximized();
         let me = cx.entity();
         let me2 = me.clone();
-        let host = st.host.clone();
         let pane = self.pane;
         if crate::hienphim::PREVIEW.load(std::sync::atomic::Ordering::Relaxed) != (pane == Pane::Keys) {
             crate::hienphim::set_preview(cx, pane == Pane::Keys); // khung xem trước bắt phím khi đang mở tab
@@ -1029,26 +1029,26 @@ impl Render for MainWin {
             Pane::Home => 0,
             Pane::Cap => 1,
             Pane::Clean => 2,
-            Pane::Dev => 3,
-            Pane::Keys => 4,
-            Pane::Pr => 5,
-            Pane::Sys => 6,
-            Pane::Set | Pane::Fm => usize::MAX,
+            Pane::Disk => 3,
+            Pane::Dev => 4,
+            Pane::Keys => 5,
+            Pane::Pr => 6,
+            Pane::Sys => 7,
+            Pane::Fm => usize::MAX,
         };
         let btn_on = match self.menu {
             Some(Menu::Eco) => Some("eco"),
             Some(Menu::Layout) => Some("layout"),
-            None if pane == Pane::Set => Some("gear"),
+            None if self.set => Some("gear"),
             None => None,
         };
         let me_tab = cx.entity();
         let me_btn = cx.entity();
         let tb = TitleBar::new(active)
-            .sub(host)
             .btn_on(btn_on)
             .turning(self.reloading)
             .on_tab(move |i, _, cx| {
-                let p = [Pane::Home, Pane::Cap, Pane::Clean, Pane::Dev, Pane::Keys, Pane::Pr, Pane::Sys][i.min(6)];
+                let p = [Pane::Home, Pane::Cap, Pane::Clean, Pane::Disk, Pane::Dev, Pane::Keys, Pane::Pr, Pane::Sys][i.min(7)];
                 load_pane(cx, p);
                 me_tab.update(cx, |t, cx| {
                     t.pane = p;
@@ -1070,13 +1070,7 @@ impl Render for MainWin {
                     window.remove_window();
                     closed(cx);
                 }
-                "gear" => {
-                    if me_btn.read(cx).pane == Pane::Set {
-                        go_tab(cx, "home");
-                    } else {
-                        crate::caidat::open(cx, crate::caidat::Tab::Ui);
-                    }
-                }
+                "gear" => crate::caidat::open(cx, crate::caidat::Tab::Ui),
                 "give" => crate::caidat::open(cx, crate::caidat::Tab::Give),
                 "update" => crate::caidat::open(cx, crate::caidat::Tab::About),
                 "reload" => {
@@ -1170,23 +1164,8 @@ impl Render for MainWin {
                     go_tab(cx, "dev");
                 }
             })
-            .on_au(|a, _, cx| au_act(cx, a))
-            .on_drive_pick(|serial, _, cx| {
-                synk_core::drive_stats::select(&serial);
-                cx.refresh_windows();
-            })
-            .on_drive_edit({
-                let me = cx.entity();
-                move |serial, window, cx| {
-                    let p = synk_core::drive_stats::profile(&serial);
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    me.update(cx, |t, cx| {
-                        t.drive_edit = Some(DriveEdit { serial: serial.to_string(), name: p.name, color: p.color, focus });
-                        cx.notify();
-                    });
-                }
-            })
+            .on_disk(|a, _, cx| disk_act(cx, a))
+            .on_mix(|a, _, cx| mix_act(cx, a))
             .on_tool_move(|from, to, _, cx| {
                 // 1.0.15: kéo ô tiện ích thả lên ô khác → chèn vào chỗ ô đó, lưu ui.json
                 let c = &mut cx.global_mut::<CfgG>().0;
@@ -1199,15 +1178,10 @@ impl Render for MainWin {
                 cx.refresh_windows();
             })
             .on_quick(|k, _, cx| match k {
-                // Main.svelte .qa: chụp vùng · chụp toàn màn · quay màn hình
-                "vung" => crate::chupvung::start(cx, 0, 0),
-                "full" => crate::chup::shoot_full(cx, 0),
-                "vid" => crate::quay::toggle(cx),
-                // 1.0.8: chip trên thẻ ổ
-                "backup" => crate::caidat::backup_now(cx),
                 "fonts" => go_tab(cx, "fm"),
                 "backup-set" => crate::caidat::open(cx, crate::caidat::Tab::Backup),
                 // 1.0.9: hàng tiện ích dưới thẻ Thiết bị
+                "go-sys" => go_tab(cx, "sys"),
                 "go-clean" => go_tab(cx, "clean"),
                 "go-keys" => go_tab(cx, "keys"),
                 "go-cap" => go_tab(cx, "cap"),
@@ -1633,6 +1607,7 @@ impl Render for MainWin {
         // câu báo của tab Hệ thống / Quản lý font: nổi ở đáy cửa sổ, cuộn tới đâu cũng thấy
         let toast = match pane {
             Pane::Fm => crate::fontmay::toast(cx),
+            Pane::Disk => crate::dungluong::toast(cx),
             Pane::Sys => crate::hethong::toast(cx).map(|m| (m, false)),
             _ => None,
         }
@@ -1656,11 +1631,20 @@ impl Render for MainWin {
 
         let body: AnyElement = match pane {
             Pane::Home => home.into_any_element(),
+            // tab Dung lượng tự cuộn từng danh sách: thân cao cố định, không bọc vùng cuộn
+            Pane::Disk => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .font_family(synk_ui::theme::FONT_UI)
+                .text_color(p.t1)
+                .child(tb)
+                .child(div().flex_1().min_h_0().px(px(10.)).pb(px(10.)).child(crate::dungluong::pane(window, cx)))
+                .into_any_element(),
             other => {
                 let inner: AnyElement = match other {
                     Pane::Dev => crate::thietbi::pane(cx, window).into_any_element(),
                     Pane::Keys => crate::tabphim::pane(window, cx).into_any_element(),
-                    Pane::Set => crate::caidat::pane(cx, window).into_any_element(),
                     Pane::Clean => crate::dondep::pane(window, cx).into_any_element(),
                     Pane::Cap => crate::chup::pane(window, cx).into_any_element(),
                     Pane::Pr => crate::chuyenpr::pane(window, cx).into_any_element(),
@@ -1681,6 +1665,7 @@ impl Render for MainWin {
                     .into_any_element()
             }
         };
+        let on_disk = pane == Pane::Disk && !self.set && self.menu.is_none();
         let menu = self.menu.map(|m| {
             let me = cx.entity();
             let me2 = cx.entity();
@@ -1754,11 +1739,14 @@ impl Render for MainWin {
             })
             .on_key_down(move |e, window, cx| {
                 let k = &e.keystroke;
+                if on_disk && crate::dungluong::key(k, window, cx) {
+                    return;
+                }
                 if k.key == "escape" {
                     me_key.update(cx, |t, cx| {
                         // Esc đóng Cài đặt, trừ khi đang gõ trong một ô
-                        if t.menu.is_none() && t.pane == Pane::Set && t.focus.is_focused(window) {
-                            t.pane = Pane::Home;
+                        if t.menu.is_none() && t.focus.is_focused(window) {
+                            t.set = false;
                         }
                         t.menu = None;
                         cx.notify();
@@ -1776,6 +1764,7 @@ impl Render for MainWin {
                 .overflow_hidden()
                 .child(body)
                 .children(menu)
+                .children(self.set.then(|| crate::caidat::popup(cx, window)))
                 .children(toast)
                 .children(drive_dlg)
                 .children(dlg),
@@ -1895,11 +1884,13 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
     open(cx);
     cx.spawn(async move |cx| {
         let wait = |ms: u64| cx.background_executor().timer(Duration::from_millis(ms));
-        wait(4000).await;
-        let steps: [(&str, u64); 17] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-he-sinh-thai", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700), ("13-he-thong-phan-cung", 2500), ("14-he-thong-lich-su", 1500), ("15-he-thong-ket-noi", 1500), ("16-he-thong-tien-trinh", 1500), ("17-he-thong-khoi-dong", 3500)];
+        wait(9000).await; // đủ lâu để quét xong app giữ ổ
+        let steps: [(&str, u64); 23] = [("1-trang-chu", 0), ("2-menu-bo-cuc", 600), ("3-mau-theo-doi", 600), ("4-he-sinh-thai", 600), ("5-thiet-bi", 5000), ("6-cai-dat", 800), ("7-don-dep", 4000), ("7b-dung-luong", 1200), ("7c-dung-luong-ban-do", 4000), ("7d-dung-luong-danh-sach", 700), ("7e-dung-luong-file-lon", 900), ("7f-dung-luong-bao-cao", 900), ("7g-dung-luong-tim", 1200), ("8-chup", 1500), ("9-hien-phim", 1500), ("10-chuyen-pr", 1000), ("11-quan-ly-font", 2000), ("12-font-tim", 700), ("13-he-thong-phan-cung", 2500), ("14-he-thong-lich-su", 1500), ("15-he-thong-ket-noi", 1500), ("16-he-thong-tien-trinh", 1500), ("17-he-thong-khoi-dong", 3500)];
         let saved = cx.update(|cx| bento_now(cx));
-        let only_set = std::env::var("SYNK_CHUP").is_ok_and(|v| v == "caidat"); // chỉ chụp phần Cài đặt
-        for (name, ms) in steps.into_iter().filter(|_| !only_set) {
+        // SYNK_CHUP=caidat: chỉ phần Cài đặt; SYNK_CHUP=nha: chỉ Trang chủ (thử cỡ cửa sổ)
+        let only = std::env::var("SYNK_CHUP").unwrap_or_default();
+        let (only_set, only_home) = (only == "caidat", only == "nha");
+        for (name, ms) in steps.into_iter().filter(|_| !only_set).take(if only_home { 3 } else { usize::MAX }) {
             cx.update(|cx| {
                 let Some(h) = cx.try_global::<Chinh>().and_then(|g| g.win) else { return };
                 let _ = h.update(cx, |t, _, cx| {
@@ -1916,8 +1907,12 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
                             t.menu = None;
                             t.pane = Pane::Dev;
                         }
-                        "6-cai-dat" => t.pane = Pane::Set,
-                        "7-don-dep" => t.pane = Pane::Clean,
+                        "6-cai-dat" => t.set = true,
+                        "7-don-dep" => {
+                            t.set = false;
+                            t.pane = Pane::Clean;
+                        }
+                        n if n.contains("dung-luong") => t.pane = Pane::Disk,
                         "8-chup" => t.pane = Pane::Cap,
                         "9-hien-phim" => t.pane = Pane::Keys,
                         "10-chuyen-pr" => t.pane = Pane::Pr,
@@ -1948,6 +1943,9 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
                 if name == "7-don-dep" {
                     crate::dondep::ensure(cx);
                 }
+                if name.contains("dung-luong") {
+                    crate::dungluong::dev(cx, name);
+                }
                 if name == "8-chup" {
                     crate::chup::ensure(cx); // không chụp thật (khỏi thêm ảnh vào thư viện của người dùng)
                 }
@@ -1962,9 +1960,10 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
                 });
             });
         }
+        cx.update(crate::dungluong::closed);
         // từng mục Cài đặt, rồi hai màu Studio (không ghi vào cài đặt)
         let old = cx.update(|cx| synk_ui::theme::theme(cx).id);
-        for (i, (name, tab, th)) in crate::caidat::shots().into_iter().enumerate() {
+        for (i, (name, tab, th)) in crate::caidat::shots().into_iter().filter(|_| !only_home).enumerate() {
             cx.update(|cx| {
                 synk_ui::theme::set_theme(th.unwrap_or(old), cx);
                 match tab {
@@ -1991,4 +1990,20 @@ pub fn shot_test(cx: &mut App, dir: std::path::PathBuf) {
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod test_initials {
+    use super::initials;
+
+    #[::core::prelude::v1::test]
+    fn ten_co_dau_va_chu_han_khong_lam_sap() {
+        assert_eq!(initials("Cốc Cốc"), "Cc");
+        assert_eq!(initials("网易云音乐"), "网易");
+        assert_eq!(initials("QQ音乐"), "Qq");
+        assert_eq!(initials("Đĩa Nhạc"), "Đn");
+        assert_eq!(initials("Adobe Photoshop"), "Ph");
+        assert_eq!(initials("Adobe"), "Ad");
+        assert_eq!(initials(""), "?");
+    }
 }

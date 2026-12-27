@@ -3,7 +3,7 @@
 
 use super::{label, mono_label, tip as tip_of};
 use crate::icons::{icon, layered};
-use crate::theme::{skin, theme};
+use crate::theme::theme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -11,14 +11,17 @@ use std::rc::Rc;
 /// 09/12: thêm tab Thiết bị (chuột, DAC, âm lượng) — chỉ có ở bản Rust
 /// 1.0.7: thêm tab Premiere (chuyển .prproj giữa Pr 2022 và Pr 2026 — lõi PrDown)
 /// Hệ thống: thông số phần cứng, lịch sử tài nguyên, kết nối/cổng, tiến trình & quy tắc, khởi động & dịch vụ.
-pub const TABS: [(&str, &str); 7] =
-    [("tab-home", "Trang chủ"), ("tab-cap", "Chụp"), ("tab-clean", "Dọn dẹp"), ("tab-dev", "Thiết bị"), ("tab-keys", "Hiện phím"), ("tab-pr", "Premiere"), ("tab-sys", "Hệ thống")];
+pub const TABS: [(&str, &str); 8] =
+    [("tab-home", "Trang chủ"), ("tab-cap", "Chụp"), ("tab-clean", "Dọn dẹp"), ("tab-disk", "Dung lượng"), ("tab-dev", "Thiết bị"), ("tab-keys", "Hiện phím"), ("tab-pr", "Premiere"), ("tab-sys", "Hệ thống")];
+
+/// Màu riêng từng tab (nền tối, nền sáng).
+const TAB_C: [(u32, u32); 8] =
+    [(0xb8ee8a, 0x3f8f22), (0x64d5f0, 0x0b7f9e), (0xffc861, 0xa86a00), (0xeb947f, 0xc2503a), (0xd984f7, 0x9a35bd), (0x7fe0b4, 0x14855a), (0xa99bff, 0x5b49d6), (0xff8fb8, 0xb83268)];
 
 #[derive(IntoElement, Clone)]
 pub struct TitleBar {
     active: usize,
     ver: SharedString,
-    sub: SharedString,
     on_tab: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
     on_btn: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
     btn_on: Option<&'static str>,
@@ -27,7 +30,7 @@ pub struct TitleBar {
 
 impl TitleBar {
     pub fn new(active: usize) -> Self {
-        Self { active, ver: concat!("v", env!("CARGO_PKG_VERSION")).into(), sub: SharedString::default(), on_tab: None, on_btn: None, btn_on: None, turning: false }
+        Self { active, ver: concat!("v", env!("CARGO_PKG_VERSION")).into(), on_tab: None, on_btn: None, btn_on: None, turning: false }
     }
     /// bấm tab (0 Trang chủ · 1 Chụp · 2 Dọn dẹp · 3 Thiết bị); `active` ngoài 0..4 = không tab nào sáng (đang ở Cài đặt)
     pub fn on_tab(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -53,11 +56,6 @@ impl TitleBar {
         self.ver = v.into();
         self
     }
-    /// Chữ phụ trước nút cài đặt (tên tiến trình đang giữ ổ…).
-    pub fn sub(mut self, s: impl Into<SharedString>) -> Self {
-        self.sub = s.into();
-        self
-    }
 }
 
 fn wbtn(id: &'static str, ico: &'static str, ico_size: f32, color: Rgba) -> Stateful<Div> {
@@ -77,14 +75,13 @@ impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let th = theme(cx);
         let p = &th.css;
-        let brand = rgb(0x5cfb78);
-        let (on_bg, on_fg, on_ico) = skin::tab_on(th);
-        // @container win = nội dung .win (cửa sổ − viền 2): ≤ 820 ẩn chữ phụ · ≤ 680 tab chỉ icon · ≤ 600 ẩn phiên bản
-        // (ui-standard.css 174, 225-226)
+        let brand = p.ok;
+        // tab đang mở = icon + chữ, tab khác chỉ còn icon. Cửa sổ hẹp bỏ dần: số bản, chữ của tab, chữ S.ynk
+        // → nút thu nhỏ / đóng luôn nằm trong cửa sổ (hẹp nhất 600)
         let ww = f32::from(window.viewport_size().width) - 2.;
-        // 09/12: 5 tab (thêm Thiết bị, Hiện phím) rộng hơn bản 3 tab → ngưỡng nâng: chữ tab ≥ 900 · chip phiên bản ≥ 960 · tên máy ≥ 1080
-        // 1.0.7: 6 tab (thêm Premiere, ~105 px) → chữ tab ≥ 1000 · chip phiên bản ≥ 1060 · tên máy ≥ 1200
-        let (show_sub, show_lbl, show_ver) = (ww > 1260., ww > 1040., ww > 1140.);
+        let (show_ver, show_lbl, show_word) = (ww > 860., ww > 790., ww > 700.);
+        let pad = if ww > 950. { 15. } else if show_word { 9. } else { 7. };
+        let light = th.id == 'h';
         let on_tab = self.on_tab.clone();
         let on_btn = self.on_btn.clone();
         let btn_on = self.btn_on;
@@ -109,20 +106,21 @@ impl RenderOnce for TitleBar {
         };
         let tabs = TABS.iter().enumerate().map(|(i, (ico, text))| {
             let on = i == self.active;
-            let (fg, ico_c) = if on { (on_fg, on_ico) } else { (p.t2, p.t2) };
+            let c = rgb(if light { TAB_C[i].1 } else { TAB_C[i].0 });
+            let fg = if light { rgb(0xffffff) } else { rgb(0x111111) };
             div()
                 .id(("tab", i))
                 .flex()
                 .items_center()
                 .gap(px(7.))
                 .h(px(28.))
-                .map(|d| if show_lbl { d.pl(px(10.)).pr(px(13.)) } else { d.px(px(9.)) })
+                .map(|d| if on && show_lbl { d.pl(px(11.)).pr(px(14.)) } else { d.px(px(pad)) })
                 .rounded(px(999.))
-                .when(on, |d| d.bg(on_bg))
+                .when(on, |d| d.bg(c))
                 .when(!on, |d| d.hover(|s| s.bg(p.s3)))
-                .when(!show_lbl, |d| d.tooltip(tip_of(*text)))
-                .child(icon(ico, 16., ico_c))
-                .when(show_lbl, |d| d.child(label(window, *text, 13., true, 13., fg).pt(px(1.))))
+                .when(!on || !show_lbl, |d| d.tooltip(tip_of(*text)))
+                .child(icon(ico, 16., if on { fg } else { c }))
+                .when(on && show_lbl, |d| d.child(label(window, *text, 13., true, 13., fg).pt(px(1.))))
                 .when_some(on_tab.clone(), |d, f| d.cursor_pointer().on_click(move |_, w, cx| f(i, w, cx)))
         });
         div()
@@ -132,8 +130,16 @@ impl RenderOnce for TitleBar {
             .h(px(54.))
             .pl(px(16.))
             .pr(px(10.))
-            .child(layered("logo", 30., 30., &[("c0", crate::theme::logo_bg()), ("c1", crate::theme::logo_off()), ("c2", brand)]))
-            .child(div().ml(px(-2.)).child(layered("wordmark", 51.8, 20., &[("cur", p.t1), ("c1", brand)])))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(30.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(if light { gpui_kit::rgba(0x00000000) } else { p.line2 })
+                    .child(div().mt(px(-1.)).ml(px(-1.)).child(layered("logo", 30., 30., &[("c0", crate::theme::logo_bg()), ("c1", crate::theme::logo_off()), ("c2", if light { rgb(0xd4f76a) } else { brand })]))),
+            )
+            .when(show_word, |d| d.child(div().ml(px(-2.)).child(layered("wordmark", 51.8, 20., &[("cur", p.t1), ("c1", brand)]))))
             .when(show_ver, |d| d.child(
                 div()
                     .flex_none()
@@ -160,7 +166,6 @@ impl RenderOnce for TitleBar {
             )
             // khoảng trống giữa tab và nút = vùng kéo cửa sổ (Windows: HTCAPTION → kéo + nhấp đúp phóng to)
             .child(div().id("tb-drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
-            .when(show_sub && !self.sub.is_empty(), |d| d.child(label(window, self.sub, 11., false, 15.95, p.t3)))
             .child(
                 div()
                     .flex()

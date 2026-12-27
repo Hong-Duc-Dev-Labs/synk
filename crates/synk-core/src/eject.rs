@@ -642,6 +642,8 @@ fn run_eject(l: char, skip_backup: bool) {
         s.steps = steps(&list);
         s.steps_show = true;
     });
+    // tab Dung lượng đang quét ổ này thì dừng, buông mọi thư mục; tháo xong hoặc hỏng mới cho quét lại
+    let _hold = crate::dungluong::hold_drive(l);
     PAUSE.store(true, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(600)); // chờ luồng số liệu buông handle (nhịp 0,5 s)
     if off == 1 {

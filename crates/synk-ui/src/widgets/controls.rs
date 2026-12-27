@@ -565,6 +565,7 @@ pub struct Range {
     w: f32,
     text: SharedString,
     bare: bool,
+    plain: bool,
     on_change: Option<std::rc::Rc<dyn Fn(f32, &mut Window, &mut App) + 'static>>,
 }
 
@@ -574,8 +575,13 @@ impl Range {
         self.bare = true;
         self
     }
+    /// Thanh trắng mảnh, núm 12 không viền, không ô chữ (Mixer).
+    pub fn plain(mut self) -> Self {
+        (self.bare, self.plain) = (true, true);
+        self
+    }
     pub fn new(id: impl Into<SharedString>, min: f32, max: f32, step: f32, val: f32) -> Self {
-        Self { id: id.into(), min, max, step, val, w: 130., text: format!("{val}").into(), bare: false, on_change: None }
+        Self { id: id.into(), min, max, step, val, w: 130., text: format!("{val}").into(), bare: false, plain: false, on_change: None }
     }
     pub fn w(mut self, w: f32) -> Self {
         self.w = w;
@@ -597,7 +603,8 @@ impl RenderOnce for Range {
         let p = &theme(cx).css;
         let (min, max, step, w) = (self.min, self.max, self.step.max(f32::EPSILON), self.w);
         let frac = ((self.val - min) / (max - min).max(f32::EPSILON)).clamp(0., 1.);
-        let knob = 14.;
+        let knob = if self.plain { 12. } else { 14. };
+        let (track, fill) = if self.plain { (p.s3, p.t1) } else { (p.line2, p.ok) };
         let x = (w - knob) * frac;
         let id = self.id.clone();
         let cb = self.on_change.clone();
@@ -661,9 +668,9 @@ impl RenderOnce for Range {
                     .w(px(w))
                     .h(px(18.))
                     .cursor_pointer()
-                    .child(div().absolute().top(px(7.)).left_0().w_full().h(px(4.)).rounded(px(2.)).bg(p.line2))
-                    .child(div().absolute().top(px(7.)).left_0().w(px(x + knob / 2.)).h(px(4.)).rounded(px(2.)).bg(p.ok))
-                    .child(div().absolute().top(px(2.)).left(px(x)).size(px(knob)).rounded(px(7.)).bg(p.t1).border_2().border_color(p.ok))
+                    .child(div().absolute().top(px(7.)).left_0().w_full().h(px(4.)).rounded(px(2.)).bg(track))
+                    .child(div().absolute().top(px(7.)).left_0().w(px(x + knob / 2.)).h(px(4.)).rounded(px(2.)).bg(fill))
+                    .child(div().absolute().top(px(9. - knob / 2.)).left(px(x)).size(px(knob)).rounded(px(knob / 2.)).bg(p.t1).when(!self.plain, |d| d.border_2().border_color(p.ok)))
                     .child(hook),
             )
             .when(!self.bare, |d| d.child(div().min_w(px(46.)).flex().justify_end().child(mono_label(window, self.text, 11., true, 14.52, p.t2))))
