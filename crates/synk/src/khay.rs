@@ -558,7 +558,8 @@ impl Render for TrayWin {
         let me3 = me.clone();
         let me4 = me.clone();
         let devs = crate::thietbi::home_devs(cx, false);
-        let mut recents = crate::ganday::recents(cx);
+        // SYNK_ANHMAU: chụp ảnh giới thiệu mà không lộ ảnh riêng của người dùng
+        let mut recents = if std::env::var_os("SYNK_ANHMAU").is_some() { Default::default() } else { crate::ganday::recents(cx) };
         recents.menu = self.menu.clone();
         recents.view = self.view.clone();
         recents.armed = self.delete_armed();
@@ -567,6 +568,11 @@ impl Render for TrayWin {
             .recents(recents, move |a, _, cx| me5.update(cx, |t, cx| t.on_shot(a, cx)))
             .hold(self.hold(cx), move |a, _, cx| me4.update(cx, |t, cx| t.on_hold(a, cx)))
             .devices(devs)
+            .on_dev_open(|id, _, cx| {
+                crate::chinh::open(cx);
+                crate::chinh::go_tab(cx, "dev");
+                crate::thietbi::pick_dev(cx, &id);
+            })
             .on_dev_act(|a, _, cx| {
                 if crate::thietbi::dev_act(cx, a) {
                     crate::chinh::open(cx);

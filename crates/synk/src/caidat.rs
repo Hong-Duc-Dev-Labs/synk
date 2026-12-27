@@ -170,21 +170,20 @@ pub fn backup_now(cx: &mut App) {
     run_backup(cx, d.1.to_string(), d.0.to_string());
 }
 
-/// (lúc đọc, số thư mục nguồn, lần sao lưu cuối ms) — cài đặt đọc từ file, không đọc mỗi khung hình
-static BK_CACHE: std::sync::Mutex<(Option<std::time::Instant>, usize, Option<u64>, bool)> = std::sync::Mutex::new((None, 0, None, false));
+/// (lúc đọc, số thư mục nguồn, lần cuối bị thiếu) — cài đặt đọc từ file, không đọc mỗi khung hình
+static BK_CACHE: std::sync::Mutex<(Option<std::time::Instant>, usize, bool)> = std::sync::Mutex::new((None, 0, false));
 
-/// 1.0.8 — chữ chip sao lưu trên thẻ ổ (web Main.svelte .bkchip): None = chưa chọn thư mục nguồn (không hiện)
+/// Chữ về sao lưu ở ô tháo ổ: phần trăm khi đang chạy, hoặc lần cuối bị lỗi / thiếu. None = không có gì để báo.
 pub fn home_backup(cx: &App) -> Option<SharedString> {
-    let (n, last, lack) = {
+    let (n, lack) = {
         let mut g = BK_CACHE.lock().unwrap();
         if g.0.is_none_or(|t| t.elapsed().as_secs() >= 3) {
             let bs = serde_json::to_value(backup::bk_state()).unwrap_or_default();
             g.1 = bs["sources"].as_array().map(|a| a.len()).unwrap_or(0);
-            g.2 = bs["last"]["at"].as_u64();
-            g.3 = serde_json::from_value::<backup::Last>(bs["last"].clone()).is_ok_and(|l| l.problem().is_some());
+            g.2 = serde_json::from_value::<backup::Last>(bs["last"].clone()).is_ok_and(|l| l.problem().is_some());
             g.0 = Some(std::time::Instant::now());
         }
-        (g.1, g.2, g.3)
+        (g.1, g.2)
     };
     if n == 0 {
         return None;
@@ -203,22 +202,7 @@ pub fn home_backup(cx: &App) -> Option<SharedString> {
     if lack {
         return Some("Sao lưu thiếu".into());
     }
-    Some(match last {
-        Some(at) => {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(at);
-            let m = now.saturating_sub(at) as f64 / 60e3;
-            if m < 1. {
-                "vừa xong".into()
-            } else if m < 60. {
-                format!("{} phút trước", m.round())
-            } else if m < 1440. {
-                format!("{} giờ trước", (m / 60.).round())
-            } else {
-                format!("{} ngày trước", (m / 1440.).round())
-            }
-        }
-        None => "Chưa sao lưu".into(),
-    }.into())
+    None
 }
 
 /// Tiến độ sao lưu cho hộp "Đang sao lưu trước khi tháo".
@@ -285,28 +269,20 @@ fn tag(cx: &App, text: &str, warn: bool) -> Div {
         .child(text.to_string())
 }
 
-/// Thẻ `.card.cp-set`: tiêu đề + các hàng (viền trên giữa các hàng).
-pub(crate) fn card(cx: &App, title: &str, rows: Vec<AnyElement>) -> Div {
+/// Một nhóm trong hộp Cài đặt: tiêu đề + các hàng (vạch ngăn giữa các hàng). Hộp đã có nền nên nhóm không có khung riêng.
+fn card(cx: &App, title: &str, rows: Vec<AnyElement>) -> Div {
     card_t(cx, title, None, rows)
 }
 
 fn card_t(cx: &App, title: &str, tg: Option<(&str, bool)>, rows: Vec<AnyElement>) -> Div {
     let p = &theme(cx).css;
-    let mut list = div().flex().flex_col().mt(px(6.));
+    let mut list = div().flex().flex_col().mt(px(4.));
     for (i, r) in rows.into_iter().enumerate() {
         list = list.child(div().when(i > 0, |d| d.border_t_1().border_color(p.line)).child(r));
     }
-    div()
-        .flex()
-        .flex_col()
-        .px(px(16.))
-        .py(px(14.))
-        .rounded(px(18.))
-        .bg(p.s2)
-        .border_1()
-        .border_color(p.line)
-        .child(title_bar(cx, title, tg))
-        .child(list)
+    // nhóm trùng tên trang thì khỏi lặp lại tiêu đề
+    let same = tg.is_none() && NAV[cd(cx).tab as usize].2 == title;
+    div().flex().flex_col().when(!same, |d| d.child(title_bar(cx, title, tg))).child(list)
 }
 
 fn title_bar(cx: &App, title: &str, tg: Option<(&str, bool)>) -> Div {
@@ -316,7 +292,7 @@ fn title_bar(cx: &App, title: &str, tg: Option<(&str, bool)>) -> Div {
         .items_center()
         .gap(px(8.))
         .when_some(ico_for(title), |d, i| d.child(lin(i, 15., p.t2)))
-        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t2).child(title.to_string()))
+        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(title.to_string()))
         .when_some(tg, |d, (t, w)| d.child(tag(cx, t, w)))
 }
 
@@ -368,7 +344,7 @@ fn rowx(cx: &App, k: &str, tg: Option<&str>, lines: &[Line], ctl: impl IntoEleme
 }
 
 /// Hàng `.r`: chữ đậm + mô tả xám bên trái, điều khiển bên phải.
-pub(crate) fn row(cx: &App, k: &str, desc: impl Into<SharedString>, ctl: impl IntoElement) -> AnyElement {
+fn row(cx: &App, k: &str, desc: impl Into<SharedString>, ctl: impl IntoElement) -> AnyElement {
     let d: SharedString = desc.into();
     rowx(cx, k, None, &[(d.to_string(), false)], ctl, false)
 }
@@ -531,7 +507,7 @@ const NAV: [(Tab, &str, &str); 9] = [
 /// Các màn cho `--chup-chinh`: tên ảnh, mục Cài đặt (None = Trang chủ), chủ đề thử.
 pub fn shots() -> Vec<(String, Option<Tab>, Option<char>)> {
     let mut v: Vec<_> = NAV.iter().map(|n| (format!("cai-dat-{}", n.1), Some(n.0), None)).collect();
-    for t in ['e', 'f'] {
+    for t in ['e', 'f', 'h'] {
         v.push((format!("mau-{t}-cai-dat"), Some(Tab::Ui), Some(t)));
         v.push((format!("mau-{t}-trang-chu"), None, Some(t)));
     }
@@ -545,15 +521,18 @@ pub fn open(cx: &mut App, tab: Tab) {
     crate::chinh::redraw(cx);
 }
 
-/// Cột mục bên trái + nội dung cuộn bên phải.
-pub fn pane(cx: &mut App, window: &mut Window) -> Div {
+/// Hộp Cài đặt nổi giữa cửa sổ: cột mục bên trái, nội dung cuộn bên phải. Bấm ra ngoài, ✕ hoặc Esc để đóng.
+pub fn popup(cx: &mut App, window: &mut Window) -> impl IntoElement {
     let p = &theme(cx).css;
     let tab = cd(cx).tab;
     let (_, key, title) = NAV[tab as usize];
-    // cửa sổ trừ viền 2 và lề 28; cột mục 178, cách 10
-    let w = (f32::from(window.viewport_size().width) - 30.).min(940.) - 188.;
+    let vp = window.viewport_size();
+    let (w, h) = ((f32::from(vp.width) - 58.).min(930.), (f32::from(vp.height) - 58.).min(660.));
+    let nav_w = if w < 700. { 48. } else { 178. };
+    // hộp: viền 2, đệm 20, cột mục, khe 10; thân: lề trái 22, lề phải 32 (có chỗ cho thanh cuộn)
+    let inner = w - 22. - nav_w - 10. - 54.;
     let rows: Vec<AnyElement> = match tab {
-        Tab::Ui => giaodien::page(cx, w),
+        Tab::Ui => giaodien::page(cx, inner),
         Tab::Gen => page_gen(cx, window),
         Tab::Font => page_font(cx),
         Tab::Backup => page_backup(cx),
@@ -563,14 +542,15 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
         Tab::About => page_about(cx),
         Tab::Give => gioithieu::give(cx),
     };
+    let full = nav_w > 100.;
     let nav = div()
-        .w(px(178.))
+        .w(px(nav_w))
         .flex_none()
         .flex()
         .flex_col()
         .gap(px(2.))
         .p(px(4.))
-        .child(div().mt(px(8.)).mx(px(12.)).mb(px(10.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Cài đặt"))
+        .when(full, |d| d.child(div().mt(px(8.)).mx(px(12.)).mb(px(10.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child("Cài đặt")))
         .children(NAV.iter().map(|&(t, k, n)| {
             let on = t == tab;
             let c = if on { p.t1 } else { p.t2 };
@@ -584,9 +564,9 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
                 .rounded(px(12.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(p.s2).font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |d| d.hover(|s| s.bg(p.s1)))
+                .when(!on, |d| d.hover(|s| s.bg(p.s2)))
                 .child(icon(&format!("nav-{k}"), 17., c))
-                .child(div().text_size(px(13.)).text_color(c).child(n))
+                .map(|d| if full { d.child(div().text_size(px(13.)).text_color(c).child(n)) } else { d.tooltip(synk_ui::widgets::tip(n)) })
                 .on_click(move |_, _, cx| {
                     cd_mut(cx).tab = t;
                     crate::chinh::redraw(cx);
@@ -597,11 +577,9 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
         .flex()
         .items_center()
         .justify_between()
+        .h(px(40.))
         .pl(px(14.))
-        .pr(px(6.))
-        .py(px(6.))
-        .rounded(px(999.))
-        .bg(p.s2)
+        .pr(px(14.))
         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.t1).child(title))
         .child(
             div()
@@ -615,18 +593,42 @@ pub fn pane(cx: &mut App, window: &mut Window) -> Div {
                 .justify_center()
                 .hover(|d| d.bg(rgb(0xe5484d)))
                 .child(icon("close-sm", 13., p.t2))
-                .on_click(|_, _, cx| crate::chinh::go_tab(cx, "home")),
+                .on_click(|_, _, cx| crate::chinh::show_set(cx, false)),
         );
+    let n = rows.len();
+    let list = rows.into_iter().enumerate().map(|(i, r)| div().pb(px(18.)).when(i > 0, |d| d.pt(px(16.)).border_t_1().border_color(p.line)).when(i + 1 == n, |d| d.pb(px(4.))).child(r));
     // id theo mục: đổi mục là về đầu trang
-    let body = div().id(SharedString::from(format!("set-{key}"))).flex_1().min_h_0().overflow_y_scroll().child(div().flex().flex_col().gap(px(10.)).children(rows));
+    let body = div().id(SharedString::from(format!("set-{key}"))).flex_1().min_h_0().overflow_y_scroll().pl(px(22.)).pr(px(32.)).pb(px(16.)).child(div().flex().flex_col().children(list));
     div()
-        .size_full()
-        .max_w(px(940.))
-        .mx_auto()
+        .id("set-back")
+        .absolute()
+        .inset_0()
+        .occlude()
         .flex()
-        .gap(px(10.))
-        .child(nav)
-        .child(div().flex_1().min_w_0().h_full().flex().flex_col().gap(px(10.)).child(top).child(body))
+        .items_center()
+        .justify_center()
+        .font_family(synk_ui::theme::FONT_UI)
+        .text_color(p.t1)
+        .bg(rgba(0x00000099))
+        .on_click(|_, _, cx| crate::chinh::show_set(cx, false))
+        .child(
+            div()
+                .id("set-box")
+                .occlude()
+                .w(px(w))
+                .h(px(h))
+                .flex()
+                .gap(px(10.))
+                .p(px(10.))
+                .rounded(px(28.))
+                .bg(p.s1)
+                .border_1()
+                .border_color(p.line2)
+                .shadow_lg()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(nav)
+                .child(div().flex_1().min_w_0().h_full().flex().flex_col().rounded(px(18.)).bg(p.s2).overflow_hidden().child(top).child(body)),
+        )
 }
 
 fn page_gen(cx: &mut App, window: &mut Window) -> Vec<AnyElement> {
@@ -1348,12 +1350,13 @@ fn page_about(cx: &mut App) -> Vec<AnyElement> {
             false,
         ),
         row(cx, "Nhật ký (log)", "khay.log — gửi kèm khi báo lỗi.", Btn::new("open-log", "Mở").on_click(move |_, _, _| open_dir(logd.clone()))),
+        row(cx, "Nguồn mở", "Tab Dung lượng theo bố cục và cách chia ô của Gridisk (giấy phép MIT, © 2026 Dring).", Btn::new("open-gridisk", "Xem").on_click(|_, _, cx| cx.open_url("https://github.com/dringz/gridisk"))),
     ];
     let mut list = div().flex().flex_col().border_t_1().border_color(p.line).mt(px(0.));
     for (i, r) in rows_ab.into_iter().enumerate() {
         list = list.child(div().when(i > 0, |d| d.border_t_1().border_color(p.line)).child(r));
     }
-    let about = div().flex().flex_col().px(px(16.)).py(px(14.)).rounded(px(18.)).bg(p.s2).border_1().border_color(p.line).child(ab_head).child(list);
+    let about = div().flex().flex_col().pt(px(6.)).child(ab_head).child(list);
 
     let mut v = vec![about.into_any_element(), news(cx).into_any_element()];
     v.extend(gioithieu::team(cx));
@@ -2264,12 +2267,6 @@ fn news(cx: &App) -> Div {
     let mut d = div()
         .flex()
         .flex_col()
-        .px(px(16.))
-        .py(px(14.))
-        .rounded(px(18.))
-        .bg(p.s2)
-        .border_1()
-        .border_color(p.line)
         .child(title_bar(cx, "Có gì mới", (!in_log).then_some((miss.as_str(), true))));
     let n = rels.len();
     for (i, r) in rels.iter().enumerate().take(if all { n } else { 2 }) {

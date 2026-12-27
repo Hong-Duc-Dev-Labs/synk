@@ -95,23 +95,19 @@ impl Cfg {
         self.raw.insert("slider".into(), json!(k.key()));
         self.save();
     }
-    /// Bố cục bento đã lưu: (id mẫu hoặc "custom", bố cục). Chưa lưu / hỏng → Mặc định.
+    /// Bố cục bento đã lưu: (id mẫu hoặc "custom", bố cục). Chưa lưu, hỏng, hoặc của bản cũ chưa có ô Ổ đĩa / Mixer
+    /// → bố cục mẫu mới.
     pub fn bento(&self) -> (String, Layout) {
-        let id = self.raw.get("bento_preset").and_then(|v| v.as_str()).unwrap_or("def").to_string();
-        let l = self.raw.get("bento").and_then(layout_from).unwrap_or_else(|| Layout::preset(&id));
-        (id, l)
+        let id = self.raw.get("bento_preset").and_then(|v| v.as_str()).unwrap_or("def");
+        if let Some(l) = self.raw.get("bento").and_then(layout_from) {
+            return (id.to_string(), l);
+        }
+        let id = if synk_ui::screens::home::PRESETS.iter().any(|p| p.0 == id) { id } else { "def" };
+        (id.to_string(), Layout::preset(id))
     }
     pub fn set_bento(&mut self, id: &str, l: &Layout) {
         self.raw.insert("bento_preset".into(), json!(id));
         self.raw.insert("bento".into(), layout_to(l));
-        self.save();
-    }
-    /// 1.0.18: thẻ dưới trang chủ đang xem Âm thanh (thay Thiết bị)
-    pub fn hview_au(&self) -> bool {
-        self.raw.get("home_view").and_then(|v| v.as_str()) == Some("au")
-    }
-    pub fn set_hview_au(&mut self, on: bool) {
-        self.raw.insert("home_view".into(), json!(if on { "au" } else { "dev" }));
         self.save();
     }
     /// 1.0.15: thứ tự ô tiện ích trang chủ (thiếu khoá → thêm cuối theo mặc định)
@@ -215,6 +211,9 @@ fn layout_to(l: &Layout) -> Value {
     json!({ "cols": l.cols, "rows": rows })
 }
 
+/// số ô của Trang chủ
+const TILES: usize = 11;
+
 fn layout_from(v: &Value) -> Option<Layout> {
     let f = |v: &Value| v.as_f64().map(|x| x as f32);
     let cols = v.get("cols")?.as_array()?;
@@ -231,42 +230,33 @@ fn layout_from(v: &Value) -> Option<Layout> {
             out[c].push(Row { t, h: r.get("h").and_then(f).unwrap_or(0.), w });
         }
     }
-    // 1.0.23: bố cục lưu từ bản cũ chưa có ô Tiện ích → chèn 1 hàng tự cao ngay dưới hàng có Thiết bị (web bento-core addTools)
-    if !out.iter().flatten().any(|r| r.t.contains(&Tile::Tools)) {
-        let at = (0..2).find_map(|c| out[c].iter().position(|r| r.t.contains(&Tile::Apps)).map(|i| (c, i + 1))).unwrap_or((0, out[0].len()));
-        out[at.0].insert(at.1, Row { t: vec![Tile::Tools], h: 0., w: None });
-    }
-    // đủ 9 ô, không trùng, không cột rỗng — hỏng thì bỏ (về mẫu)
+    // đủ mọi ô, không trùng, không cột rỗng
     let mut all: Vec<&str> = out.iter().flatten().flat_map(|r| r.t.iter().map(|t| t.key())).collect();
     all.sort();
     all.dedup();
-    (all.len() == 9 && out.iter().flatten().map(|r| r.t.len()).sum::<usize>() == 9 && out.iter().all(|c| !c.is_empty())).then_some(Layout { cols, rows: out })
+    (all.len() == TILES && out.iter().flatten().map(|r| r.t.len()).sum::<usize>() == TILES && out.iter().all(|c| !c.is_empty())).then_some(Layout { cols, rows: out })
 }
 
 #[cfg(test)]
 mod test_bento {
     use super::*;
 
-    fn keys(l: &Layout) -> Vec<Vec<String>> {
-        l.rows.iter().map(|c| c.iter().map(|r| r.t.iter().map(|t| t.key()).collect::<Vec<_>>().join("|")).collect()).collect()
+    #[::core::prelude::v1::test]
+    fn layout_of_an_older_version_becomes_the_new_default() {
+        let old = json!({"cols":[0.69,0.31],"rows":[[{"t":["hero"],"h":0},{"t":["apps"],"h":1},{"t":["tools"],"h":0}],[{"t":["cpu","gpu"],"h":0},{"t":["ram","ssd"],"h":0},{"t":["net"],"h":0},{"t":["drives"],"h":1}]]});
+        assert!(layout_from(&old).is_none());
+        let mut c = Cfg { raw: Map::new() };
+        c.raw.insert("bento_preset".into(), json!("custom"));
+        c.raw.insert("bento".into(), old);
+        assert_eq!(c.bento(), ("def".to_string(), Layout::preset("def")));
     }
 
     #[::core::prelude::v1::test]
-    fn bo_cuc_cu_8_o_tu_them_tien_ich() {
-        let v = json!({"cols":[0.69,0.31],"rows":[[{"t":["hero"],"h":0},{"t":["apps"],"h":1}],[{"t":["cpu","gpu"],"h":0},{"t":["ram","ssd"],"h":0},{"t":["net"],"h":0},{"t":["drives"],"h":1}]]});
-        let l = layout_from(&v).expect("bố cục cũ phải đọc được");
-        assert_eq!(keys(&l)[0], vec!["hero", "apps", "tools"]);
-        // ghi rồi đọc lại giữ nguyên
-        let l2 = layout_from(&layout_to(&l)).unwrap();
-        assert_eq!(keys(&l2), keys(&l));
-    }
-
-    #[::core::prelude::v1::test]
-    fn moi_mau_du_9_o() {
+    fn every_preset_has_every_tile_and_survives_saving() {
         for (id, _, _) in synk_ui::screens::home::PRESETS {
             let l = Layout::preset(id);
-            assert_eq!(l.rows.iter().flatten().map(|r| r.t.len()).sum::<usize>(), 9, "{id}");
-            assert!(layout_from(&layout_to(&l)).is_some(), "{id}");
+            assert_eq!(l.rows.iter().flatten().map(|r| r.t.len()).sum::<usize>(), TILES, "{id}");
+            assert!(layout_from(&layout_to(&l)) == Some(l), "{id}");
         }
     }
 

@@ -58,7 +58,7 @@ struct Dd {
 impl Global for Dd {}
 
 /// 1.0.9 — tên + màu từng loại trên thanh ổ C (web Clean.svelte USE_META)
-fn use_meta(k: &str) -> (&'static str, Rgba) {
+pub fn use_meta(k: &str) -> (&'static str, Rgba) {
     match k {
         "sys" => ("Hệ thống", rgb(0x8b7cf6)),
         "app" => ("Ứng dụng", rgb(0xff9f43)),

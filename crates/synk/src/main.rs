@@ -24,6 +24,7 @@ mod thietbi;
 mod thebao;
 mod caidat;
 mod dondep;
+mod dungluong;
 mod chup;
 mod chupvung;
 mod ganday;

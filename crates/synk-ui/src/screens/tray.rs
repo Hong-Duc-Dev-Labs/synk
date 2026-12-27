@@ -341,6 +341,8 @@ pub struct Tray {
     /// 09/12: thiết bị đang cắm (TrayDevs.svelte) — ảnh nhỏ, pin, điều khiển nhanh
     devs: Vec<super::home::DevCard>,
     on_dev_act: Option<super::home::OnDevAct>,
+    /// bấm thẻ thiết bị: mở cửa sổ chính đúng thiết bị đó
+    on_dev_open: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     /// 1.0.13: khay tháo được ổ thật (trước chỉ vẽ nút trượt) + nút "Kết nối lại ổ" khi đã tháo (Tray.svelte)
     on_eject_down: Option<Rc<dyn Fn(f32, &mut Window, &mut App)>>,
     eject_drag: f32,
@@ -390,9 +392,20 @@ impl Hold {
     }
 }
 
+/// Thẻ thiết bị trong lưới 2 cột, và thẻ lẻ cuối nằm ngang cả hàng.
+const DEV_CARD: f32 = 107.;
+const DEV_FLAT: f32 = 48.;
+
+/// Chiều cao lưới thiết bị (khe 6).
+fn grid_h(devs: usize) -> f32 {
+    let rows = devs / 2;
+    let odd = devs % 2;
+    rows as f32 * DEV_CARD + odd as f32 * DEV_FLAT + (rows + odd).saturating_sub(1) as f32 * 6.
+}
+
 /// Khối giữa khay (thiết bị + app giữ ổ), chưa tính khe.
 fn mid_h(devs: usize, hold: &Hold) -> f32 {
-    let d = if devs == 0 { 0. } else { devs as f32 * 34. - 4. };
+    let d = grid_h(devs);
     let h = hold.height();
     d + h + if d > 0. && h > 0. { 10. } else { 0. }
 }
@@ -409,6 +422,10 @@ pub type OnHover = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 impl Tray {
     pub fn devices(mut self, v: Vec<super::home::DevCard>) -> Self {
         self.devs = v;
+        self
+    }
+    pub fn on_dev_open(mut self, f: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_dev_open = Some(Rc::new(f));
         self
     }
     pub fn on_dev_act(mut self, f: impl Fn(super::home::DevAct, &mut Window, &mut App) + 'static) -> Self {
@@ -428,6 +445,7 @@ impl Tray {
             backdrop: None,
             devs: Vec::new(),
             on_dev_act: None,
+            on_dev_open: None,
             on_grip: None,
             on_grip_hover: None,
             grip_on: false,
@@ -883,7 +901,8 @@ impl RenderOnce for Tray {
         // hàng thiết bị (TrayDevs.svelte)
         let devs_el = (!self.devs.is_empty()).then(|| {
             use super::home::{DevAct, DevQuick};
-            let mut col = div().flex().flex_col().gap(px(4.));
+            let mut col = div().flex().flex_col().flex_none().gap(px(6.));
+            let mut pair: Option<Stateful<Div>> = None;
             for (i, d) in self.devs.iter().enumerate() {
                 let fa = self.on_dev_act.clone();
                 let quick: Option<AnyElement> = match &d.quick {
@@ -936,35 +955,76 @@ impl RenderOnce for Tray {
                         )
                     }
                     DevQuick::Drive(l, b) => Some(b.view(("tdrv", i), *l, 22., window, cx, fa.clone()).into_any_element()),
-                    _ => None,
-                };
-                col = col.child(
-                    div()
-                        .h(px(30.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(6.))
-                        .rounded(px(10.))
-                        .bg(p.s2)
-                        .child(
+                    // mẫu EQ đang dùng; bấm để mở trang thiết bị mà đổi (khay hẹp, không đủ chỗ cho danh sách mẫu)
+                    DevQuick::Eq { cur, .. } => {
+                        let (fo, id) = (self.on_dev_open.clone(), d.id.clone());
+                        Some(
                             div()
-                                .size(px(24.))
+                                .id(("teq", i))
+                                .h(px(20.))
+                                .max_w(px(96.))
+                                .px(px(8.))
+                                .rounded(px(10.))
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .when_some(crate::devimg::dev_card(&d.id), |e, im| e.child(img(im).w(px(24.)).h(px(22.)).object_fit(ObjectFit::Contain)))
-                                .when(crate::devimg::dev_card(&d.id).is_none(), |e| e.child(crate::icons::icon(if d.id.starts_with("bt:") { "au-bt" } else { "tab-dev" }, 14., p.t3))),
+                                .gap(px(4.))
+                                .cursor_pointer()
+                                .bg(p.s3)
+                                .child(crate::icons::icon("dq-eq", 11., p.t2))
+                                .child(ui_text(10., false, 14.5, p.t2).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(cur.clone()))
+                                .when_some(fo, |e, f| e.on_click(move |_, w, cx| f(id.clone(), w, cx)))
+                                .into_any_element(),
                         )
-                        .child({
-                            let name = ui_text(11., true, 15.95, p.t1).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.name.clone());
-                            // ổ: số liệu nằm dưới tên để tên không bị cắt
-                            div().flex_1().min_w_0().flex().flex_col().child(name).when_some(d.gauge, |e, (u, t, full, hot)| e.child(crate::widgets::controls::drive_gauge(window, cx, u, t, full, hot, 11., 10.)))
-                        })
-                        .when_some(d.battery, |e, (b, c)| e.child(crate::widgets::controls::pin(cx, b, c, 10.)).child(label(window, format!("{b}%"), 10., false, 14.5, p.t2)))
-                        .when(d.gauge.is_none() && matches!(d.quick, DevQuick::Drive(..)), |e| e.child(mono_label(window, d.status.clone(), 10., false, 14.5, if d.low { p.warn } else { p.t3 })))
-                        .children(quick),
-                );
+                    }
+                    _ => None,
+                };
+                // lưới 2 cột: ảnh trên, tên + pin giữa, nút nhanh dưới; lẻ ô thì ô cuối nằm ngang hết hàng
+                let plain = quick.is_none();
+                let flat = i + 1 == self.devs.len() && i % 2 == 0;
+                let wide = crate::devimg::dev_card(&d.id, true).is_some();
+                let pic = match crate::devimg::dev_card(&d.id, wide) {
+                    Some(im) => img(im).w(px(80.)).h(px(if wide { 34. } else { 36. })).object_fit(ObjectFit::Contain).into_any_element(),
+                    None => crate::icons::icon(if d.id.starts_with("bt:") { "au-bt" } else { "tab-dev" }, 20., p.t3).into_any_element(),
+                };
+                let stat = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(14.5))
+                    .when_some(d.battery, |e, (b, c)| e.child(crate::widgets::controls::pin(cx, b, c, 10.)))
+                    .when_some(d.led, |e, c| e.child(div().size(px(6.)).rounded(px(3.)).bg(c)))
+                    .map(|e| match d.gauge {
+                        Some((u, t, full, hot)) => e.child(crate::widgets::controls::drive_gauge(window, cx, u, t, full, hot, 11., 10.)),
+                        None => e.child(mono_label(window, d.status.clone(), 10., false, 14.5, if d.low { p.warn } else { p.t3 })),
+                    });
+                let name = ui_text(11., true, 15.95, p.t1).max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.name.clone());
+                let words = div().flex().flex_col().min_w_0().max_w_full().when(!flat, |e| e.items_center()).when(flat, |e| e.flex_1()).child(name).child(stat);
+                let fo = self.on_dev_open.clone();
+                let id = d.id.clone();
+                let card = div()
+                    .id(("tdev", i))
+                    .min_w_0()
+                    .p(px(6.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(14.))
+                    .bg(p.s2)
+                    .hover(|s| s.bg(p.s3))
+                    .cursor_pointer()
+                    .when_some(fo, |e, f| e.on_click(move |_, w, cx| f(id.clone(), w, cx)))
+                    .child(div().w(px(80.)).h(px(36.)).flex_none().flex().items_center().justify_center().child(pic))
+                    .child(words)
+                    // nút nhanh nằm trong thẻ bấm được: chặn để không mở trang thiết bị
+                    .children(quick.map(|q| div().id(("tdq", i)).flex_none().on_click(|_, _, cx| cx.stop_propagation()).child(q)));
+                if flat {
+                    col = col.child(card.h(px(DEV_FLAT)).gap(px(10.)));
+                } else {
+                    let card = card.flex_1().flex_basis(px(0.)).flex_col().h(px(DEV_CARD)).when_else(plain, |e| e.justify_center().gap(px(6.)), |e| e.justify_between());
+                    match pair.take() {
+                        Some(a) => col = col.child(div().flex().flex_none().gap(px(6.)).child(a).child(card)),
+                        None => pair = Some(card),
+                    }
+                }
             }
             col
         });

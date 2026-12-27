@@ -428,7 +428,7 @@ fn hero(cx: &App, tb: &Tb, m: &razer::MouseInfo) -> Div {
         .flex_col()
         .items_center()
         .gap(px(8.))
-        .children(synk_ui::devimg::dev_card("viper").map(|im| img(im).w(px(150.)).h(px(150.)).object_fit(ObjectFit::Contain)))
+        .children(synk_ui::devimg::dev_card("viper", false).map(|im| img(im).w(px(150.)).h(px(150.)).object_fit(ObjectFit::Contain)))
         .child(
             div()
                 .flex()

@@ -1258,7 +1258,7 @@ pub fn pane(cx: &App, window: &Window) -> Div {
                 .hover(|s| s.bg(p.s1))
                 .child(
                     div().size(px(46.)).flex_none().rounded(px(10.)).bg(p.s3).flex().items_center().justify_center().children(
-                        synk_ui::devimg::dev_card(id).map(|im| img(im).w(px(40.)).h(px(38.)).object_fit(ObjectFit::Contain)),
+                        synk_ui::devimg::dev_card(id, false).map(|im| img(im).w(px(40.)).h(px(38.)).object_fit(ObjectFit::Contain)),
                     ),
                 )
                 .child(
@@ -1400,7 +1400,7 @@ pub fn pane(cx: &App, window: &Window) -> Div {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .map(|e| match drive::kind(&d.product, &d.label).and_then(synk_ui::devimg::dev_card) {
+                            .map(|e| match drive::kind(&d.product, &d.label).and_then(|k| synk_ui::devimg::dev_card(k, false)) {
                                 Some(im) => e.child(img(im).w(px(40.)).h(px(38.)).object_fit(ObjectFit::Contain)),
                                 None => e.child(synk_ui::icons::layered("drive", 18., 18., &[("c0", p.t2), ("c1", p.ok)])),
                             }),

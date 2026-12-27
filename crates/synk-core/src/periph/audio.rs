@@ -28,7 +28,7 @@ fn take_pwstr(p: PWSTR) -> String {
     s
 }
 
-fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
+pub(super) fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
