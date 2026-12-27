@@ -1,4 +1,8 @@
-﻿## [1.2.3] — 2026-12-27
+﻿## [1.2.4] — 2026-12-27
+
+- **Thiết bị:** khi app ẩn ở khay, pin và trạng thái sạc của chuột được đọc mỗi 10 giây (trước là 30), nên thẻ "Đang sạc" và "Pin yếu" hiện sớm hơn.
+
+## [1.2.3] — 2026-12-27
 
 - **Thiết bị:** pin và trạng thái sạc của chuột tự cập nhật; thẻ nhỏ ở góc màn hình khi cắm, rút, bắt đầu sạc hoặc chuột sắp hết pin.
 - **TP35 / TP35 Pro:** cắm vào thì âm thanh tự chuyển sang tai nghe.

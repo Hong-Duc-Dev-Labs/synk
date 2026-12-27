@@ -580,7 +580,7 @@ fn poll_secs(watching: bool) -> u64 {
     if watching {
         3
     } else {
-        30
+        10
     }
 }
 
