@@ -1,4 +1,10 @@
-﻿## [1.3.0] — 2026-12-27
+﻿## [1.4.0] — 2026-12-27
+
+- **Dung lượng:** chuột phải vào file hoặc thư mục để chuyển vào Thùng rác; luôn hỏi trước và lấy lại được từ Thùng rác. Bản đồ, danh sách và báo cáo cập nhật ngay, không phải quét lại.
+- **An toàn dữ liệu:** không bao giờ xoá hẳn. S.ynk từ chối thư mục hệ thống, file chỉ nằm trên đám mây, USB nhớ và thẻ nhớ, mục quá lớn so với Thùng rác, và khi Thùng rác đang tắt.
+- **Tháo ổ:** đang chuyển file vào Thùng rác thì chờ chuyển xong; quá lâu thì báo ổ đang bận và không tháo.
+
+## [1.3.0] — 2026-12-27
 
 - **Trang chủ:** dựng lại theo bản mẫu đã duyệt: màn chấm lớn, thẻ thiết bị có ảnh, thanh ổ đĩa, chỉnh âm lượng từng app. Bố cục tự kéo ở bản cũ được thay bằng bố cục mặc định mới; muốn đổi thì bấm nút Bố cục rồi kéo lại.
 - **Dung lượng:** tab mới để xem ổ và thư mục nào chiếm chỗ, có Bản đồ, Danh sách, File lớn, Báo cáo, tìm và lọc. Tab này chỉ xem, không xoá file. Bố cục theo Gridisk (MIT).
