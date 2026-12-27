@@ -24,7 +24,11 @@
 
 <br>
 
-## Mới trong 1.3
+## Mới trong 1.4
+
+**Dọn ổ ngay trong tab Dung lượng.** Chuột phải vào file hoặc thư mục để chuyển vào Thùng rác. S.ynk hỏi trước, không bao giờ xoá hẳn, và từ chối thư mục hệ thống. Lỡ tay thì mở Thùng rác lấy lại.
+
+### Từ bản 1.3
 
 | | |
 |---|---|
@@ -78,8 +82,8 @@ Mỗi ô là một thư mục, càng to càng chiếm nhiều chỗ. Bấm đúp
 - **Bản đồ, Danh sách, File lớn, Báo cáo** của cùng một lượt quét
 - Tìm theo tên, dùng được `*.mp4`
 - Lọc theo loại, cỡ và ngày sửa
-- Mở vị trí hoặc chép đường dẫn bằng chuột phải
-- **Chỉ xem.** Tab này không có nút xoá
+- Mở vị trí, chép đường dẫn hoặc chuyển vào Thùng rác bằng chuột phải
+- **Không bao giờ xoá hẳn.** Luôn hỏi trước, chỉ đưa vào Thùng rác, từ chối thư mục hệ thống
 
 </td>
 <td width="58%" valign="top"><img src="docs/anh/bao-cao.png" alt="Báo cáo dung lượng chia theo thư mục, đuôi file, loại hoặc thời gian"></td>
@@ -201,7 +205,7 @@ Không muốn cài thì tải `S.ynk-windows-amd64.zip`, giải nén rồi mở 
 - Dữ liệu nằm trên máy bạn, ở `%LOCALAPPDATA%\S.ynk\`.
 - **Dịch, chép chữ và tìm bằng ảnh sẽ gửi vùng ảnh đã chọn lên Google Lens.** Không muốn thì đừng dùng ba nút đó.
 - Hiện phím không lưu lại phím bạn gõ. Lịch sử clipboard mặc định tắt.
-- Tab Dung lượng chỉ đọc tên, cỡ và ngày của file, không mở file.
+- Tab Dung lượng chỉ đọc tên, cỡ và ngày của file, không mở file. Xoá là đưa vào Thùng rác, luôn hỏi trước, không bao giờ xoá hẳn.
 
 <details>
 <summary><b>Giới hạn hiện tại</b></summary>
